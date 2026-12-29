@@ -550,8 +550,10 @@ reports Absent and no mesh, so nothing is drawn live and nothing fails: see the 
   with the fog (`op.fow.enabled`), else the terrain's fog-off constants (mask white = visible, cloud base black; two 1 x 1
   textures of the scene); t7 = the terrain's fog ramp (`Renderer::fogRamp`), t10 = the terrain's Generic TerrainFOW LUT
   (`fowLut(0)`, [0xD90E60]); `worldWidth` = `c5r::water::worldFromGrid(field).width` (= [0xD90FD8] - [0xD90FCC] bit for bit,
-  3583 on Tiny) and `wrapX` the field's (three copies on a wrapping map); no cull box (every chunk of every copy: the same
-  pixels, more work; the EXE's footprint rectangle 0xDA1B60 is not in the camera block). [I] The fog's DistanceFog values are
+  3583 on Tiny) and `wrapX` the field's (three copies on a wrapping map); `FrameInputs::setCamera` computes the unclamped
+  footprint from view 0 with `fow::footprintFromCamera` (z = 0 and 127.5). It adds one world unit for vertex quantisation
+  and rounding before the per-copy shifts of section 7. Without a footprint it draws all chunks. [C, 2026-12-28, #100:
+  previously the server always drew every chunk of every copy.] [I] The fog's DistanceFog values are
   the module's defaults (stock's, as the terrain's and the water's).
 - **Options:** server.cfg `render_ice=1` (default) / `0` (none: the picture before 4308, bit for bit);
   `render_test_ice_wait_ms` (default **0 = no bound**: an Absent ice reader is never an install failure by itself, because the
@@ -765,8 +767,9 @@ eye c - 5000 D, row 29.y the scene camera's z (7).
 1), computes the reflection camera (`c5r::water::reflectionCamera` of view 0), sets WaterFrame 0x160, and calls the hook
 that `Scene::draw` sets while it has an ice mesh: `c5r::ice::Renderer::draw` with the frame's ice inputs (FOW mask, cloud
 base, fog ramp, LUT, view 0's OverlayProj, three copies on a wrapping map) but `cam` = the reflection camera at 1024 x
-1024 and `fogCamZ` = the scene camera's z, into the target and its D24S8 depth (stock's states: the module's). No cull box
-(every chunk, as the scene draw). The ice is drawn twice per frame, as stock (section 2). Option `render_ice_reflection`
+1024 and `fogCamZ` = the scene camera's z, into the target and its D24S8 depth (stock's states: the module's). The reflection
+sets its own cull box from that camera (section 10), so an offscreen floe can still appear in the water. Previously
+neither pass culled chunks [C, 2026-12-28, #100]. Option `render_ice_reflection`
 (default 1; 0 = the picture before 0382).
 
 **Differences that stay [I]:** stock's t8 at the reflection draw is the FOW mask of the previous frame (the mask is redrawn
@@ -832,9 +835,8 @@ the 1024^2 RGBA8 target and its D24S8 depth, then the ice draw, timed by GPU tim
 
 So the reflection pass adds about 0.09 ms (Tiny) and 0.22 ms (huge) of GPU time per drawn frame on oldpc: 0.7 % of a
 30 fps frame and 1.3 % of a 60 fps frame on huge. The three sets agree within 0.8 % (Tiny) and 0.2 % (huge). The cost is
-the vertex work: the whole mesh is drawn for each of the three copies, as stock does without a cull box in the
-server (section 10: `cullBox` not given); a cull box from the EXE's footprint rectangle (or the reflection's own window)
-would skip the copies outside it [I: not measured]. Results: `render/evidence/0382/cost/` (oldpc's `reflbench.json` and
+the vertex work: these runs drew the whole mesh for each of the three copies. They predate the per-camera cull
+of sections 10 and 13. Results: `render/evidence/0382/cost/` (oldpc's `reflbench.json` and
 summary, the workstation's two runs). The job script: `render/evidence/0382/reflbench_job.py`.
 
 ## 14. Black bands under the floes at MSAA > 1: the ice's alpha 0 and 0809's resolve (ticket 5153, 2026-12-02)

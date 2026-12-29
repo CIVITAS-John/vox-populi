@@ -1617,7 +1617,7 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	{
 		c5r::ice::FrameInputs& ii = m_iceIn;
 		ii = c5r::ice::FrameInputs();
-		ii.cam = cam;
+		ii.setCamera(cam);
 		memcpy(ii.overlayProj, op.overlay.proj[1], sizeof(ii.overlayProj));
 		const FowTerrainInputs& fi2 = m_fow.terrainInputs();
 		if(op.fow.enabled)
@@ -1762,7 +1762,7 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 		                                     const c5r::terrain::Camera& rc, float camZ, uint32_t* n) {
 			Scene& s = *static_cast<Scene*>(u);
 			c5r::ice::FrameInputs in = s.m_iceIn;   // the frame's inputs, view 0's OverlayProj; the reflection camera and target
-			in.cam = rc;
+			in.setCamera(rc);
 			in.haveFogCamZ = true;                  // row 29.y takes the scene camera's z (polar-ice.md 7)
 			in.fogCamZ = camZ;
 			c5r::ice::FrameStats st;

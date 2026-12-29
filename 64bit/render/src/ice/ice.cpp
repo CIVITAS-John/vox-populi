@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include "c5r/fow/fow.h"
 #include "c5r/gamefs/dds.h"
 #include "c5r/gamefs/gamefiles.h"
 #include "c5r/shaders/reflect.h"
@@ -242,6 +243,22 @@ bool iceFrameStored(uint32_t off) {
     for (const Run& r : kStored)
         if (off >= r.off && off < r.off + r.count * 4) return true;
     return false;
+}
+
+void FrameInputs::setCamera(const Camera& camera) {
+    cam = camera;
+    // Both passes use the ground footprint before clipping to the map: copyCullBox shifts it across the seam.
+    fow::View view;
+    mul44f(cam.view, cam.proj, view.viewProj);
+    fow::Footprint fp;
+    haveCullBox = fow::footprintFromCamera(view, fp).ok();
+    if (!haveCullBox) return;  // no footprint: draw all chunks, never reuse the other camera's box
+
+    // Allow one world unit at the edges for the mesh's SNORM16 position rounding and matrix arithmetic.
+    cullBox[0] = static_cast<float>(fp.x0) - 1;
+    cullBox[1] = static_cast<float>(fp.y0) - 1;
+    cullBox[2] = static_cast<float>(fp.x1) + 1;
+    cullBox[3] = static_cast<float>(fp.y1) + 1;
 }
 
 void copyCullBox(const FrameInputs& in, uint32_t copy, float out[4]) {
