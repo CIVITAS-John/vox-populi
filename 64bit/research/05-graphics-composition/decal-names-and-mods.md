@@ -76,7 +76,8 @@ written with Python's sqlite3 in the game's schema at page size 1,024; never the
 
 - the active mod's `farm_types.xml` resolves the reference while an inactive mod that sorts first has its own (4105 would
   have read the inactive one); the line names 1 activated, 1 folder;
-- an inactive mod's texture is not found: the set is refused (install failure, fatal hook once);
+- an inactive mod's texture is not found: its decal is left out, LOUD once, the game goes on *(corrected 2026-12-20, ticket
+  5858, terrain-decals.md 12.4.1; until then the set was refused: install failure, fatal hook once)*;
 - no activated mod: the install's view only;
 - a 600-row `ModFiles` (interior pages), a 3,000-character `Path` (overflow chain: the folder is found only when the
   chain is read right), EvaluatedPaths naming another Documents (re-rooted), a non-ASCII folder name (UTF-8), an activated

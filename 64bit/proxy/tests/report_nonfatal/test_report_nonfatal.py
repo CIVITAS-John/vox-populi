@@ -3,12 +3,16 @@ non-fatal reports (D118, D119). Offline; nothing is played, no game and no helpe
 
     python -I proxy/tests/report_nonfatal/test_report_nonfatal.py --scratch <empty or new dir> [--no-asan] [-v]
 
-1. source   proxy_report.h declares ReportNonFatal and its NonFatalSink; proxy_ui_bridge_rt.cpp's WriteUiDrawReport
-            calls it and no longer writes the report, starts the helper or logs the report's lines itself; the stale
-            "replaces it after epic 0437 merges" note is gone. The callers that still carry the inline tail (epic 0042's
-            files, moved in a follow-up) are printed, not checked.
+1. source   proxy_report.h declares ReportNonFatal and its NonFatalSink; every caller (CALLERS: proxy_ui_bridge_rt.cpp's
+            WriteUiDrawReport and, since ticket 5510, the ReportThread of the combat hold, the sound executor, the effect
+            player and route S) calls it with its own sink and no longer writes the report, starts the helper, logs the
+            report's lines or flushes itself; only route S sets noBox; the stale "replaces it after epic 0437 merges" note
+            is gone.
 2. build    report_nonfatal_unit.cpp + proxy_report.cpp, proxy_session.cpp, proxy_pack.cpp in the proxy's toolchain
             (clang-cl -m32, VC9 headers, /MT: test_proxy_rt.build, as test_proxy_session.py's unit).
+            Ticket 5869: the two other callers whose report names the part that stopped (route S's report thread, the
+            pacing options' GlueReport) and WriteUiDrawReport set stoppedPart, each behind a look at the running server.
+            Ticket 5928: route S's report thread opens no popup once the server has ended (OwnBox, Input::noBox).
 3. unit     on a hidden desktop (COMMON rule 14): the cases of report_nonfatal_unit.cpp (written, failed, noroot, scrub,
             default (negative: the product's StartHelper on a folder without vp64helper.exe), forced, and legacy-*: the
             same log lines, flushes and helper arguments as the inline tail each caller had before 5414).
@@ -31,8 +35,18 @@ import test_proxy_rt as rt  # noqa: E402  (toolchain, hidden desktops, OnDesktop
 
 UNIT = HERE / 'report_nonfatal_unit.cpp'
 SRCS = [UNIT, SRC / 'proxy_report.cpp', SRC / 'proxy_session.cpp', SRC / 'proxy_pack.cpp']
-# The inline tails left for the follow-up (epic 0042 holds these files; MC #41250).
-FOLLOW_UP = ['proxy_combat_hold.cpp', 'proxy_sound_exec.cpp', 'proxy_effect_player.cpp', 'proxy_route_s.cpp']
+# Every caller of the shared tail (5414, 5510): file, function, its sink as written there. Prefix, failure text and flush are
+# those of the unit's legacy table, which compares the shared tail with the unit's own copy of the old inline one.
+FLUSHED = '{"%s", "the popup FAILED to start: ", ReportLog, ProxyRtInt::LogFlush, NULL}'
+CALLERS = (
+    ('proxy_ui_bridge_rt.cpp', 'void WriteUiDrawReport()', '{"uidraw", "FAILED: ", LogLine, NULL, NULL}'),
+    ('proxy_combat_hold.cpp', 'DWORD WINAPI ReportThread(', FLUSHED % 'combat hold'),
+    ('proxy_sound_exec.cpp', 'DWORD WINAPI ReportThread(', FLUSHED % 'sound exec'),
+    ('proxy_effect_player.cpp', 'DWORD WINAPI ReportThread(', FLUSHED % 'effect player'),
+    ('proxy_route_s.cpp', 'DWORD WINAPI ReportThread(', FLUSHED[:-1] % 'route S' + ', NO_BOX_LINE}'),
+)
+NO_BOX_LINE = ('"no box of its own: the 64-bit server does not run at this writing; the box of its end follows, or the game closes '
+               'on purpose (ticket 5928)"')   # route S's alone, in one piece here; the unit's kNoBoxLine
 RESULTS = []
 VERBOSE = False
 DESKS = {}
@@ -64,6 +78,11 @@ def function_body(src, head):
     return src[at:end + 3] if end > 0 else src[at:]
 
 
+def one_line(s):
+    """s with every run of blanks and line ends as one blank and adjacent string literals joined."""
+    return re.sub(r'(?<!\\)" "', '', re.sub(r'\s+', ' ', s))
+
+
 def source_checks():
     hdr = text(SRC / 'proxy_report.h')
     check('source proxy_report.h: declares NonFatalSink and ReportNonFatal',
@@ -71,20 +90,40 @@ def source_checks():
     cpp = text(SRC / 'proxy_report.cpp')
     check('source proxy_report.cpp: defines ReportNonFatal', re.search(r'\nbool ReportNonFatal\(', cpp) is not None)
     br = text(SRC / 'proxy_ui_bridge_rt.cpp')
-    body = function_body(br, 'void WriteUiDrawReport()')
-    check('source proxy_ui_bridge_rt.cpp: WriteUiDrawReport found', bool(body))
-    check('source proxy_ui_bridge_rt.cpp: WriteUiDrawReport calls ProxyReport::ReportNonFatal',
-          'ProxyReport::ReportNonFatal(' in body, body[-800:])
-    left = [w for w in ('ProxyReport::Write(', 'ProxyReport::Root(', 'ProxySession::StartHelper(', 'ProxyRtInt::Log(')
-            if w in body]
-    check('source proxy_ui_bridge_rt.cpp: WriteUiDrawReport no longer writes, starts the helper or logs by itself',
-          not left, ', '.join(left))
+    for f, head, sink in CALLERS:
+        src = text(SRC / f)
+        body = function_body(src, head)
+        flat = one_line(body)
+        name = 'source %s: %s' % (f, head.split('(')[0].split()[-1])
+        check(name + ' found', bool(body))
+        check(name + ' calls ProxyReport::ReportNonFatal once, with its own prefix, failure text and flush',
+              body.count('ProxyReport::ReportNonFatal(') == 1 and
+              'const ProxyReport::NonFatalSink sink = %s;' % sink.replace('NO_BOX_LINE', NO_BOX_LINE) in flat and
+              'ProxyReport::ReportNonFatal(in, s.proxyDir, s.iniFound ? s.iniPath : std::string(), sink);' in body, body[-800:])
+        left = [w for w in ('ProxyReport::Write(', 'ProxyReport::Root(', 'ProxySession::StartHelper(', 'ProxyRtInt::Log(',
+                            'ProxyRtInt::LogFlush(') if w in body]
+        check(name + ' no longer writes, starts the helper, logs or flushes by itself', not left, ', '.join(left))
+        check('source %s: its sink logs the whole line as one' % f,
+              re.search(r'\nvoid %s\(const char\* line\)\s*\{\s*ProxyRtInt::Log\("%%s", line\);\s*\}' % sink.split(', ')[2],
+                        src) is not None)
+        if f != 'proxy_route_s.cpp':
+            check('source %s: never sets noBox: its report always asks for its popup (5510)' % f, 'noBox' not in src)
     check('source proxy_ui_bridge_rt.cpp: the "replaces it after epic 0437 merges" note is gone',
           'replaces it after epic 0437 merges' not in br)
-    for f in FOLLOW_UP:
-        s = text(SRC / f)
-        inline = 'ProxySession::StartHelper(' in s and 'in.nonFatal = true;' in s
-        print('info %s: %s' % (f, 'still the inline tail (follow-up, epic 0042)' if inline else 'no inline tail'))
+    for f, head, want in (
+            ('proxy_ui_bridge_rt.cpp', 'void WriteUiDrawReport()', 'if (ProxyRtInt::ServerAnswers()) in.stoppedPart = "'),
+            ('proxy_pacing.cpp', 'void GlueReport(', 'if (ProxyRtInt::ServerAnswers()) in.stoppedPart = "'),
+            ('proxy_route_s.cpp', 'DWORD WINAPI ReportThread(', 'in.stoppedPart = StoppedPart(g_reportCheck, ServerRuns());')):
+        check('source %s: the report names the part that stopped only while the server runs (5869)' % f,
+              function_body(text(SRC / f), head).count('stoppedPart') == 1 and want in function_body(text(SRC / f), head))
+    # 5928: route S's report thread asks OwnBox after the stopped-part look and marks the report noBox before the shared tail,
+    # which then opens no popup (the unit's legacy route-s cases; the folder of the box that follows gets the report: "carry")
+    rt_body = function_body(text(SRC / 'proxy_route_s.cpp'), 'DWORD WINAPI ReportThread(')
+    look, mark = rt_body.find('const bool box = OwnBox(g_reportCheck, ServerAtNow());'), rt_body.find('in.noBox = !box;')
+    check('source proxy_route_s.cpp: ReportThread looks at the server again after the stopped part, marks the report noBox '
+          'before the shared tail (5928)',
+          0 <= rt_body.find('StoppedPart(g_reportCheck, ServerRuns())') < look < mark < rt_body.find('ReportNonFatal(') and
+          rt_body.count('noBox') == 1, rt_body[-1200:])
 
 
 def unit_summary(out):

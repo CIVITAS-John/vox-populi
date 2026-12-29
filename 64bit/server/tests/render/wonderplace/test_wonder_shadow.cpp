@@ -8,6 +8,12 @@
 // casters' masks drawn with the mask programs into a cleared raw target, resampled (quality 3 / 2) or kept (quality 1).
 // Cases:
 //   jobs            ShadowJobs: one job per (file, part, stock origin to 1/16), prune by city, clear
+//   taken_away      FAILING-FIRST (ticket 5547): a half-built wonder that is cancelled or lost to a rival: its job goes after
+//                   kJobAbsentTaps whole taps that show the spot without it, and no earlier
+//   finished        FAILING-FIRST (ticket 5547): a half-built part gives way to the finished one: at no tap without a job,
+//                   at the end one; the map equals the one with the finished wonder alone
+//   out_of_sight    ticket 5547: off screen (a pan, a zoom), a cut tap, its class not tapped, no camera, held in fog: kept
+//   on_screen       PointOnScreen: inside, the edge, behind, beyond the far plane, a wrap copy
 //   reach           JobReachesMap: inside, outside, a wrap copy brought inside
 //   wanted          WonderShadowWanted's rule, every refusal named
 //   init_refused    a missing program, no device, a file that is not the EXE: init fails with the reason; apply refuses
@@ -25,6 +31,7 @@
 //                   after a size change
 // C5_WS_TEST_BEFORE=1: the merge cases take the input map as the result (the picture before this ticket: the shadow stays
 // at the stock spot), so that the failing-first case can be shown failing.
+// C5_WS_TEST_NO_ABSENCE=1: no tap is evidence of an absence (the jobs as before ticket 5547: until a load or the city's end).
 // Output: `CASE <name> PASS|FAIL <detail>`; exit code = failed cases, 2 no case matches, 99 no WARP device or C5R_EXE.
 #include "srv_wonder_shadow.h"
 #include "srv_render_common.h"
@@ -46,6 +53,7 @@ ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
 std::wstring g_exe;
 bool g_before = false;
+bool g_noAbsence = false;
 
 void HostLog(const char*) {}
 
@@ -390,6 +398,154 @@ bool CaseJobs(std::string& why)
 	return true;
 }
 
+// ---- ticket 5547: the parts that the game takes away ----
+// A top view of the world round (cx, cy), half as wide as `half`: clip = the point's offset over it, w 1
+void TopView(float cx, float cy, float half, float m[16])
+{
+	memset(m, 0, 16 * sizeof(float));
+	m[0] = 1.0f / half;
+	m[5] = 1.0f / half;
+	m[10] = 0.001f;
+	m[12] = -cx / half;
+	m[13] = -cy / half;
+	m[14] = 0.5f;
+	m[15] = 1.0f;
+}
+
+// One tap with the camera over (cx, cy): the jobs of `shows` held, then the evidence. Returns the jobs dropped.
+size_t Tap(ShadowJobs& js, const std::vector<ShadowJob>& shows, float cx, float cy, float half, bool whole = true, uint32_t bits = 1u,
+           bool camera = true, float period = 0)
+{
+	js.beginTap();
+	for(const ShadowJob& j : shows)
+		js.add(j);
+	JobTap t;
+	t.evidence = whole && !g_noAbsence;
+	t.tappedBits = bits;
+	t.haveVp = camera;
+	t.period = period;
+	TopView(cx, cy, half, t.vp);
+	return js.endTap(t);
+}
+
+ShadowJob Part(uint32_t part, uint32_t file = 0)
+{
+	ShadowJob j = Job(file, -100, 0, 100, 0);
+	j.part = part;
+	j.bit = 1u;
+	return j;
+}
+
+bool CaseTakenAway(std::string& why)
+{
+	std::string extra;
+	ShadowJobs js;
+	const ShadowJob half0 = Part(1), half1 = Part(2), other = [] {
+		ShadowJob j = Job(1, 60, 60, 120, 60);
+		j.bit = 1u;
+		return j;
+	}();
+	for(int i = 0; i < 5; ++i)
+		CHECK(Tap(js, {half0, half1, other}, 0, 0, 256) == 0 && js.size() == 3);
+	// the production is changed, or a rival finishes the wonder: the parts are gone, the other wonder stands
+	for(int i = 1; i < kJobAbsentTaps; ++i)
+		CHECK(Tap(js, {other}, 0, 0, 256) == 0 && js.size() == 3);
+	CHECK(Tap(js, {other}, 0, 0, 256) == 2 && js.size() == 1 && js.jobs()[0].file == 1);
+	// begun again: a job again; a part missing in fewer taps than the rule's stays
+	CHECK(Tap(js, {other, half0}, 0, 0, 256) == 0 && js.size() == 2);
+	for(int i = 1; i < kJobAbsentTaps; ++i)
+		Tap(js, {other}, 0, 0, 256);
+	CHECK(Tap(js, {other, half0}, 0, 0, 256) == 0 && js.size() == 2);
+	for(int i = 1; i < kJobAbsentTaps; ++i)
+		Tap(js, {other}, 0, 0, 256);
+	CHECK(js.size() == 2);   // the count began anew with the sighting
+	// nothing of the wonders' class left in the tap at all
+	CHECK(Tap(js, {}, 0, 0, 256) == 1 && js.size() == 1);
+	for(int i = 1; i < kJobAbsentTaps; ++i)
+		Tap(js, {}, 0, 0, 256);
+	CHECK(js.empty());
+	return true;
+}
+
+bool MergeQ3(const std::vector<ShadowJob>& before, const std::vector<ShadowJob>& after, const std::vector<ShadowJob>& jobs, int tol,
+             std::vector<uint16_t>* outPx, std::vector<uint16_t>* refPx, std::vector<uint16_t>* inPx, std::string& why);
+
+bool CaseFinished(std::string& why)
+{
+	std::string extra;
+	ShadowJobs js;
+	const ShadowJob half = Part(1, 2), whole = Part(0, 2);   // alpha 0.25: two masks at one spot add up below saturation
+	for(int i = 0; i < 3; ++i)
+		Tap(js, {half}, 0, 0, 256);
+	for(int i = 0; i < kJobAbsentTaps + 2; ++i)
+	{
+		Tap(js, {whole}, 0, 0, 256);
+		bool there = false;
+		for(const ShadowJob& j : js.jobs())
+			there = there || j.part == 0;
+		CHECK(there);   // the finished part's job from the first tap on: no frame without a shadow
+	}
+	CHECK(js.size() == 1 && js.jobs()[0].part == 0);
+	return MergeQ3({Caster(2, -100, 0)}, {Caster(2, 100, 0)}, js.jobs(), 3, nullptr, nullptr, nullptr, why);
+}
+
+bool CaseOutOfSight(std::string& why)
+{
+	std::string extra;
+	ShadowJobs js;
+	const ShadowJob a = Part(1);
+	Tap(js, {a}, 0, 0, 256);
+	// a pan away and back, 40 units a tap: the EXE stops drawing the part once it is off screen (half a screen of 256 here)
+	for(float x = 0; x <= 2000; x += 40)
+		CHECK(Tap(js, std::fabs(-100 - x) < 300 ? std::vector<ShadowJob>{a} : std::vector<ShadowJob>{}, x, 0, 256) == 0);
+	for(float x = 2000; x >= 0; x -= 40)
+		CHECK(Tap(js, std::fabs(-100 - x) < 300 ? std::vector<ShadowJob>{a} : std::vector<ShadowJob>{}, x, 0, 256) == 0);
+	// a fast pan whose first taps with the spot on screen lack the part (the cull of the frame before)
+	for(int n = 0; n < 6; ++n)
+	{
+		Tap(js, {}, 900, 0, 256);
+		for(int i = 1; i < kJobAbsentTaps; ++i)
+			Tap(js, {}, 0, 0, 256);
+		CHECK(Tap(js, {a}, 0, 0, 256) == 0 && js.size() == 1);
+	}
+	// a zoom in on another spot and out again: off screen at the near end
+	for(float h = 256; h >= 32; h *= 0.8f)
+		CHECK(Tap(js, 150 < h * 1.2f ? std::vector<ShadowJob>{a} : std::vector<ShadowJob>{}, 50, 0, h) == 0);
+	for(int i = 0; i < 20; ++i)
+		CHECK(Tap(js, {}, 50, 0, 32) == 0);
+	// on screen, but the tap proves nothing: cut or without a record for a bound; the class not tapped; no camera
+	for(int i = 0; i < 20; ++i)
+		CHECK(Tap(js, {}, 0, 0, 256, false) == 0 && Tap(js, {}, 0, 0, 256, true, 2u) == 0 &&
+		      Tap(js, {}, 0, 0, 256, true, 1u, false) == 0);
+	CHECK(js.size() == 1);
+	// in fog the game goes on drawing the part: held, by the EXE's own draw too (see)
+	for(int i = 0; i < 20; ++i)
+	{
+		js.beginTap();
+		js.see(a.file, a.part, a.stock);
+		JobTap t;
+		t.evidence = t.haveVp = true;
+		t.tappedBits = 1u;
+		TopView(0, 0, 256, t.vp);
+		CHECK(js.endTap(t) == 0 && js.size() == 1);
+	}
+	return true;
+}
+
+bool CaseOnScreen(std::string& why)
+{
+	std::string extra;
+	float m[16];
+	TopView(0, 0, 100, m);
+	CHECK(PointOnScreen(0, 0, 20, m, 0) && PointOnScreen(97, -97, 20, m, 0));
+	CHECK(!PointOnScreen(99, 0, 20, m, 0) && !PointOnScreen(0, -99, 20, m, 0));   // the last 2 % are no evidence
+	CHECK(!PointOnScreen(0, 0, 600, m, 0) && !PointOnScreen(0, 0, -600, m, 0));   // beyond the far plane, before the near one
+	CHECK(!PointOnScreen(1000, 0, 20, m, 0) && PointOnScreen(1000, 0, 20, m, 1000) && PointOnScreen(-1000, 0, 20, m, 1000));
+	m[15] = -1.0f;
+	CHECK(!PointOnScreen(0, 0, 20, m, 0));   // behind the camera
+	return true;
+}
+
 bool CaseReach(std::string& why)
 {
 	std::string extra;
@@ -700,6 +856,10 @@ struct Case
 };
 const Case kCases[] = {
     {"jobs", CaseJobs},
+    {"taken_away", CaseTakenAway},
+    {"finished", CaseFinished},
+    {"out_of_sight", CaseOutOfSight},
+    {"on_screen", CaseOnScreen},
     {"reach", CaseReach},
     {"wanted", CaseWanted},
     {"init_refused", CaseInitRefused},
@@ -732,6 +892,10 @@ int main(int argc, char** argv)
 	if(g_before)
 		printf("test_wonder_shadow: C5_WS_TEST_BEFORE=1: the merge cases take the input map as the result (the picture before "
 		       "ticket 5529)\n");
+	const char* noAbsence = getenv("C5_WS_TEST_NO_ABSENCE");
+	g_noAbsence = noAbsence && !strcmp(noAbsence, "1");
+	if(g_noAbsence)
+		printf("test_wonder_shadow: C5_WS_TEST_NO_ABSENCE=1: no job goes for an absence (before ticket 5547)\n");
 	const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
 	if(FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx)))
 	{

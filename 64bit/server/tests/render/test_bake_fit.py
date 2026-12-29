@@ -119,8 +119,10 @@ class Cameras:
 # slot, the gaps, the re-anchors (slips) and its last seq. Ticket 5608: also each camera's QPC count read just after its
 # block was written (its arrival, on the host's clock: the host's "pass long:" lines carry qpc0 / qpc1 in the same
 # counts) and the counter's frequency, so server/evidence/5608/replay_5608.py can set the fit's decisions against them.
+# Ticket 5831: argv 8 = "<stamp>,<hz2>,<event>": stamp 1 = each block carries readQpc, the QPC count read just before it is
+# written, as the composite stamps its read; hz2 and event: from the moment that event is set the cameras come at hz2.
 WRITER = r'''
-import ctypes, json, sys, time
+import ctypes, json, struct, sys, time
 from ctypes import wintypes
 sys.path[:0] = sys.argv[1].split(";")
 import renderfx as fx
@@ -143,18 +145,57 @@ stop = k.OpenEventW(0x00100000, False, stop_name)   # SYNCHRONIZE
 assert stop, ctypes.get_last_error()
 sec = camblock.Section(section)
 sec.seq = seq
-cams = [fx.synth_camera(frame=1, pan=fx_pan) for fx_pan in sys.argv[8:]]
+cams = [fx.synth_camera(frame=1, pan=fx_pan) for fx_pan in sys.argv[9:]]
 period = 1.0 / hz
+stamp, hz2, switch_name, follow_ms, switch_after = (sys.argv[8].split(",") + ["", ""])[:5]
+stamp, switch = stamp == "1", None
+if switch_name:
+    switch = k.OpenEventW(0x00100000, False, switch_name)
+    assert switch, ctypes.get_last_error()
+# ticket 5896: follow_ms > 0: a camera is written only after the host published a frame later than the last camera, and
+# follow_ms after that publish (VPShellHeader frameCounter / frameQpc, offsets 296 / 304), so that no camera comes while the
+# host draws; switch_after > 0: the hz2 period begins once the host has published that many frames after the switch event
+follow = float(follow_ms or 0) * qf.value / 1000.0
+switch_after, switch_seen = int(switch_after or 0), None
+FOLLOW_MAX_S = 0.25   # no publish so long after the deadline (a held frame before the first draw): written anyway
+def published():
+    return struct.unpack("<qq", sec.read(296, 16))
 SLIP_S = 0.002   # SLIP_MS
 late, writes, arrivals, anchors, f = [], [], [], 0, 2
+unfollowed, switched_at, stopped = [], None, False
 deadline = time.perf_counter()
-while k.WaitForSingleObject(stop, 0) != 0:
+while not stopped and k.WaitForSingleObject(stop, 0) != 0:
     rem = deadline - time.perf_counter()
     if rem > 0.0025:
         time.sleep(rem - 0.002)   # a sleep woke 4.4 ms late once with 1 ms (5579's rate sweep, 2026-12-15)
     while time.perf_counter() < deadline:
         pass
+    if follow and arrivals:
+        give_up = time.perf_counter() + FOLLOW_MAX_S
+        while True:
+            if k.WaitForSingleObject(stop, 0) == 0:   # an auto-reset event: this wait took the signal
+                stopped = True
+                break
+            k.QueryPerformanceCounter(ctypes.byref(q))
+            pub = published()[1]
+            if pub > arrivals[-1] and q.value >= pub + follow:
+                break
+            if time.perf_counter() >= give_up:
+                unfollowed.append(f)
+                break
+        if stopped:
+            break
+    if switch and k.WaitForSingleObject(switch, 0) == 0:
+        if not switch_after:
+            period, switch = 1.0 / float(hz2), None
+        elif switch_seen is None:
+            switch_seen = published()[0]
+    if switch and switch_seen is not None and published()[0] - switch_seen >= switch_after:
+        period, switch, switched_at = 1.0 / float(hz2), None, f
     c = dict(cams[f % len(cams)] if moving else cams[0], frameStamp=f, presentCount=f)
+    if stamp:
+        k.QueryPerformanceCounter(ctypes.byref(q))
+        c["readQpc"] = q.value
     now = time.perf_counter()
     sec.write_camera(c)
     k.QueryPerformanceCounter(ctypes.byref(q))
@@ -171,7 +212,7 @@ while k.WaitForSingleObject(stop, 0) != 0:
         deadline += period
 gaps = [(b - a) * 1000.0 for a, b in zip(writes, writes[1:])]
 json.dump({"n": len(writes), "late_ms": late, "gaps_ms": gaps, "reanchors": anchors, "seq": sec.seq, "prio": prio,
-           "arrival_qpc": arrivals, "qpc_freq": qf.value}, open(out, "w"))
+           "arrival_qpc": arrivals, "qpc_freq": qf.value, "unfollowed": unfollowed, "switched_at": switched_at}, open(out, "w"))
 '''
 
 
@@ -197,12 +238,15 @@ class SteadyCameras:
     sees. The record (late_ms, gaps_ms, reanchors) is the rig's clock as it was: check() fails a run with a gap shorter
     than the period by more than its slack, naming the rig, so a short gap is never read as the fit's result."""
 
-    def __init__(self, rig, hz, moving):
+    def __init__(self, rig, hz, moving, stamp=False, hz2=None, follow_ms=0, switch_after=0):
         self.rig, self.hz, self.moving = rig, hz, moving
+        self.stamp, self.hz2, self.switch = stamp, hz2, None   # ticket 5831: WRITER's argv 8
+        self.follow_ms, self.switch_after = follow_ms, switch_after   # ticket 5896: WRITER's argv 8 too
         n = getattr(SteadyCameras, "_n", 0)
         SteadyCameras._n = n + 1
         self.ev_name = "Local\\VPRenderTestCams_%d_%s_%d" % (os.getpid(), rig.tag, n)
         self.ev = fx.Event(self.ev_name)
+        self.switch = fx.Event(self.ev_name + "_hz2") if hz2 else None
         self.out = rig.tmp / ("cameras_%s_%d.json" % (rig.tag, n))
         self.rec = None
 
@@ -210,7 +254,9 @@ class SteadyCameras:
         paths = ";".join(str(Path(m.__file__).resolve().parent) for m in (fx, camblock))
         pans = [str(AWAY + (j if self.moving else 0)) for j in range(7)]
         self.p = subprocess.Popen([sys.executable, "-I", "-c", WRITER, paths, self.rig.section, str(self.rig.sec.seq),
-                                   str(self.hz), "1" if self.moving else "0", self.ev_name, str(self.out)] + pans,
+                                   str(self.hz), "1" if self.moving else "0", self.ev_name, str(self.out),
+                                   "%d,%s,%s,%s,%d" % (self.stamp, self.hz2 or "", self.ev_name + "_hz2" if self.hz2 else "",
+                                                        self.follow_ms or "", self.switch_after)] + pans,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         line = self.p.stdout.readline()
         assert line.strip() == "ready", line + self.p.stdout.read()
@@ -225,6 +271,8 @@ class SteadyCameras:
                 self.p.kill()
                 self.p.wait(5)
             self.ev.close()
+            if self.switch:
+                self.switch.close()
         assert self.p.returncode == 0, rest
         self.rec = json.loads(self.out.read_text(encoding="utf-8"))
         self.rig.sec.seq = self.rec["seq"]   # the rig's later cameras go on from the writer's seq
@@ -473,3 +521,131 @@ def test_post_load_fit_bound_when_no_gap_fits(rig, fit_env):
     per_s = [d["forced"] for d in lines[1:]]
     assert per_s and max(per_s) <= 1000.0 / 250.0 + 1, lines
     assert "ended (the bake-ahead is complete)" not in rig.text(), rig.text()[-2000:]
+
+
+LUA = "C5_RENDER_BAKE_LUA_YIELD"   # ticket 5604: how the post-load period gives way to Lua calls (0 or 1)
+LUA_END = (r"residency: post-load bake-ahead of load seq 1: gave way to Lua calls: mode (\d), (\d+) calls served in the period, "
+           r"(\d+) idle calls paused, (\d+) slices ended \(ticket 5604\)")
+
+
+def lua_run(rig, monkeypatch, mode, per_ms, for_ms=5000):
+    """A bake-ahead (36 tiles x BAKE_MS, a period of about half a second, opened about 2 s after the first drawn frame) while
+    the host counts per_ms Lua calls a ms for its first for_ms; returns (END's match, LUA_END's numbers, the last residency line)."""
+    if mode is None:
+        monkeypatch.delenv(LUA, raising=False)
+    else:
+        monkeypatch.setenv(LUA, str(mode))
+    p = start(rig, test_lua_calls_per_ms=per_ms, test_lua_for_ms=for_ms)
+    with SteadyCameras(rig, FIT_HZ, False):
+        rig.wait_residency(fx.ahead_done, p=p)
+        rig.wait_log(LUA_END, p=p)
+        assert rig.stop(p) == 0, rig.stdout()[-2000:]
+    text = rig.text()
+    m, n = re.search(END, text), re.search(LUA_END, text)
+    assert m and n, text[-4000:]
+    last = fx.residency_lines(text)[-1]
+    assert last["land"] == 36 and last["ahead_done"] == 1 and last["failed"] == 0, last
+    print(m.group(0), "|", n.group(0))
+    return m, [int(x) for x in n.groups()], last
+
+
+@pytest.mark.parametrize("mode", [None, 1], ids=["default", "1"])
+def test_post_load_lua_pause_while_calls_are_dense(rig, fit_env, monkeypatch, mode):
+    """300 Lua calls a ms for the host's first 5 s: in that time only the fit's bound admits a bake (one per 250 ms), so the
+    period lasts past the loop's end; then the bake-ahead completes."""
+    fit_env(None)
+    m, (mode, calls, paused, ended), _ = lua_run(rig, monkeypatch, mode, 300)
+    assert mode == 1 and calls > 1000 and paused >= 20, m.group(0)
+    assert int(m.group(3)) > 1200, m.group(0)                     # the period: not complete inside the loop
+    assert 4 <= int(m.group(9)) <= 20, m.group(0)                 # forced: the bound goes on
+
+
+def test_post_load_lua_sparse_calls_do_not_pause(rig, fit_env, monkeypatch):
+    """Negative: 2 calls a ms (an interface's ordinary frame, below kLuaDensePerMs): no pause."""
+    fit_env(None)
+    _, (mode, calls, paused, ended), _ = lua_run(rig, monkeypatch, 1, 2, for_ms=0)
+    assert mode == 1 and calls > 0 and paused == 0 and ended == 0
+
+
+def test_post_load_lua_no_pause_when_off(rig, fit_env, monkeypatch):
+    """Negative: 0 never pauses, however dense the calls."""
+    fit_env(None)
+    m, (got, calls, paused, ended), _ = lua_run(rig, monkeypatch, 0, 300)
+    assert got == 0 and paused == 0 and ended == 0
+    assert int(m.group(3)) < 1200, m.group(0)
+
+
+def test_post_load_lua_bad_value_keeps_the_default(rig, fit_env, monkeypatch):
+    """Negative: C5_RENDER_BAKE_LUA_YIELD=9 is named LOUD and the default is used."""
+    fit_env(None)
+    monkeypatch.setenv(LUA, "9")
+    p = start(rig)
+    with Cameras(rig, 40.0, False):
+        rig.wait_log(r"LOUD: residency: C5_RENDER_BAKE_LUA_YIELD is not 0 or 1: the default \(1\) is used", p=p)
+        rig.wait_log(r"residency: post-load bake-ahead: gives way to Lua calls: mode \d", p=p)
+        assert rig.stop(p) == 0, rig.stdout()[-2000:]
+    text = rig.text()
+    assert "gives way to Lua calls: mode 1, paused while calls are dense" in text, text[:4000]
+
+
+GAP_EVERY = "C5_RENDER_FIT_GAP_EVERY"   # ticket 5831: the fit's gap sample in every gap (1) or only in one without a bake (0)
+# ticket 5896: the case's cameras follow the host's publish by this much (inside the 14-ms bake that follows a publish), and
+# the 90-Hz cameras begin this many published frames after the bake-ahead's period opened (was a wall-time sleep of 0.2 s)
+FOLLOW_MS = 8.0
+SWITCH_AFTER_FRAMES = 8
+
+
+@pytest.mark.parametrize("every,stamp", [(None, True), ("1", True), ("0", True), ("1", False)],
+                         ids=["default", "every", "clean_only", "no_readqpc"])
+def test_post_load_gap_sample_follows_a_faster_camera(rig, fit_env, monkeypatch, every, stamp):
+    """Ticket 5831: 14-ms bakes and a camera at rest every 27.8 ms (one bake fits a gap), then, once the fitted bakes run,
+    every 11.1 ms (none fits). With a sample in every gap (the next camera's readQpc) the estimate follows within a few
+    gaps and the bakes wait for the fit's bound. With samples only from gaps without a bake, as before 5831, or with
+    cameras that carry no readQpc, no sample comes once every gap holds a bake: the old estimate stays and nearly every bake
+    goes in, each ending after the next camera.
+
+    Ticket 5896 (terrain-bake-residency.md 10.2): no camera is written while the host draws (FOLLOW_MS after its publish,
+    and not sooner than the period), and the switch to 11.1 ms counts the host's frames, not wall time. Before, a camera
+    that came during a draw made the host's next idle() call budget 0 (srv_render_host.cpp, cameraPending()): a gap without
+    a bake, which the old rule samples at about 0 ms. Its estimate held only the four samples taken before the first fitted
+    bake, so a few such gaps under load (2 to 5 in 5896's runs) turned its median below the bake and the old-rule cases
+    failed (3 of 9 beside a 4-job build); that is the old rule's behaviour in a slow host, not the frozen estimate this case
+    shows."""
+    fit_env(None)
+    monkeypatch.delenv(GAP_EVERY, raising=False)
+    if every is not None:
+        monkeypatch.setenv(GAP_EVERY, every)
+    rig.sec.write_camera(fx.synth_camera(frame=1, pan=AWAY))
+    rig.tap(load_seq=1)
+    p = rig.start_until(render_tiles="bake", render_baker="standin", render_test_bake_cpu_ms=14.0, render_bake_budget_ms=BUDGET_MS,
+                        render_bake_rate=100000, render_idle_bake_after_load_ms=0)
+    with SteadyCameras(rig, 36.0, False, stamp=stamp, hz2=90.0, follow_ms=FOLLOW_MS, switch_after=SWITCH_AFTER_FRAMES) as cams:
+        rig.wait_log(r"post-load bake-ahead of load seq 1: fitted between cameras from", p=p)
+        cams.switch.set()   # four gaps for the first samples, then the first fitted bakes: SWITCH_AFTER_FRAMES frames
+        rig.wait_residency(fx.ahead_done, p=p)
+        rig.wait_log(END, p=p)
+        assert rig.stop(p) == 0, rig.stdout()[-2000:]
+    text = rig.text()
+    last = fx.residency_lines(text)[-1]
+    m = re.search(END, text)
+    print(m.group(0), "| residency:", {k: last.get(k) for k in ("idle_slices", "yields")}, "| cameras: switched at",
+          cams.rec["switched_at"], "unfollowed", cams.rec["unfollowed"][-5:], "of", len(cams.rec["unfollowed"]))
+    assert cams.rec["switched_at"] is not None, "the cameras never went to 90 Hz"
+    assert last["land"] == 36 and last["ahead_done"] == 1 and last["failed"] == 0, last
+    let_in, forced = int(m.group(6)) + int(m.group(7)), int(m.group(9))
+    if every != "0" and stamp:
+        assert let_in <= 22 and forced >= 6, m.group(0)
+    else:
+        assert let_in >= 25 and forced <= 5, m.group(0)
+    assert "residency: the fit's gap sample: %s" % ("a gap without a bake" if every == "0" else "every gap") in text, text[:4000]
+
+
+def test_post_load_gap_sample_bad_value_keeps_the_default(rig, fit_env, monkeypatch):
+    """Negative: C5_RENDER_FIT_GAP_EVERY=2 is named LOUD and the default is used."""
+    fit_env(None)
+    monkeypatch.setenv(GAP_EVERY, "2")
+    p = start(rig)
+    with Cameras(rig, 40.0, False):
+        rig.wait_log(r"LOUD: residency: C5_RENDER_FIT_GAP_EVERY is not 0 or 1: the default \(1\) is used", p=p)
+        rig.wait_log(r"residency: the fit's gap sample: every gap", p=p)
+        assert rig.stop(p) == 0, rig.stdout()[-2000:]

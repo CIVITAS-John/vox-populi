@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <psapi.h>
 #include "srv_liveterrain_exefield.h"
+#include "../../../proxy/include/vp_terrainspare.h"   // ticket 5780: the mark of a spare pool block (shared with the x86 proxy)
 // Ticket 4966: the EXE build table. The product (server/build_server.py, /DVP_REQUIRE_EXE_TABLES) and the exe-field tests
 // compile with the generated vp_exe_tables.gen.h on the include path. The other test builders that compile every file
 // of server/src/render (about a dozen) do not have it, and they never open a live EXE: they get a build of this file that
@@ -139,6 +140,14 @@ struct Key
 	uint8_t ready = 0;
 	bool operator==(const Key& o) const { return memcmp(this, &o, sizeof(Key)) == 0; }
 };
+// Whether `now` is still the object of `then`. Ticket 5780: with packed blocks the EXE's marsh stamp may take a block behind
+// the kind pool's size during play, so that size may grow; a pool that moved is another object all the same.
+bool SameObject(Key now, const Key& then)
+{
+	if(now.poolSize[1] > then.poolSize[1])
+		now.poolSize[1] = then.poolSize[1];
+	return now == then;
+}
 Key KeyOf(const c5r::heightfield::GridObject& g, uint8_t ready)
 {
 	Key k;
@@ -206,15 +215,63 @@ bool ReadObject(const ExeFieldTarget& t, c5r::heightfield::GridObject& g, Key& k
 	return true;
 }
 
-// One touched tile: its pool addresses and the old / new contents of both layers.
+// One touched tile: its directory entries, pool addresses and the old / new contents of both layers.
 struct TileWork
 {
 	uint32_t tile = 0, idx[2] = {0, 0};
 	uint64_t addr[2] = {0, 0};
 	uint16_t old16[kTileSamples], new16[kTileSamples];
 	uint8_t old8[kTileSamples], new8[kTileSamples];
-	bool changed[2] = {false, false};
+	bool write[2] = {false, false};     // the tile's pool block is written
+	// ticket 5780: a packed block (directory state 1: every texel is the entry's value, no pool block)
+	bool packed[2] = {false, false};
+	bool take[2] = {false, false};      // it gets a spare pool block (idx / addr name that block then)
+	bool flip[2] = {false, false};      // its directory entry changes (to the spare block, or to another value)
+	bool stays[2] = {false, false};     // a roll back: the entry already names the new block and goes on naming it
+	uint8_t entry0[2][8], entry1[2][8];
+	bool changed(int l) const
+	{
+		return l == 0 ? memcmp(new16, old16, sizeof(new16)) != 0 : memcmp(new8, old8, sizeof(new8)) != 0;
+	}
+	bool oneValue(int l) const   // the new contents
+	{
+		const uint8_t* p = l == 0 ? (const uint8_t*)new16 : new8;
+		const size_t w = l == 0 ? 2 : 1;
+		return memcmp(p, p + w, kTileSamples * w - w) == 0;
+	}
 };
+
+const char* LayerName(int l) { return l ? "u8" : "u16"; }
+uint32_t BlockBytes(int l) { return l == 0 ? 512u : 256u; }
+
+// A directory entry { u16 state, u16, u32 value or pool index }.
+void MakeEntry(uint8_t* e, const uint8_t* old, uint16_t state, uint32_t v)
+{
+	memcpy(e, old, 8);
+	memcpy(e, &state, 2);
+	memcpy(e + 4, &v, 4);
+}
+
+// Writes one directory entry so that a reader in the EXE at any moment sees a block that exists: the EXE's readers test the
+// state first and load the value or index after it. One 8-byte write when the entry is 8-byte aligned (a single store);
+// otherwise the two halves in the order in which no reader can take a value for an index. `any`: some byte was written.
+bool WrEntry(HANDLE h, uint64_t at, const uint8_t* e, bool& any, std::string& why)
+{
+	size_t got = 0;
+	any = false;
+	if(at % 8 == 0)
+	{
+		const bool ok = Wr(h, at, e, 8, got, why);
+		any = got != 0;
+		return ok;
+	}
+	uint16_t state;
+	memcpy(&state, e, 2);
+	const uint32_t first = state == 0 ? 4 : 0, second = 4 - first;
+	const bool ok = Wr(h, at + first, e + first, 4, got, why);
+	any = got != 0;
+	return ok && Wr(h, at + second, e + second, 4, got, why);
+}
 
 // A run of tiles of one layer whose pool slots follow each other (one read, one write).
 struct Run
@@ -224,11 +281,12 @@ struct Run
 	std::vector<size_t> tiles;     // indices into the tile list, in pool order
 };
 
-void MakeRuns(std::vector<TileWork>& tw, int layer, bool changedOnly, std::vector<Run>& out)
+// writes: the blocks to write (TileWork::write); otherwise every touched block that is in the pool.
+void MakeRuns(std::vector<TileWork>& tw, int layer, bool writes, std::vector<Run>& out)
 {
 	std::vector<size_t> order;
 	for(size_t i = 0; i < tw.size(); ++i)
-		if(!changedOnly || tw[i].changed[layer])
+		if(writes ? tw[i].write[layer] : !tw[i].packed[layer])
 			order.push_back(i);
 	std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return tw[a].idx[layer] < tw[b].idx[layer]; });
 	for(size_t k = 0; k < order.size(); ++k)
@@ -260,9 +318,87 @@ void Gather(const std::vector<TileWork>& tw, const Run& r, bool newData, std::ve
 	for(size_t k = 0; k < r.tiles.size(); ++k)
 	{
 		const TileWork& w = tw[r.tiles[k]];
+		if(!newData && w.take[r.layer] && !w.stays[r.layer])   // ticket 5780: what a taken spare block held: its mark
+		{
+			memset(&buf[k * tb], 0, tb);
+			vpterrainspare::MakeMark(&buf[k * tb], (uint32_t)r.layer, w.idx[r.layer]);
+			continue;
+		}
 		const void* src = r.layer == 0 ? (const void*)(newData ? w.new16 : w.old16) : (const void*)(newData ? w.new8 : w.old8);
 		memcpy(&buf[k * tb], src, tb);
 	}
+}
+
+// Ticket 5780: gives every tile of `layer` with take = true a spare block (vp_terrainspare.h). The spares are the blocks
+// below the pool's size that no entry of the whole directory names and that carry their own mark. `left`: the blocks no entry
+// names after this call. False (why) when there are not enough: nothing was written then.
+bool TakeSpares(const ExeFieldTarget& t, const c5r::heightfield::GridObject::Layer& L, int layer, std::vector<TileWork>& tw,
+                Checked& chk, uint32_t& regionChecks, uint32_t& left, std::string& why)
+{
+	HANDLE h = (HANDLE)t.process;
+	size_t need = 0;
+	for(const TileWork& w : tw)
+		need += w.take[layer] ? 1 : 0;
+	if(!need)
+		return true;
+	const size_t n = (size_t)L.tilesX * L.tilesY;
+	std::vector<uint8_t> dir(n * 8);
+	if(!Rd(h, t.ptrHigh + L.dirPtr, dir.data(), dir.size()))
+	{
+		why = Fmt("%s directory 0x%08X unreadable (error %lu)", LayerName(layer), L.dirPtr, GetLastError());
+		return false;
+	}
+	std::vector<bool> named(L.poolSize, false);
+	uint32_t used = 0;
+	for(size_t i = 0; i < n; ++i)
+	{
+		uint16_t state;
+		uint32_t idx;
+		memcpy(&state, &dir[i * 8], 2);
+		memcpy(&idx, &dir[i * 8 + 4], 4);
+		if(state == 0 && idx < L.poolSize && !named[idx])
+		{
+			named[idx] = true;
+			++used;
+		}
+	}
+	const uint32_t tb = BlockBytes(layer);
+	const uint64_t lo = t.ptrHigh + L.poolPtr, hi = lo + (uint64_t)L.poolSize * tb;
+	size_t found = 0;
+	std::vector<uint32_t> spare;
+	for(uint32_t i = 0; i < L.poolSize && found < need; ++i)
+	{
+		if(named[i])
+			continue;
+		const uint64_t at = lo + (uint64_t)i * tb;
+		if(!ExeFieldRunInside(at, tb, lo, hi, t.exeBase, t.exeBase + t.exeImageSize, why) ||
+		   !RegionOk(h, at, tb, regionChecks, why, &chk))
+			return false;
+		uint8_t m[vpterrainspare::kMarkBytes];
+		if(!Rd(h, at, m, sizeof(m)))
+		{
+			why = Fmt("%s spare block %u unreadable (error %lu)", LayerName(layer), i, GetLastError());
+			return false;
+		}
+		if(!vpterrainspare::IsMark(m, (uint32_t)layer, i))
+			continue;
+		spare.push_back(i);
+		++found;
+	}
+	if(found < need)
+	{
+		why = Fmt("%zu packed %s block(s) need a pool block and %zu spare(s) are left", need, LayerName(layer), found);
+		return false;
+	}
+	left = L.poolSize - used - (uint32_t)need;
+	size_t k = 0;
+	for(TileWork& w : tw)
+		if(w.take[layer])
+		{
+			w.idx[layer] = spare[k++];
+			w.addr[layer] = lo + (uint64_t)w.idx[layer] * tb;
+		}
+	return true;
 }
 
 double NowMs()
@@ -525,8 +661,15 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 			uint32_t idx;
 			memcpy(&state, e, 2);
 			memcpy(&idx, e + 4, 4);
+			memcpy(w.entry0[l], e, 8);
+			if(state == 1)   // ticket 5780: packed, every texel is the entry's value
+			{
+				w.packed[l] = true;
+				w.idx[l] = idx & (l ? 0xFFu : 0xFFFFu);
+				continue;
+			}
 			if(state != 0)
-				return refuse(Fmt("%s tile %u,%u is not pooled (state %u): a constant tile is never written", l ? "u8" : "u16",
+				return refuse(Fmt("%s tile %u,%u: directory state %u is neither in the pool (0) nor packed (1)", l ? "u8" : "u16",
 				                  w.tile % TX, w.tile / TX, state));
 			if(idx >= L[l]->poolSize)
 				return refuse(Fmt("%s tile %u,%u: pool index %u past the pool of %u tiles", l ? "u8" : "u16", w.tile % TX, w.tile / TX,
@@ -578,6 +721,10 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 	uint32_t dx = 0, dy = 0;
 	for(TileWork& w : tw)
 	{
+		if(w.packed[0])
+			std::fill(w.old16, w.old16 + kTileSamples, (uint16_t)w.idx[0]);
+		if(w.packed[1])
+			memset(w.old8, (int)w.idx[1], kTileSamples);
 		const uint32_t bx = (w.tile % TX) * kTileEdge, by = (w.tile / TX) * kTileEdge;
 		for(uint32_t j = 0; j < kTileEdge; ++j)
 			for(uint32_t i = 0; i < kTileEdge; ++i)
@@ -604,6 +751,7 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 		                  tw[at[(dy / kTileEdge) * TX + dx / kTileEdge]].old8[(dy % kTileEdge) * kTileEdge + dx % kTileEdge],
 		                  before.h[before.index(dx, dy)], before.mat[before.index(dx, dy)]));
 	// --- the new contents
+	size_t flips = 0;   // directory entries to change (ticket 5780)
 	for(size_t i = 0; i < nRects; ++i)
 	{
 		const ExeFieldRect& r = rects[i];
@@ -626,13 +774,43 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 			if(w.new8[k] != w.old8[k])
 				++res.materialsChanged;
 		}
-		w.changed[0] = memcmp(w.new16, w.old16, sizeof(w.new16)) != 0;
-		w.changed[1] = memcmp(w.new8, w.old8, sizeof(w.new8)) != 0;
+		for(int l = 0; l < 2; ++l)
+		{
+			const bool ch = w.changed(l);
+			if(!w.packed[l])
+			{
+				w.write[l] = ch;
+				continue;
+			}
+			// ticket 5780: a packed block stays packed when its new content is one value again; otherwise it takes a spare
+			w.take[l] = ch && !w.oneValue(l);
+			// a kind block whose heights let the EXE's marsh stamp in from now on: the pool holds no free block for it (the
+			// proxy counted the heights of the load), so it gets its own block here and the EXE's pool never has to grow
+			if(l == 1 && !w.take[l] && !vpterrainspare::MarshCanWrite(w.old16, kTileSamples) &&
+			   vpterrainspare::MarshCanWrite(w.new16, kTileSamples))
+				w.take[l] = true;
+			w.write[l] = w.take[l];
+			w.flip[l] = ch || w.take[l];
+			res.unpacked[l] += w.take[l] ? 1 : 0;
+			flips += w.flip[l] ? 1 : 0;
+		}
 	}
+	if(!TakeSpares(t, *L[0], 0, tw, chk, res.regionChecks, res.sparesLeft[0], why) ||
+	   !TakeSpares(t, *L[1], 1, tw, chk, res.regionChecks, res.sparesLeft[1], why))
+		return refuse(why);
+	for(TileWork& w : tw)
+		for(int l = 0; l < 2; ++l)
+			if(w.flip[l])
+			{
+				uint32_t v = w.idx[l];
+				if(!w.take[l])
+					v = l == 0 ? (uint32_t)w.new16[0] : (uint32_t)w.new8[0];
+				MakeEntry(w.entry1[l], w.entry0[l], w.take[l] ? 0 : 1, v);
+			}
 	std::vector<Run> wr;
 	MakeRuns(tw, 0, true, wr);
 	MakeRuns(tw, 1, true, wr);
-	if(wr.empty())
+	if(wr.empty() && !flips)
 	{
 		res.status = ExeFieldStatus::Written;
 		res.ms = NowMs() - t0;
@@ -651,6 +829,23 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 		   !RegionOk(h, r.addr, RunBytes(r), res.regionChecks, why, &chk))
 			return refuse(why);
 	}
+	// ticket 5780: the directory entries to change, by the same rules; (tile, layer) in tile order
+	std::vector<std::pair<size_t, int>> fl;
+	auto entryAt = [&](const std::pair<size_t, int>& f) {
+		return t.ptrHigh + L[f.second]->dirPtr + (uint64_t)tw[f.first].tile * 8;
+	};
+	for(int l = 0; l < 2 && flips; ++l)
+	{
+		const uint64_t lo = t.ptrHigh + L[l]->dirPtr, hi = lo + (uint64_t)L[l]->tilesX * L[l]->tilesY * 8;
+		for(size_t i = 0; i < tw.size(); ++i)
+			if(tw[i].flip[l])
+			{
+				fl.push_back(std::make_pair(i, l));
+				if(!ExeFieldRunInside(entryAt(fl.back()), 8, lo, hi, t.exeBase, t.exeBase + t.exeImageSize, why) ||
+				   !RegionOk(h, entryAt(fl.back()), 8, res.regionChecks, why, &chk))
+					return refuse(Fmt("%s directory: ", LayerName(l)) + why);
+			}
+	}
 	// --- 5. the writes; after a failure the runs written so far are restored
 	size_t done = 0;
 	bool objectChanged = false;
@@ -662,7 +857,7 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 			t.testBeforeWrite(t.testCtx, (uint32_t)done);
 		c5r::heightfield::GridObject g2;
 		Key key2;
-		if(!ReadObject(t, g2, key2, why) || !(key2 == key0))
+		if(!ReadObject(t, g2, key2, why) || !SameObject(key2, key0))
 		{
 			objectChanged = true;
 			fail = "the GridHeightmap object changed during the write (a load began?)" + (why.empty() ? std::string() : ": " + why);
@@ -679,7 +874,6 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 			break;
 		}
 	}
-	res.msWrite = NowMs() - t0 - res.msPrepare;
 	// read back what was written, and the object once more
 	if(fail.empty())
 	{
@@ -697,12 +891,46 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 		}
 		c5r::heightfield::GridObject g2;
 		Key key2;
-		if(fail.empty() && (!ReadObject(t, g2, key2, why) || !(key2 == key0)))
+		if(fail.empty() && (!ReadObject(t, g2, key2, why) || !SameObject(key2, key0)))
 		{
 			objectChanged = true;
 			fail = "the GridHeightmap object changed during the write (a load began?)";
 		}
 	}
+	// ticket 5780: the directory entries last, when every block they will name is written and read back. An entry the EXE
+	// changed meanwhile (its marsh stamp unpacked the block) stops the call before the first of them.
+	size_t flipped = 0;
+	uint8_t ent[8];
+	for(size_t i = 0; i < fl.size() && fail.empty(); ++i)
+		if(!Rd(h, entryAt(fl[i]), ent, 8) || memcmp(ent, tw[fl[i].first].entry0[fl[i].second], 8) != 0)
+			fail = Fmt("the %s directory entry of tile %u changed during the write (a marsh stamp?)", LayerName(fl[i].second),
+			           tw[fl[i].first].tile);
+	for(; flipped < fl.size() && fail.empty(); ++flipped)
+	{
+		if(t.testBeforeWrite)
+			t.testBeforeWrite(t.testCtx, (uint32_t)(wr.size() + flipped));
+		c5r::heightfield::GridObject g2;
+		Key key2;
+		if(!ReadObject(t, g2, key2, why) || !SameObject(key2, key0))
+		{
+			objectChanged = true;
+			fail = "the GridHeightmap object changed during the write (a load began?)" + (why.empty() ? std::string() : ": " + why);
+			break;
+		}
+		++res.writes;
+		bool any = false;
+		if(!WrEntry(h, entryAt(fl[flipped]), tw[fl[flipped].first].entry1[fl[flipped].second], any, why))
+		{
+			fail = "directory entry: " + why;
+			if(any)
+				++flipped;   // partly written: restore it too
+			break;
+		}
+	}
+	for(size_t i = 0; i < fl.size() && fail.empty(); ++i)
+		if(!Rd(h, entryAt(fl[i]), ent, 8) || memcmp(ent, tw[fl[i].first].entry1[fl[i].second], 8) != 0)
+			fail = Fmt("the read-back of the %s directory entry of tile %u differs", LayerName(fl[i].second), tw[fl[i].first].tile);
+	res.msWrite = NowMs() - t0 - res.msPrepare;
 	res.ms = NowMs() - t0;
 	if(fail.empty())
 	{
@@ -710,9 +938,13 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 		res.line = Fmt("exefield: Written: %zu rect(s), %llu samples, %llu heights and %llu materials changed, %u tiles, %u writes, "
 		               "%u region checks, %.2f ms (prepare %.2f, write %.2f)", nRects, (unsigned long long)res.samples, (unsigned long long)res.heightsChanged,
 		               (unsigned long long)res.materialsChanged, res.tiles, res.writes, res.regionChecks, res.ms, res.msPrepare, res.msWrite);
+		if(flips)
+			res.line += Fmt("; packed blocks: %zu entries changed, %u + %u given a pool block (height + kind; spare blocks left %d + %d)",
+			                flips, res.unpacked[0], res.unpacked[1], res.unpacked[0] ? (int)res.sparesLeft[0] : -1,
+			                res.unpacked[1] ? (int)res.sparesLeft[1] : -1);
 		return res;
 	}
-	if(done == 0 && !objectChanged)
+	if(done == 0 && !flipped && !objectChanged)
 	{
 		res.status = ExeFieldStatus::Refused;
 		res.line = "LOUD: exefield: Refused: " + fail + "; nothing written, the change waits for the reload";
@@ -721,12 +953,49 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 	if(objectChanged)
 	{
 		// The pools may belong to another load now: writing the old bytes back could hit memory that is no longer the field.
-		res.status = done ? ExeFieldStatus::RollbackFailed : ExeFieldStatus::Refused;
+		res.status = done || flipped ? ExeFieldStatus::RollbackFailed : ExeFieldStatus::Refused;
 		res.line = Fmt("LOUD: exefield: %s: %s; %zu of %zu writes made, not restored (the field is being rebuilt); the change "
-		               "waits for the reload", ExeFieldStatusName(res.status), fail.c_str(), done, wr.size());
+		               "waits for the reload", ExeFieldStatusName(res.status), fail.c_str(), done + flipped, wr.size() + fl.size());
 		return res;
 	}
 	std::string rbFail;
+	// The entries first. An entry never goes back from a pool block to a packed value: a reader in the EXE between its two
+	// loads (state, then value or index) would take the value for an index and read past the pool. Such a block stays in the
+	// pool and gets its old content below (its one old value in every texel). A packed entry whose value changed gets it back.
+	size_t stayed = 0;
+	for(size_t k = flipped; k-- > 0;)
+	{
+		TileWork& w = tw[fl[k].first];
+		const int l = fl[k].second;
+		const uint8_t* e0 = w.entry0[l];
+		if(w.take[l])
+		{
+			uint16_t state = 0;
+			if(!Rd(h, entryAt(fl[k]), ent, 8))
+				rbFail = "restore entry " + std::to_string(k) + ": unreadable";
+			memcpy(&state, ent, 2);
+			if(state == 0)
+			{
+				w.stays[l] = true;
+				++stayed;
+				if(memcmp(ent, w.entry1[l], 8) != 0)
+					rbFail = "restore entry " + std::to_string(k) + ": it names another block";
+				continue;
+			}
+		}
+		if(!RegionOk(h, entryAt(fl[k]), 8, res.regionChecks, why))
+		{
+			rbFail = "restore entry " + std::to_string(k) + ": " + why;
+			continue;
+		}
+		++res.writes;
+		bool any = false;
+		if(!WrEntry(h, entryAt(fl[k]), e0, any, why))
+			rbFail = "restore entry " + std::to_string(k) + ": " + why;
+		else if(!Rd(h, entryAt(fl[k]), ent, 8) || memcmp(ent, e0, 8) != 0)
+			rbFail = "restore entry " + std::to_string(k) + ": the read-back differs";
+	}
+	if(rbFail.empty())
 	for(size_t k = done; k-- > 0;)
 	{
 		const Run& r = wr[k];
@@ -744,10 +1013,12 @@ ExeFieldResult WriteExeFieldWindow(const ExeFieldTarget& t, const c5r::heightfie
 		else if(!Rd(h, r.addr, rb.data(), rb.size()) || memcmp(rb.data(), buf.data(), buf.size()) != 0)
 			rbFail = Fmt("restore %zu at 0x%llX: the read-back differs", k, (unsigned long long)r.addr);
 	}
+	if(stayed && rbFail.empty())
+		fail += Fmt(" (%zu packed block(s) keep their new pool block, with the old content)", stayed);
 	res.ms = NowMs() - t0;
 	res.status = rbFail.empty() ? ExeFieldStatus::RolledBack : ExeFieldStatus::RollbackFailed;
 	res.line = Fmt("LOUD: exefield: %s: %s; %zu write(s) %s%s; the change waits for the reload", ExeFieldStatusName(res.status),
-	               fail.c_str(), done, rbFail.empty() ? "restored and read back equal" : "NOT all restored: ", rbFail.c_str());
+	               fail.c_str(), done + flipped, rbFail.empty() ? "restored and read back equal" : "NOT all restored: ", rbFail.c_str());
 	return res;
 }
 

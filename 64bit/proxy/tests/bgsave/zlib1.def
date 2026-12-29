@@ -1,0 +1,9 @@
+LIBRARY zlib1
+EXPORTS
+    deflateInit_
+    deflate
+    deflateEnd
+    inflateInit_
+    inflate
+    inflateEnd
+    zlibVersion

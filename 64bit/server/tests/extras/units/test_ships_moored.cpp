@@ -5,6 +5,7 @@
 // PASS|FAIL <why>" per case. Exit: 0 every case passed, 1 a case failed, 2 no case matched. No install, no device.
 #include <windows.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -189,6 +190,74 @@ c5r::heightfield::HeightGrid SouthSea()
 {
 	return Grid([](float, float y) { return y < kCy - 20.0f; });
 }
+// Ticket 5565: a coast cut exactly along the tiles. water(k): the city's neighbour k (0 E, 1 NE, 2 NW, 3 W, 4 SW, 5 SE) is
+// water; outer: every tile further out is. The city's own tile is land.
+c5r::heightfield::HeightGrid TileSea(unsigned waterMask, bool outer)
+{
+	return Grid([waterMask, outer](float x, float y) {
+		const float rowH = 64.0f * 0.866f;
+		float best = 1e9f, bx = 0, by = 0;
+		const int r0 = (int)std::floor((y - kCy) / rowH + 0.5f);
+		for(int r = r0 - 1; r <= r0 + 1; ++r)
+		{
+			const float ox = (r % 2) ? 32.0f : 0.0f;
+			const float c = std::floor((x - kCx - ox) / 64.0f + 0.5f) * 64.0f + ox;
+			const float d = std::hypot(x - kCx - c, y - kCy - (float)r * rowH);
+			if(d < best)
+				best = d, bx = c, by = (float)r * rowH;
+		}
+		const float d = std::hypot(bx, by);
+		if(d < 1.0f)
+			return false;
+		if(d > 70.0f)
+			return outer;
+		const int k = ((int)std::floor(std::atan2(by, bx) / (kPi / 3.0f) + 0.5f) + 6) % 6;
+		return (waterMask >> k & 1u) != 0;
+	});
+}
+
+// Ticket 5565: the gap between two hulls seen as rectangles (half length and half beam in world units, the hull along
+// hullRad), by the separating axes: > 0 apart by at least that much, <= 0 they overlap. The test's own rule, not the product's.
+struct Hull
+{
+	float x, y, rad, halfLen, halfBeam;
+};
+float HullGap(const Hull& a, const Hull& b)
+{
+	const Hull* h[2] = {&a, &b};
+	float best = -1e9f;
+	for(int i = 0; i < 4; ++i)
+	{
+		const float ang = h[i / 2]->rad + (i % 2 ? 0.5f * kPi : 0.0f);
+		const float ax = std::cos(ang), ay = std::sin(ang);
+		float reach = 0;
+		for(const Hull* q : h)
+			reach += q->halfLen * std::fabs(std::cos(q->rad) * ax + std::sin(q->rad) * ay) +
+			         q->halfBeam * std::fabs(-std::sin(q->rad) * ax + std::cos(q->rad) * ay);
+		best = (std::max)(best, std::fabs((b.x - a.x) * ax + (b.y - a.y) * ay) - reach);
+	}
+	return best;
+}
+Hull HullOf(float x, float y, float yaw) { return Hull{x, y, yaw - 0.5f * kPi, 0.5f * kInner, 0.2f * kInner}; }
+Hull HullOf(const MooredSlot& s) { return HullOf(s.x, s.y, s.yaw); }
+bool AllApart(const std::vector<MooredSlot>& v)
+{
+	for(size_t i = 0; i < v.size(); ++i)
+		for(size_t j = 0; j < i; ++j)
+			if(!(HullGap(HullOf(v[i]), HullOf(v[j])) > 0))
+				return false;
+	return true;
+}
+// The least gap between a moored hull and a boat at the centre of the city's neighbour tile k, over the boat's headings
+float NeighbourGap(const MooredSlot& s, int k)
+{
+	float best = 1e9f;
+	const float a = (float)k * kPi / 3.0f;
+	for(int d = 0; d < 180; d += 5)
+		best = (std::min)(best, HullGap(HullOf(s), Hull{kCx + 2 * kInner * std::cos(a), kCy + 2 * kInner * std::sin(a),
+		                                              (float)d * kPi / 180.0f, 0.5f * kInner, 0.2f * kInner}));
+	return best;
+}
 
 // ShipsMoored with its state forced (the option row 25 comes with the rows of epic 0455, W3's hunk; once the row exists the
 // module asks Vp64Opt::Extra and the cases that need "on" keep this wrapper)
@@ -366,45 +435,50 @@ bool CaseRow()
 	// (a) bow to land, one ship: the south side (the first in the order) at 1.2 inner: the bow end (0.5 inner = 16 units
 	// towards the city) is the first to reach the water that begins 20 units south of the centre (1.1: 35.2 - 16 = 19.2 < 20)
 	EXPECT(PlanMooredRow(south, kCx, kCy, kInner, 1, MooredLook::BowToLand, out) && out.size() == 1);
-	EXPECT(out[0].side == 0 && Near(out[0].share, 1.2f) && Near(out[0].x, kCx) && Near(out[0].y, kCy - 38.4f) &&
-	       NearAngle(out[0].yaw, kPi) && out[0].scale == 1.0f);
-	// three ships side by side along the shore (x), 0.5 inner apart, in order
+	EXPECT(Near(out[0].share, 1.2f) && Near(out[0].x, kCx) && Near(out[0].y, kCy - 38.4f) && NearAngle(out[0].yaw, kPi) &&
+	       out[0].scale == 1.0f);
+	// three ships (ticket 5565; was a row 0.5 inner apart): the first at the south seam as alone; the next at the south-east
+	// and the south-west seams. Their east and west tiles are land, so each is set 0.2 inner into the southern water tile,
+	// 1.4 inner out (its bow 0.623 inner south of the centre, in the first sample row of water; at 1.3: 0.573)
 	EXPECT(PlanMooredRow(south, kCx, kCy, kInner, 3, MooredLook::BowToLand, out) && out.size() == 3);
-	EXPECT(Near(out[0].x, kCx - 16.0f) && Near(out[1].x, kCx) && Near(out[2].x, kCx + 16.0f));
-	EXPECT(Near(out[0].y, kCy - 38.4f) && Near(out[2].y, kCy - 38.4f) && out[2].side == 0);
-	// (b) along the shore: the hull parallel to the edge, so only half the beam (0.2 inner = 6.4 units) reaches towards the
-	// city: 0.9 inner (0.8: 25.6 - 6.4 = 19.2 < 20); facing east (yaw pi/2); two ships end to end 1.1 inner apart
+	const float ex = (0.8660254f * 1.4f - 0.5f * 0.2f) * kInner, ey = (0.5f * 1.4f + 0.8660254f * 0.2f) * kInner;
+	EXPECT(Near(out[0].x, kCx) && Near(out[0].y, kCy - 38.4f) && NearAngle(out[0].yaw, kPi));
+	EXPECT(Near(out[1].x, kCx + ex, 5e-3f) && Near(out[1].y, kCy - ey, 5e-3f) && NearAngle(out[1].yaw, -30 * kPi / 180 - 0.5f * kPi));
+	EXPECT(Near(out[2].x, kCx - ex, 5e-3f) && Near(out[2].y, kCy - ey, 5e-3f) && NearAngle(out[2].yaw, -150 * kPi / 180 - 0.5f * kPi));
+	// (b) alongside (ticket 5565; was a row end to end south of the centre): one ship per water edge, south-east first, the
+	// hull along the edge, 0.9 inner out and 0.2 along it to the south; the second at the south-west edge clear of the first
 	EXPECT(PlanMooredRow(south, kCx, kCy, kInner, 2, MooredLook::AlongShore, out) && out.size() == 2);
-	EXPECT(out[0].side == 0 && Near(out[0].share, 0.9f) && Near(out[0].y, kCy - 28.8f) && NearAngle(out[0].yaw, 0.5f * kPi));
-	EXPECT(Near(out[0].x, kCx - 17.6f) && Near(out[1].x, kCx + 17.6f));
+	EXPECT(Near(out[0].x, kCx + (0.5f * 0.9f - 0.8660254f * 0.2f) * kInner, 5e-3f) &&
+	       Near(out[0].y, kCy - (0.8660254f * 0.9f + 0.5f * 0.2f) * kInner, 5e-3f) && NearAngle(out[0].yaw, 2 * kPi / 3));
+	EXPECT(Near(out[1].x, kCx - (0.5f * 1.2f + 0.8660254f * 0.3f) * kInner, 5e-3f) &&
+	       Near(out[1].y, kCy - (0.8660254f * 1.2f - 0.5f * 0.3f) * kInner, 5e-3f) && NearAngle(out[1].yaw, kPi / 3));
+	EXPECT(AllApart(out));
 	// (c) out to sea: the same distance as (a), the bow south (yaw 0)
-	EXPECT(PlanMooredRow(south, kCx, kCy, kInner, 1, MooredLook::OutToSea, out) && out[0].side == 0 &&
+	EXPECT(PlanMooredRow(south, kCx, kCy, kInner, 1, MooredLook::OutToSea, out) && Near(out[0].x, kCx) &&
 	       Near(out[0].share, 1.2f) && NearAngle(out[0].yaw, 0.0f));
 	// (d) smaller: scale 0.8, its bow end 12.8 units from the root: 1.1 inner, nearer than (a)
 	EXPECT(PlanMooredRow(south, kCx, kCy, kInner, 1, MooredLook::BowToLandSmall, out) && out[0].scale == 0.8f &&
-	       Near(out[0].share, 1.1f) && out[0].side == 0);
+	       Near(out[0].share, 1.1f) && Near(out[0].x, kCx));
 	// a land-locked plot (no water anywhere): no row
 	const c5r::heightfield::HeightGrid land = Grid([](float, float) { return false; });
 	EXPECT(!PlanMooredRow(land, kCx, kCy, kInner, 1, MooredLook::BowToLand, out) && out.empty());
 	// a one-plot island (land only within 20 units of the centre): the south side, as with the south sea
 	const c5r::heightfield::HeightGrid island =
 	    Grid([](float x, float y) { return (x - kCx) * (x - kCx) + (y - kCy) * (y - kCy) > 400.0f; });
-	EXPECT(PlanMooredRow(island, kCx, kCy, kInner, 1, MooredLook::BowToLand, out) && out[0].side == 0 && Near(out[0].share, 1.2f));
-	// the sea north only: the south, east and west sides fail; north-east and north-west fit at the same distance, the earlier
-	// in the order (north-east, index 5) wins, at 1.3 inner (the bow end 0.866 x (41.6 - 16) = 22.2 north of the centre;
-	// 1.2: 19.4); the bow to the city: facing 60 + 180 degrees, yaw 60 + 270 = -30 degrees
+	EXPECT(PlanMooredRow(island, kCx, kCy, kInner, 1, MooredLook::BowToLand, out) && Near(out[0].x, kCx) && Near(out[0].share, 1.2f));
+	// the sea north only: the north seam, between the two water tiles, at 1.2 inner, the bow south (ticket 5565; was the
+	// north-east side, straight at the next tile's centre)
 	const c5r::heightfield::HeightGrid north = Grid([](float, float y) { return y > kCy + 20.0f; });
-	EXPECT(PlanMooredRow(north, kCx, kCy, kInner, 1, MooredLook::BowToLand, out) && out[0].side == 5);
-	EXPECT(Near(out[0].share, 1.3f) && NearAngle(out[0].yaw, -kPi / 6.0f));
-	EXPECT(Near(out[0].x, kCx + 0.5f * out[0].share * kInner) && Near(out[0].y, kCy + 0.8660254f * out[0].share * kInner, 2e-3f));
+	EXPECT(PlanMooredRow(north, kCx, kCy, kInner, 1, MooredLook::BowToLand, out) && Near(out[0].x, kCx, 5e-3f) &&
+	       Near(out[0].y, kCy + 38.4f, 5e-3f) && NearAngle(out[0].yaw, 0.0f));
 	// a narrow inlet south (16 units wide): one ship fits bow to land; a row of three side by side does not, so the fallback
 	// places the first ship alone at the same spot and finds no spot for the other two (the inlet is too narrow and too
 	// short for a second hull one gap away); along the shore not even one ship fits (the hull is 32 units long)
 	const c5r::heightfield::HeightGrid inlet = Grid([](float x, float y) { return y < kCy - 20.0f && std::fabs(x - kCx) < 8.0f; });
-	EXPECT(PlanMooredRow(inlet, kCx, kCy, kInner, 1, MooredLook::BowToLand, out) && out[0].side == 0);
+	EXPECT(PlanMooredRow(inlet, kCx, kCy, kInner, 1, MooredLook::BowToLand, out) && Near(out[0].x, kCx) && Near(out[0].y, kCy - 38.4f));
 	const MooredSlot one = out[0];
 	EXPECT(PlanMooredRow(inlet, kCx, kCy, kInner, 3, MooredLook::BowToLand, out) && out.size() == 3);
-	EXPECT(out[0].side == 0 && out[0].x == one.x && out[0].y == one.y && out[1].side == -1 && out[2].side == -1);
+	EXPECT(out[0].side >= 0 && out[0].x == one.x && out[0].y == one.y && out[1].side == -1 && out[2].side == -1);
 	EXPECT(!PlanMooredRow(inlet, kCx, kCy, kInner, 2, MooredLook::AlongShore, out) && out.empty());
 	// a bay with a pier of land down its middle (water 20-60 units south of the centre, within 40 units east and west, but
 	// not within 10 of the centre's x): wherever the two ships go (as the row or by the fallback), both stand on water
@@ -413,7 +487,7 @@ bool CaseRow()
 		return y < kCy - 20.0f && y > kCy - 60.0f && std::fabs(x - kCx) < 40.0f && !(std::fabs(x - kCx) < 10.0f);
 	});
 	EXPECT(PlanMooredRow(pier, kCx, kCy, kInner, 2, MooredLook::BowToLand, out) && out.size() == 2);
-	EXPECT(out[0].side >= 0 && out[1].side >= 0 && std::hypot(out[0].x - out[1].x, out[0].y - out[1].y) >= 16.0f - 1e-3f);
+	EXPECT(out[0].side >= 0 && out[1].side >= 0 && AllApart(out));
 	for(const MooredSlot& sl : out)
 		EXPECT(srvextras::MooredFootOnWater(pier, sl.x, sl.y, sl.yaw - 0.5f * kPi, kInner, 1.0f));
 	// bad inputs
@@ -426,7 +500,154 @@ bool CaseRow()
 	return true;
 }
 
-// The scene with the extra on: the ships in the city moored on the south side in a row (the hidden one shown opaque, the
+// Ticket 5565 (fork #60, 2026-12-13): one ship per seam, a seam being the line that runs out from a corner of the city's
+// tile between two neighbour tiles. On open water no moored hull touches a boat on any next tile, whatever its heading.
+bool CaseSeams()
+{
+	using srvextras::PlanMooredRow;
+	std::vector<MooredSlot> out;
+	for(MooredLook look : {MooredLook::BowToLand, MooredLook::AlongShore})
+	{
+		// an island city, six ships: six different places, every hull on water, apart from each other and from a boat on each of
+		// the six next tiles
+		const c5r::heightfield::HeightGrid sea = TileSea(0x3f, true);
+		EXPECT(PlanMooredRow(sea, kCx, kCy, kInner, 6, look, out) && out.size() == 6 && AllApart(out));
+		for(const MooredSlot& m : out)
+		{
+			EXPECT(m.side >= 0 && srvextras::MooredFootOnWater(sea, m.x, m.y, m.yaw - 0.5f * kPi, kInner, 1.0f));
+			// look b: the coast of this field is the tiles' own edge, farther out than a real one; the first ship is clear
+			for(int k = 0; k < 6; ++k)
+				EXPECT(NeighbourGap(m, k) > 0 || (look == MooredLook::AlongShore && &m != &out[0]));
+		}
+		// every coast of one to five water tiles: each ship that has a place is on water, two ships have one wherever there is a
+		// water tile and lie apart (look a), and the first is clear of the next tiles' boats where two water tiles lie side by side
+		for(unsigned mask = 1; mask < 63; ++mask)
+			for(bool outer : {false, true})
+			{
+				const c5r::heightfield::HeightGrid g = TileSea(mask, outer);
+				for(int n : {1, 2, 3})
+				{
+					EXPECT(PlanMooredRow(g, kCx, kCy, kInner, n, look, out) && (int)out.size() == n);
+					std::vector<MooredSlot> placed;
+					for(const MooredSlot& m : out)
+						if(m.side >= 0)
+						{
+							EXPECT(srvextras::MooredFootOnWater(g, m.x, m.y, m.yaw - 0.5f * kPi, kInner, 1.0f));
+							placed.push_back(m);
+						}
+					if(n <= 2)
+						EXPECT(AllApart(placed));
+					if(look == MooredLook::BowToLand)
+						EXPECT((int)placed.size() >= (n < 2 ? n : 2));
+					if(look == MooredLook::BowToLand && (mask & (mask << 1 | mask >> 5)))
+						for(int k = 0; k < 6; ++k)
+							EXPECT(!(mask >> k & 1u) || NeighbourGap(out[0], k) > 0);
+				}
+			}
+	}
+	// a one-tile lake (south-east) and the sea (west): the ship lies at sea, west of the centre; the lake alone: on the lake
+	EXPECT(PlanMooredRow(Grid([](float x, float y) {
+		       return std::hypot(x - (kCx + 32.0f), y - (kCy - 55.4f)) < 30.0f || x < kCx - 34.0f;
+	       }), kCx, kCy, kInner, 1, MooredLook::BowToLand, out) && out[0].x < kCx - 20.0f);
+	EXPECT(PlanMooredRow(TileSea(1u << 5, false), kCx, kCy, kInner, 1, MooredLook::BowToLand, out) && out[0].x > kCx &&
+	       out[0].y < kCy);
+	return true;
+}
+
+// Ticket 5565, the Great Admiral: a ship that enters the city, whatever its id, moves no ship already moored there; one that
+// leaves neither. Through the extra itself, frame by frame. A fresh start gives the places in id order.
+bool CaseAdmiral()
+{
+	const c5r::heightfield::HeightGrid grid = SouthSea();
+	struct P
+	{
+		float x = 0, y = 0, yaw = 0;
+		bool on = false;
+	};
+	auto frame = [&grid](srvextras::UnitExtra& e, const std::vector<int>& ids) {
+		std::vector<SrvFeed::UnitRecord> units;
+		for(int id : ids)
+			units.push_back(Rec(0, id, kTrireme, kSea, kCityPlot, 0, 1));
+		UnitExtrasFrame fr;
+		fr.units = &units;
+		fr.grid = &grid;
+		fr.width = 10;
+		fr.height = 8;
+		std::string why;
+		std::map<int, P> out;
+		if(!e.beginFrame(fr, why))
+			return out;
+		for(const SrvFeed::UnitRecord& r : units)
+		{
+			UnitOverride io;
+			UnitExtraUnit u = XU(r, true);
+			if(!e.unit(u, io, why) || !io.root)
+				continue;
+			P p;
+			p.x = io.rootX;
+			p.y = io.rootY;
+			p.yaw = io.yaw;
+			p.on = true;
+			out[r.id] = p;
+		}
+		return out;
+	};
+	auto same = [](const P& a, const P& b) { return a.on && b.on && a.x == b.x && a.y == b.y && a.yaw == b.yaw; };
+	auto apart = [](const P& a, const P& b) {
+		return a.on && b.on && HullGap(HullOf(a.x, a.y, a.yaw), HullOf(b.x, b.y, b.yaw)) > 0;
+	};
+	for(MooredLook look : {MooredLook::BowToLand, MooredLook::AlongShore})
+	{
+		std::unique_ptr<srvextras::UnitExtra> e = srvextras::MakeShipsMoored(Vp64Opt::kCount, look);
+		std::map<int, P> a = frame(*e, {5001}), b = frame(*e, {5001, 6001}), c = frame(*e, {4001, 5001, 6001});
+		EXPECT(a[5001].on);
+		EXPECT(same(a[5001], b[5001]) && apart(b[5001], b[6001]));                 // the Admiral, made later
+		EXPECT(same(a[5001], c[5001]) && same(b[6001], c[6001]));                  // one made earlier that enters last
+		if(c[4001].on)
+			EXPECT(apart(c[4001], c[5001]) && apart(c[4001], c[6001]));
+		// the first ship leaves: the Admiral stays where he is; back again, it takes a free place
+		std::map<int, P> d = frame(*e, {6001}), f = frame(*e, {5001, 6001});
+		EXPECT(same(b[6001], d[6001]) && same(b[6001], f[6001]) && apart(f[5001], f[6001]));
+		// after a load (a new extra): ships that entered in id order lie as before
+		std::unique_ptr<srvextras::UnitExtra> g = srvextras::MakeShipsMoored(Vp64Opt::kCount, look);
+		std::map<int, P> h = frame(*g, {5001, 6001});
+		EXPECT(same(b[5001], h[5001]) && same(b[6001], h[6001]));
+	}
+	return true;
+}
+
+// Ticket 5565: a canal fort on the plot next to the city, three ships each: no hull touches another, across the two ports too
+bool CaseFortNextDoor()
+{
+	const c5r::heightfield::HeightGrid grid = SouthSea();   // the city at (3, 2), the fort at (4, 2), both on land
+	std::vector<SrvFeed::UnitRecord> units;
+	for(int i = 0; i < 6; ++i)
+		units.push_back(Rec(0, 5001 + i, kTrireme, kSea, kCityPlot + (i % 2), 0, 1));
+	UnitExtrasFrame fr;
+	fr.units = &units;
+	fr.grid = &grid;
+	fr.width = 10;
+	fr.height = 8;
+	std::string why;
+	std::unique_ptr<srvextras::UnitExtra> e = srvextras::MakeShipsMoored(Vp64Opt::kCount, MooredLook::BowToLand);
+	EXPECT(e->beginFrame(fr, why));
+	std::vector<Hull> hulls;
+	for(int i = 0; i < 6; ++i)
+	{
+		UnitOverride io;
+		UnitExtraUnit u = XU(units[(size_t)i], true, 3 + i % 2, 2);
+		EXPECT(e->unit(u, io, why));
+		if(io.root)
+			hulls.push_back(HullOf(io.rootX, io.rootY, io.yaw));
+	}
+	EXPECT(hulls.size() >= 5);
+	for(size_t i = 0; i < hulls.size(); ++i)
+		for(size_t j = 0; j < i; ++j)
+			EXPECT(HullGap(hulls[i], hulls[j]) > 0);
+	return true;
+}
+
+// The scene with the extra on: the ships in the city moored on the south side (the hidden one shown opaque, the
 // listed one moved), turned bow to land; the ship at sea, the dead ones and the warrior as stock has them
 bool CaseSceneOn()
 {
@@ -448,9 +669,9 @@ bool CaseSceneOn()
 	const cu::UnitInput* s = Find(b, 0, 5003);
 	EXPECT(a && c && s && !Find(b, 0, 5004) && !Find(b, 0, 5005) && !Find(b, 0, 5006));
 	EXPECT(a->fade_from == 1 && a->fade_to == 0 && a->fade == 0 && a->plot_x == 3 && a->plot_y == 2);   // shown opaque
-	// the row of two side by side: 5001 west, 5002 east, 0.5 inner apart, 1.2 inner south of the centre
-	EXPECT(a->has_root && Near(a->root_x, kCx - 8.0f) && Near(a->root_y, kCy - 38.4f));
-	EXPECT(c->has_root && Near(c->root_x, kCx + 8.0f) && Near(c->root_y, kCy - 38.4f));
+	// one ship per seam (ticket 5565; was a row of two): 5001 at the south seam, 5002 at the south-east seam (CaseRow)
+	EXPECT(a->has_root && Near(a->root_x, kCx) && Near(a->root_y, kCy - 38.4f));
+	EXPECT(c->has_root && Near(c->root_x, kCx + 35.60f, 0.01f) && Near(c->root_y, kCy - 27.94f, 0.01f));
 	EXPECT(!s->has_root);
 	EXPECT(b.listed == 3 && b.xforms.size() == 2);
 	const UnitXform& xa = b.xforms.at(UnitKeyOf(0, 5001));
@@ -467,7 +688,7 @@ bool CaseSceneOn()
 	       mc.scaled == 0);
 	// a second frame: the same places
 	f.core.build(nullptr, &f.grid, 1200, b);
-	EXPECT(Find(b, 0, 5001) && Near(Find(b, 0, 5001)->root_x, kCx - 8.0f) && f.core.counters().xShown == 2);
+	EXPECT(Find(b, 0, 5001) && Near(Find(b, 0, 5001)->root_x, kCx) && f.core.counters().xShown == 2);
 	// the small look: scaled 0.8, in the xforms
 	PortFixture g;
 	ForcedOn* y = nullptr;
@@ -538,8 +759,8 @@ bool CaseFlagOff()
 
 // D250 (ticket 4984, the owner 2026-11-24): the option's value is the look. The real extra on its row (kShipsMoored), the
 // module configured from an options text: 0 draws nothing (the scene before); 1 = look (a) BowToLand (bow to the city at
-// the unit's own art scale, extra scale 1, side by side 0.5 inner apart; D381 2026-12-05, ticket 5247: was look (d) at
-// 0.8); 2 = look (b) AlongShore (hull along the shore, scale 1, end to end 1.1 inner apart). Each value's look line logged
+// the unit's own art scale, extra scale 1; D381 2026-12-05, ticket 5247: was look (d) at 0.8), one ship per seam; 2 = look
+// (b) AlongShore (hull along the tile's edge, scale 1), one ship per water edge (both ticket 5565; were rows). Each value's look line logged
 // once after the first frame.
 bool CaseValues()
 {
@@ -560,16 +781,14 @@ bool CaseValues()
 		const char* text;
 		int value;            // -1: the default (no line)
 		MooredLook look;
-		float scale, gap;     // gap: the roots' distance, shares of the inner radius
-		float yaw;            // the seam's yaw on the south side
-		bool alongX;          // the row runs along x (the shore is the south edge either way)
+		float scale;
 	};
 	const V vs[] = {
-	    {"[Extras]\nEnableVisualAdditions = 1\n", -1, MooredLook::BowToLand, 0, 0, 0, true},
-	    {"[Extras]\nEnableVisualAdditions = 1\nShipsMoored = 0\n", 0, MooredLook::BowToLand, 0, 0, 0, true},
-	    {"[Extras]\nEnableVisualAdditions = 1\nShipsMoored = 1\n", 1, MooredLook::BowToLand, 1.0f, 0.5f, kPi, true},
-	    {"[Extras]\nEnableVisualAdditions = 1\nShipsMoored = 2\n", 2, MooredLook::AlongShore, 1.0f, 1.1f, 0.5f * kPi, true},
-	    {"[Extras]\nShipsMoored = 2\n", -2, MooredLook::BowToLand, 0, 0, 0, true},   // the visual switch at its default 0
+	    {"[Extras]\nEnableVisualAdditions = 1\n", -1, MooredLook::BowToLand, 0},
+	    {"[Extras]\nEnableVisualAdditions = 1\nShipsMoored = 0\n", 0, MooredLook::BowToLand, 0},
+	    {"[Extras]\nEnableVisualAdditions = 1\nShipsMoored = 1\n", 1, MooredLook::BowToLand, 1.0f},
+	    {"[Extras]\nEnableVisualAdditions = 1\nShipsMoored = 2\n", 2, MooredLook::AlongShore, 1.0f},
+	    {"[Extras]\nShipsMoored = 2\n", -2, MooredLook::BowToLand, 0},   // the visual switch at its default 0
 	};
 	for(const V& v : vs)
 	{
@@ -610,13 +829,12 @@ bool CaseValues()
 		const cu::UnitInput* c = Find(b, 0, 5002);
 		EXPECT(a && c && a->has_root && c->has_root);
 		EXPECT(Near(a->root_x, row[0].x) && Near(a->root_y, row[0].y) && Near(c->root_x, row[1].x) && Near(c->root_y, row[1].y));
-		EXPECT(a->root_y < kCy && c->root_y < kCy && Near(a->root_y, c->root_y));   // on the south (water) side, in a row
-		EXPECT(Near(c->root_x - a->root_x, v.gap * kInner));                          // the look's gap x its scale
+		EXPECT(a->root_y < kCy && c->root_y < kCy && AllApart(row));   // on the south (water) side, each at its own place
 		EXPECT(b.xforms.size() == 2);
 		for(int key : {5001, 5002})
 		{
 			const UnitXform& t = b.xforms.at(UnitKeyOf(0, key));
-			EXPECT(t.heading && NearAngle(t.yaw, v.yaw) && t.scale == v.scale);
+			EXPECT(t.heading && NearAngle(t.yaw, row[key == 5001 ? 0 : 1].yaw) && t.scale == v.scale);
 		}
 		EXPECT(f.core.counters().xScaled == (v.scale != 1.0f ? 4u : 0u));   // two frames
 		MooredCounts n;
@@ -657,7 +875,7 @@ bool CaseValues()
 		f.core.setExtras(feat.get());
 		f.core.build(nullptr, &f.grid, 1100, b);
 		EXPECT(LogCount("units extra ShipsMoored: look (b) AlongShore (ShipsMoored = 2)") == 1);
-		EXPECT(b.xforms.size() == 2 && NearAngle(b.xforms.at(UnitKeyOf(0, 5001)).yaw, 0.5f * kPi));
+		EXPECT(b.xforms.size() == 2 && NearAngle(b.xforms.at(UnitKeyOf(0, 5001)).yaw, 2 * kPi / 3));
 	}
 	return true;
 }
@@ -1031,6 +1249,7 @@ const Case kCases[] = {
     {"moored_choice", CaseChoice}, {"moored_row", CaseRow},       {"moored_scene_on", CaseSceneOn},
     {"moored_flag_off", CaseFlagOff}, {"moored_inputs", CaseInputs}, {"moored_held_walking", CaseHeldWalking},
     {"moored_cost", CaseCost},  {"moored_values", CaseValues},
+    {"moored_seams", CaseSeams}, {"moored_admiral", CaseAdmiral}, {"moored_fort_next_door", CaseFortNextDoor},
     {"moored_leave_walk", CaseLeaveWalk}, {"moored_enter_walk", CaseEnterWalk}, {"moored_art_scale", CaseArtScale},
 };
 

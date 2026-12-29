@@ -36,8 +36,13 @@ What does differ: the hash functions and bucket logic of `stdext::hash_*` / `std
 **iteration order of unordered containers differs** `[C]`; addresses of heap objects (differ between any two runs, and
 between the builds); and the CRT math functions (`msvcr90` vs UCRT).
 
-Not checked: behaviour of these algorithms with a comparator that is *not* a strict weak order (none was found, see
-category 2), and the heap-sort fallback of `std::sort` on adversarial input (only reachable from the two integer sorts,
+**Corrected 2026-12-19 (ticket 5813): one comparator is not a strict weak order**, the city religion sort
+(`CvReligionClasses.cpp`, `PrSortByPressureDesc`: "no religion" counts as equal to every religion with less pressure).
+Run with all six pairs of compiler, library and width [L, `server/evidence/5813/sortcheck.txt`]: up to 32 entries (both
+libraries' insertion sort) the result is the same everywhere, **from 33 on VC9 and MSVC 14.43 differ**. A city's list is far
+shorter (at most 15 in VP), so the two DLLs agree; upstream #13914 mends it (`upstream-dll-takes.md` 44). Replaced: "none was found".
+
+Not checked: behaviour of these algorithms with another comparator that is *not* a strict weak order (see category 2), and the heap-sort fallback of `std::sort` on adversarial input (only reachable from the two integer sorts,
 which have unique results anyway).
 
 ## 1. Unordered containers (`stdext::hash_*`, `std::tr1::unordered_*`)
@@ -76,7 +81,7 @@ Search: `(?<![\w.>:])(std::)?sort\s*\(` (4), `\bstable_sort\s*\(` (132), `\.Stab
 comparators passed to `stable_sort` (functors among them counted above; `CounselSort`, `SortThemingBonus`, `sortHotkeyPriority`, `ScoreCityEntryHighEval`,
 `SortTR`, `SortByThreatLevel`, `OpinionEval`, `LeaderWithNumTechsEval`, `CvHomelandUnitAuxIntSort`,
 `CvHomelandUnitAuxIntReverseSort`, `SortByExpectedTargetDamageDescending`, `PrSortCombatFirst`). All compare integers,
-enums or floats with `<` / `>`, with or without tie-breaks; none compares pointers or uses `<=` `[C]`. Every two-argument
+enums or floats with `<` / `>`, with or without tie-breaks; none compares pointers or uses `<=` `[C]`. *(2026-12-19, 5813: that list missed the local struct `PrSortByPressureDesc`, which adds `&& lhs.m_eReligion != NO_RELIGION` and is no strict weak order; section 0.)* Every two-argument
 `stable_sort` (99 calls) sorts values (`int`, `pair<int,...>`, `OptionWithScore<T>`, `SPlotWithScore`, ...), never raw
 pointers `[C]`.
 
@@ -86,7 +91,7 @@ pointers `[C]`.
 | S2 | `FArray::Sort` `std::sort` (`FirePlace/include/FireWorks/FArray.h:385`) | - | none | 0 callers |
 | S3 | `CvCityConnections.cpp:691` `sort` of plot indices | route-change sets | none | `vector<int>` (`PlotIndexStore`): result unique |
 | S4 | `CvTacticalAI.cpp:5639` `std::sort` of `vector<int>` (`GetPlotsUnderRangedAttackFrom`, `:5596`) | attackable plot list | none | ints: result unique (sample-checked) |
-| S5 | 245 stable sorts (132 `stable_sort`, 113 `StableSortItems`) | AI choices everywhere | none | stable sort output is fully determined by the comparator; all comparators are strict weak orders. Ties keep input order, which comes from vectors and ID loops |
+| S5 | 245 stable sorts (132 `stable_sort`, 113 `StableSortItems`) | AI choices everywhere | none | stable sort output is fully determined by the comparator; all comparators are strict weak orders but the city religion sort's (section 0, 5813; short lists, so the same on both). Ties keep input order, which comes from vectors and ID loops |
 | S6 | `nth_element`: `CvGame.cpp:10557`, `10625`, `10626`, `10627`, `10628`, `10629`; `CvMinorCivAI.cpp:12071`, `12247`, `12457`; `CvTacticalAI.cpp:12312` | medians | none | only the nth value is read, and the algorithm is identical anyway |
 | H1 | A* open list: `CvAStar.cpp:496` (`make_heap`), `:500` (`pop_heap`), `:704` (`push_heap`), comparator `PrNodeIsBetter` (`CvAStarNode.h:359`) | paths of every pathfinder | none | total order: cost, heuristic, Y, X, layer; and identical heap algorithms |
 | H2 | tactical simulation heaps: `CvTacticalAI.cpp:9561`, `11483` (`push_heap`), `12392`, `12822` (`pop_heap`), `12399`, `12829` (`make_heap`), comparator `PrPositionSortHeapGeneration` (`CvTacticalAI.h:1216`) | tactical moves | none | ties broken by position ID; identical algorithms (sample-checked) |
@@ -127,7 +132,7 @@ so their pointer order is creation order. `CvCity` and `CvUnit` objects are sepa
 | P3 | `m_worstCityPlotValues` `map<const CvCity*,int>` (`CvBuilderTaskingAI.h:280`) | `find` only (`.cpp:4578`) | - | none | lookup only |
 | P4 | `ms_kCityMap` `std::map<CvCity*,CityList>` (`CvCityManager.cpp:13`, `15`) | iterated `:65`, `:86`, `:100` | order of equal-distance cities in each city's "nearby cities" list (`AddToSortedList` inserts before the first city at `<=` distance, `:46`) | none (pre-existing address order) | only consumer `CvPlayerTrade::CanCreateTradeRoute` (`CvTradeClasses.cpp:4502`) returns whether *any* route exists; the path check reads a cache. Decision-neutral `[C]`. Optional hygiene: key by city ID |
 | P5 | `map<CvPlot*,ReachablePlots>` (`CvHomelandAI.cpp:1687`) | `find`/`[]` only (`:1692`, `:1717`) | - | none | lookup only (and plot array) |
-| P6 | `map<CvUnit*,ReachablePlots>` `allWorkersReachablePlots` (`CvHomelandAI.cpp:3401`) | `find` only (`:3216`) | - | none | lookup only |
+| P6 | `map<CvUnit*,ReachablePlots>` `allWorkersReachablePlots` (`CvHomelandAI.cpp:3401`) | `find` only (`:3216`) | - | none | lookup only. Gone with upstream #13886 (local picks 2026-12-23, ticket 6009): `WorkerReachabilityCache`, a map by unit id, `find` and insert only, so no order to drift |
 | P7 | `DeferredFogPlots` `set<CvPlot*,PrSortByPlotIndex>` (`CvMap.h:182`) | yes | fog updates | none | explicit index comparator (`CvPlot.h:1009`) |
 | P8 | `set<CvPlot*,PrSortByPlotIndex>` `nonCityZonePlots` (`CvTacticalAnalysisMap.cpp:659`) | yes | dominance zones | none | explicit index comparator |
 | P9 | `set<CvUnit*,PrSortByUnitId>` (`CvTacticalAI.cpp:2589`), `set<CvPlot*,PrSortByPlotIndex>` (`:2631`) | iterated `:2632`, `:2648`, `:2663` | tactical targets | none | explicit ID / index comparators (`:2580`) |
@@ -269,3 +274,68 @@ Measured on the way (instrumented debug builds, turns 350-355) [L]: `CvTreasury.
 Egypt turn 353 in `GetSoftSupplyCap`'s probe of 85 units; the resulting unit cost is 569 on both, so no integer
 changed. This is the first measured `pow` difference outside the combat site (section 11 saw 0 of 558 inputs at this
 line on Standard 0-102). Logs: `tools/drift/evidence/2200/i3-*-supply-net.txt`.
+
+## 13. Beta 9's 43-civ l30 pair from turn 297: a pin asymmetry, not a site of this list (ticket 5647, 2026-12-16)
+
+Beta 9's m43 whole game (continents-large-30majors-fixed-seed, 30 majors, Large, seeds 43017/43018, turn 350; 5569 item
+59, `C:/c5-64bit-work/5569/take/m43/inter/wholegames/local1-local/out/cmp-l30-x64-l30-x86/compare.txt`): x64 release-pgo
+`5a8c6df4` (pin x64-0.1b9d `cd49e5a20`, `+m43`) and its x86 twin `i0ship-9c47a68c-m43` (`0505f69d`, pin i0-0.1b9d
+`9c47a68cc`) agree in every table through turn 296; the first difference is one DiplomacyLog row of turn 297 that only
+x64 has, `Japan Babylon ENDED_DEFENSIVE_PACT` (compare.txt's first row pair is the row after it, shifted by one); then
+WorldStateLog 299 (opinion counts), InstantYields 329, the rest from 332. Beta 8's m43 pair (pins `22a12e2bc` /
+`f8326e6d8`) passed. Evidence and scripts: `server/evidence/5647/` (`rows.py`, `rows.txt`; the game run scripts).
+
+**13.1 The cause: upstream #13831 is on the x64 pin and not on the i0 pin [C].** `git log` of both pin ranges since
+beta 8 and a patch id per commit: every behaviour commit of `22a12e2bc..cd49e5a20` has its i0 twin in
+`f8326e6d8..9c47a68cc` except `c87789305` "Check the other trade conditions when renewing a pact (#13831)" (ticket 5495,
+`upstream-dll-takes.md` 23), `3494d6ba5` (#13776's `Unit.IsNone` hunk, a Lua binding), `bb7f8c276` (#13679, per-thread
+trade path cache; i0 has no such thread) and the open-list speed package (`VP64_SPEED_OPENLIST`, a marker define of
+the x64 release build; meant to keep the path finder's order exactly). None of the last three touches diplomacy.
+5562's beta 10 batch took 5495 onto the x64 line only (its i0 batch of 14 commits has no 5495, `upstream-dll-takes.md`
+27.2), and 5495 itself had left the i0 lines out (23.5). So at the beta 9 pins `CvDeal::IsPossibleToTradeItem`'s
+Defensive Pact case still has, on i0 only, the leftover `break;` after `bIgnoreExistingDP = true;` (i0
+`CvDealClasses.cpp` 759, also 1763 and 1845 in `GetReasonsItemUntradeable`): on x86 every pact renewal is possible,
+over the limit too; on x64 a renewal is refused when it would take either side over `CalculateDefensivePactLimit`.
+
+**13.2 The first diverging decision [C, `rows.txt` from copies of both stats.db].** The Japan-Babylon pact was made at
+turn 147; deals last 50 turns at Standard speed, so it came up for renewal at 197, 247 and 297. At 297 Babylon holds 4
+pacts (Ethiopia, Japan, Greece, the Zulus; the fourth made at 276). Its AI limit is
+`min(2 + others / 10, others)` with `others` = alive majors not on its team and not vassals: 20 at turns 275-277 (limit
+4), 19 from turn 278, when Venice became Russia's vassal (limit 3), 17 at 297 (25 alive, 7 vassals with Spain, who
+became Ethiopia's vassal that turn). Renewing counts the renewed pact once: 4 - 1 + 1 = 4 > 3, so x64 refuses and the
+pact ends; x86 renews it without a check. Babylon's renewals between 278 and 296: none (Ethiopia 277, Greece 301), so
+297 is the first renewal over a limit in this game, which is why the tables agree up to 296. Everything later follows
+from that pact. Cause class: **a pin change since beta 8** (an upstream fix taken onto one of the two lines). Not STL
+order, not float, not an uninitialised read, not a 43-civ array bound: nothing in the 43-civ define is involved, only
+the 30-major game that makes the pact limit fall.
+
+**13.3 The standard variant shares the cause [C].** std builds the same two pins without the define, so std's x64 and
+its x86 twin also differ in any game where an AI pact renewal over the limit comes up; std's whole games passed only
+because none did. The x64 behaviour is the correct one (upstream master since 788ae0fa3, 2026-12-11; stock VP 5.5.1
+predates it and renews like the i0 line). Players on the 64-bit patch run the x64 DLL, so the gap is in the parity
+twin and in anything that runs the i0 line.
+
+**13.4 Fix: #13831 on the i0 line.** VP64 branch `task-5647-pact-renewal-i0-551` = i0 pin `9c47a68cc` + a pick of
+`c87789305` (`bc0e2253760842723d15bed15beffb41d01792d8`; author JohnsterID kept, no cherry-pick line, D95; patch id
+`8e8a20a9` = upstream `788ae0fa3`'s; the i0 tree has no `#line` lines). After it, `CvDealClasses.cpp` of the i0 head
+differs from the x64 pin's only in the three VP64_SMALLHEAP blocks and their `#line` lines. For beta 10: the i0 pin
+batch takes this commit (the beta 10 x64 pins already hold 5495).
+
+**13.5 The l30 x86 rerun on the fix: MATCH [L, 2026-12-16 07:29-08:00 EST, workstation, desk SLOT #44867].** The i0
+m43 release DLL of `bc0e22537` (source copy by `prep_src.py`, the take's own `inject_x86_define` and version stub;
+`build_vp_clang.py --config release --jobs 4` in the link place, `lto.sh`, 271 s; `e2b6e1eb...`, 12,133,376 B,
+`Release-5.5-121-gbc0e225376+m43 Copy`) played the l30 game by `x86game.sh`: `tools/testbed/jobs/longgames.py` with the
+take's resolved 43-slot spec, test database `0cd339f2...` and game folder (copies), c5h headless, `--no-game-logging`;
+game over Science turn 350, rc 0, 1,817 s. `statscmp` against a copy of the kept x64 run's stats.db (x64 release-pgo
+`5a8c6df4`, the take's): **17 tables, 2,971,540 rows, IDENTICAL** (`compare-fix1.txt`; the take's own compare:
+`compare-beta9-take.txt`; hashes `hashes.txt`). So #13831 was the only x64/x86 difference this game reaches, and the
+shipped x64 DLL was the correct side. Not run: D24 of the i0 take (tiny + standard, needs the i0 std release link and
+its own places), the std x86 twin's whole games on the fixed i0. *(2026-12-18, ticket 5652: both lines' beta 10 pins
+`5e3ed4743` / `ef8e8971d` have #13831; D24 tiny + standard passes and the l30 pair is identical to its end, turn 378:
+`upstream-dll-takes.md` 42.8, 42.9.)*
+
+
+**13.6 Lesson.** A take onto one pin line (x64 or i0) of a behaviour change makes the parity pair diverge in exactly the
+games where the change acts; a pin batch should list, per take, whether the other line got it and why not
+(`upstream-dll-takes.md` 23.5 said "the 32-bit i0 lines" were not done; 27 did not carry that over). The quick check:
+the commits of both pin ranges since the last passing pair, matched by subject or patch id (`server/evidence/5647/`).

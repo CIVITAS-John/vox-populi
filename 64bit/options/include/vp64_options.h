@@ -118,7 +118,11 @@ enum Id
 	// listed below; 52: RoadConnectionAnyOwner (ticket 5146); 53: FixHitlessCityStrike (ticket 5159); 54: FixFieldsOverRoads
 	// (ticket 5175); 55: ExperimentBriefMovement (ticket 5213); 56: ProtonDescriptorHeapOff (ticket 5260); 57:
 	// PlotYieldsOneCrossing (ticket 5242); 58:
-	// SaveStreamReadAhead (ticket 5252); 59: FreeTerrainReserve (ticket 5297); the next free id is 60
+	// SaveStreamReadAhead (ticket 5252); 59: FreeTerrainReserve (ticket 5297); 63: PackTerrain (ticket 5780);
+	// 64: LeaderScenesKept (ticket 5822); 65: LeaderWarThemeAtWar (ticket 5549); 66: FixWallBuffers (ticket 5872);
+	// 67: FixMusicKeptSound (ticket 5874); 68: TerrainFactor2Grid (ticket 5701); 69: LeanLuaCrossing
+	// (ticket 5605); 70-74: SaveWriteBlocks, BackgroundAutosave, AutosaveBufferReuse, EndTurnQuickTick, BakeFreshFirst
+	// (ticket 5645); 75: SyncCheck (ticket 6046); the next free id is 76
 	kFixUnitPlacement = 23,      // [Extras] FixUnitPlacement (ticket 4982, terrain only by MC #8099): bugfix, 0 = off
 	                             // (default until the maintainer accepts), 1 = figures kept out of mountain and hill rock
 	kGarrisonVisible = 24,       // [Extras] GarrisonVisible (ticket 4983): visual addition, 0 = off (default), 1 = a city's
@@ -210,7 +214,8 @@ enum Id
 	// connection's road and railroad (route states 6 and 7, the DLL's CvPlot::IsCityConnection; docs/extras/roads.md 4i);
 	// visual additions, default 0 (stock's connection look) until the owner picks per kind from the pictures (D170); read
 	// only while RoadLayout is 1 or 2 in effect (the server draws the roads). Values (srvextras::ConnectionLookOf): 0 = as
-	// stock (1x), 1 = 1.25x, 2 = 1.5x, 3 = 1.75x, 4 = two lanes at 1x, 5 = two lanes at 1.5x, 6 = two lanes at 1.75x
+	// stock (1x), 1 = 1.25x, 2 = 1.5x, 3 = 1.75x, 4 = two lanes at 1x, 5 = two lanes at 1.5x, 6 = two lanes at 1.75x,
+	// 7 = two lanes as wide as 5's with 4's gap (ticket 5853, fork #119: 1.4x in all)
 	kRoadConnectionLook = 44,    // [Extras] RoadConnectionLook: roads
 	kRailConnectionLook = 45,    // [Extras] RailConnectionLook: railroads (two lanes = a double track)
 	kFixPillageAtOnce = 46,     // [Extras] FixPillageAtOnce (ticket 0891, MC #22209, D255): a bugfix (kCatBugfix), 1 = the
@@ -305,6 +310,69 @@ enum Id
 	                             // moves a wonder the game put on a corner over water (DisplayPosition classes 2 and 4) to a
 	                             // land corner of the same class, chosen once per city for the session
 	                             // (server/src/render/landmarks/srv_wonder_place.*). Needs ServerCities = 1
+	kWarSongsOnly = 62,          // [Extras] WarSongsOnly (ticket 5548, fork #83's idea; research/02 exe-audio.md 15.8):
+	                             // visual addition (what the player hears), 0 = off (default until the owner decides: the war
+	                             // playlist as the game builds it), 1 = the proxy drops from the war playlist the songs whose
+	                             // sound the peace playlist also plays (data writes into the playlist's heap vector, D228;
+	                             // proxy/src/proxy_music_state.*). Needs nothing else
+	kPackTerrain = 63,           // [Memory] PackTerrain (ticket 5780, upstream #13810 part two, D255; research/03
+	                             // upstream-13810-terrain-memory.md 9): 1 = after each map build the proxy stores the terrain
+	                             // field's 16 x 16 blocks of one value in the EXE's directory and shrinks the two block pools
+	                             // with the EXE's own resize (proxy/src/proxy_terrainpack.h); 0 = off (default): every block
+	                             // keeps its memory, as before
+	kLeaderScenesKept = 64,      // [Memory] LeaderScenesKept (ticket 5822, the find of 5807, fork #114, D255; research/04
+	                             // ownership-and-ceiling.md 9.6 and 9.7): how many AI leaders' 3D scenes the EXE keeps:
+	                             // 0 = automatic (default: 1 under Wine/Proton, the EXE's own number on Windows), -1 = the
+	                             // EXE's own number (shipped: all), 1..42 = that many. The proxy writes it over the shipped -1
+	                             // in the EXE's .data before each game (proxy/src/proxy_scenes_kept.h); a number the player
+	                             // has set in GraphicsSettingsDX11.ini stays
+	kLeaderWarThemeAtWar = 65,   // [Extras] LeaderWarThemeAtWar (ticket 5549, fork #83's idea; research/02 exe-audio.md
+	                             // 15.8.4): visual addition (what the player hears), 0 = off (default until the owner
+	                             // decides: the leader's theme only as the first track after a start or load), 1 = when a
+	                             // war begins the active leader's war theme plays once (one data write, the music object's
+	                             // +0x40 in the EXE's .data, D228; proxy/src/proxy_music_state.*). Needs nothing else
+	kFixWallBuffers = 66,        // [Extras] FixWallBuffers (ticket 5872, K89, D255; research/02 renderer-handle-pools.md 6): a
+	                             // bugfix (kCatBugfix), 1 = on (default since D432, the owner, 2026-12-21, ticket 5899; 0
+	                             // before): the proxy has the EXE's own release called for the walls' numbers
+	                             // (proxy/src/proxy_wall_release.h); 0 = off: as the game, each city with walls loses three
+	                             // of the renderer's numbers at the end of every game. Read at each end of a game
+	kFixMusicKeptSound = 67,     // [Extras] FixMusicKeptSound (ticket 5874, D255; research/02 exe-audio.md 15.8.9): a bugfix
+	                             // (kCatBugfix), 1 = on (default since D433, the owner, 2026-12-21, ticket 5905; 0 before):
+	                             // the proxy clears the player's kept pointer under the player's own lock
+	                             // (TryEnterCriticalSection, data writes only, D228; proxy/src/proxy_music_state.h); 0 = off:
+	                             // as the game, a war declared in a leader screen can leave the music player's kept sound
+	                             // named after the pool took it back, and a later track start ends its own sound (20 s of
+	                             // silence). Group A (ticket 5924): the music's next poll
+	kTerrainFactor2Grid = 68,    // [Renderer] TerrainFactor2Grid (ticket 5701, follows 5677 and VP64 fork issue #102, D255;
+	                             // research/05 terrain-surface.md 16): 1 = with ServerRenderer = 1 the server draws the
+	                             // terrain's main passes at tessellation factor 2 as a shared grid through its own vertex
+	                             // shader, without the hull and domain stages (c5r::terrain::Options::factor2Grid; the same
+	                             // picture, less GPU time); 0 = off (default until the owner's word): the tessellated draw.
+	                             // Group A: the next frame (server/src/render/srv_render_host.cpp, ParseHostConfig)
+	kLeanLuaCrossing = 69,       // [Performance] LeanLuaCrossing (ticket 5605, fork #90; research/03
+	                             // ipc-design-and-measurements.md 8.7): 1 = a DLL Lua call whose arguments fit (at most 4,
+	                             // each nil, a boolean, a number or an instance of a listed type) crosses as one fixed
+	                             // record, kRt_LuaCallLean (proxy/include/vp_lualean.h; proxy_lua.cpp LuaCallLean), the
+	                             // same answers; 0 = every call crosses as kRt_LuaCall, as before (default until the
+	                             // grade A series and the identity checks pass, MC #44183). Read once at the boot
+	// ids 70-74 (ticket 5645, epic 5628, D420, D255: 0 until the owner's word): the parts of the port of OberjarlMagnus's
+	// build "VP64 Multithreaded AI" that work with the pinned DLL. A test's environment variable wins over each of them. The
+	// port's other parts get their keys with the pin that carries their code (research/08-performance/mt-ai-c1.md 2)
+	kSaveWriteBlocks = 70,       // [Performance] SaveWriteBlocks (5640, 5758): 1 = the DLL writes a save's plain values in
+	                             // blocks (the same bytes). Told by the environment variable the DLL reads once, set by the
+	                             // server before it loads the DLL (server/src/srv_dll_keys.*)
+	kBackgroundAutosave = 71,    // [Performance] BackgroundAutosave (5641 R1, 5765): 1 = the autosave after a turn is
+	                             // compressed after the game has gone on (proxy/src/proxy_bgsave.*)
+	kAutosaveBufferReuse = 72,   // [Performance] AutosaveBufferReuse (5641 R3): 1 = that autosave's parts share one kept
+	                             // buffer in the server (server/src/remote/srv_rt.cpp)
+	kEndTurnQuickTick = 73,      // [Performance] EndTurnQuickTick (5642 R5, 5793): 1 = the frame after End Turn asks for the
+	                             // next Update at once (proxy/src/proxy_pacing.*). Needs AiUpdateTickMs >= 0. Group A
+	kBakeFreshFirst = 74,        // [Performance] BakeFreshFirst (5643 R8): 1 = after a load the land without a picture is baked
+	                             // first (server/src/render/srv_render_options.cpp; server.cfg render_bake_fresh_first wins)
+	kSyncCheck = 75,             // [Multiplayer] SyncCheck (ticket 6046, epic 5393): 1 = the DLL's own sync checks cross to the
+	                             // EXE in a network game, once every human player has announced the same build with the key
+	                             // on (server/src/remote/srv_remote_sync.cpp On, srv_mp_peers.*); 0 = none is sent, as
+	                             // before (default until the owner's word). A mp_sync_send line in server.cfg wins. Read once
 	kCount
 };
 
@@ -313,6 +381,37 @@ enum Type
 	kTypeInt = 0  // a whole number from minValue to maxValue (the only type so far; an on/off type is added with the
 	              // first option that needs one)
 };
+
+// Ticket 5667 (D426 step 2; design: research/07-architecture-decisions/architect-2026-12-16-launcher-and-live-options.md
+// 4.3 and 4.4; the sorting, option by option with the file and function that take the value:
+// research/06-tooling-and-workflows/live-options.md section 2). Two fields every option carries (Def::live,
+// Def::multiplayer, TextDef the same); 0 is "not sorted", which only a reserved row may have (test_options checks it).
+// The rule for every group: after a change in a running game, the picture and the game equal a fresh start with that
+// value. The groups say when a change takes effect once the options are live (D426); until then every change takes
+// effect at the next start.
+enum LiveGroup
+{
+	kLiveUnset = 0,      // not sorted: a reserved row only
+	kLiveAtOnce = 1,     // A: at once, or from the next AI turn or fight (a value handed over again)
+	kLiveRedraw = 2,     // B: the server redraws part of the world (a short pause, then the change)
+	kLiveHandOver = 3,   // C: a drawing pass moves between the game and the server (the change, after a hand-over)
+	kLiveNextLoad = 4,   // D: acts when a game is started or loaded, by its nature (from the next load)
+	kLiveNextStart = 5   // E: cannot act in a running game (from the next start of the game)
+};
+// Whether all machines of a network game must hold the same value (design 4.4; ticket 5434 sorts them for good).
+enum Multiplayer
+{
+	kMpUnset = 0,        // not sorted: a reserved row only
+	kMpMustMatch = 1,    // changes the simulation or the order of its calls: one value on every machine (locked in a
+	                     // network game). Until 5434 is done: the options design 4.4 names (D426)
+	kMpPictureOnly = 2,  // changes only what this machine shows or plays, or how fast it runs: free in a network game
+	kMpUnknown = 3       // not known until 5434: read the way the code takes it, it may change the timing the game
+	                     // waits on; the safe side is to lock it as kMpMustMatch (design 4.4: only picture-only stays free)
+};
+// "A" to "E" for a LiveGroup, "?" for kLiveUnset or a value out of range (docs/OPTIONS.md's column).
+const char* LiveGroupLetter(unsigned char group);
+// "must match", "picture only", "unknown", or "?" for kMpUnset or a value out of range (docs/OPTIONS.md's column).
+const char* MultiplayerName(unsigned char mp);
 
 // ================================================================================================ text options
 // Ticket 0680: options whose value is a line of text. They have their own small table (TextId, TextDef), outside the
@@ -337,6 +436,8 @@ struct TextDef
 	const char* defaultValue;  // the value when the file does not set it
 	const char* help;          // comment lines for the default file, '\n'-separated, without the leading "; "
 	const char* title;         // a short title (1-45 characters, no trailing period), as Def::title
+	unsigned char live;        // ticket 5667: LiveGroup, as Def::live
+	unsigned char multiplayer; // ticket 5667: Multiplayer, as Def::multiplayer
 };
 const TextDef& TextDefinition(TextId id);
 // The id of a text option's key (case-insensitive), or kTextCount when no text option has that name.
@@ -381,6 +482,11 @@ struct Def
 	// row, but left out of the default file (DefaultFileText) and of the installer's page (server.exe
 	// --write-options-schema). 0 (every other row) = offered.
 	unsigned char testOnly;
+	// Ticket 5667 (D426): when a change in a running game takes effect (LiveGroup) and whether a network game needs one
+	// value on every machine (Multiplayer). Every row with a key sets both (test_options fails otherwise); a reserved
+	// row leaves them 0.
+	unsigned char live;
+	unsigned char multiplayer;
 };
 
 const Def& Definition(Id id);
@@ -478,6 +584,13 @@ struct Options
 	int GameEventsOneCrossing() const { return value[kGameEventsOneCrossing]; }  // 0 = off, 1 = on
 	int HiddenEmbarks() const { return value[kHiddenEmbarks]; }                  // 0 = off, 1 = on
 	int PlotYieldsOneCrossing() const { return value[kPlotYieldsOneCrossing]; }  // ticket 5242: 0 = off, 1 = on
+	int LeanLuaCrossing() const { return value[kLeanLuaCrossing]; }              // ticket 5605: 0 = off, 1 = on
+	int SaveWriteBlocks() const { return value[kSaveWriteBlocks]; }              // ticket 5645: each 0 = off, 1 = on
+	int BackgroundAutosave() const { return value[kBackgroundAutosave]; }
+	int AutosaveBufferReuse() const { return value[kAutosaveBufferReuse]; }
+	int EndTurnQuickTick() const { return value[kEndTurnQuickTick]; }
+	int BakeFreshFirst() const { return value[kBakeFreshFirst]; }
+	int SyncCheck() const { return value[kSyncCheck]; }                          // ticket 6046: 0 = off, 1 = on
 	int ServerCombat() const { return value[kServerCombat]; }                    // 0 = off, 1 = on (with ServerUnits 1)
 	int EnableBugfixes() const { return value[kEnableBugfixes]; }                // 0 = off, 1 = on (a switch, not an extra)
 	int EnableVisualAdditions() const { return value[kEnableVisualAdditions]; }  // 0 = off, 1 = on (a switch)
@@ -496,6 +609,9 @@ struct Options
 	int ProtonDescriptorHeapOff() const { return value[kProtonDescriptorHeapOff]; }  // 0 = off, 1 = on, 2 = NVIDIA only (5260, 5270; Wine only)
 	int SaveStreamReadAhead() const { return value[kSaveStreamReadAhead]; }      // 0 = off, 1 = on (5252)
 	int FreeTerrainReserve() const { return value[kFreeTerrainReserve]; }        // 0 = off, 1 = on (5297)
+	int PackTerrain() const { return value[kPackTerrain]; }                      // 0 = off, 1 = on (5780)
+	int LeaderScenesKept() const { return value[kLeaderScenesKept]; }            // 0 = automatic, -1 = the EXE's own, 1..42 (5822)
+	int TerrainFactor2Grid() const { return value[kTerrainFactor2Grid]; }        // 0 = off, 1 = on (5701)
 	const char* Text(TextId id) const { return text[id]; }                       // ticket 0680
 	const char* WindowTitlePrefix() const { return text[kWindowTitlePrefix]; }   // "" = the EXE's title unchanged
 	ExtraState Extra(Id id) const;                                             // Vp64Opt::Extra(*this, id)

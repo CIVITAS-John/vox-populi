@@ -31,3 +31,14 @@ proxy/src/proxy_resync.h
 proxy/src/proxy_terrainpool.h
 # ticket 5467 (K72): the label text setter (the guard's jump site) and the string allocator it calls
 proxy/src/proxy_label_guard.h
+# ticket 5822: the number of leaders' scenes the EXE keeps (start-up check, scene load)
+proxy/src/proxy_scenes_kept.h
+# ticket 5791 (K85): the renderer's draw lists, their two pools and the end of a list
+proxy/src/proxy_drawlists.h
+# ticket 5549: the music object's fields that LeaderWarThemeAtWar writes
+proxy/src/proxy_music_state.h
+# ticket 5803: the path's marker models
+proxy/src/proxy_path_markers.h
+# ticket 5872 (K89): the city walls' buffers at the end of a game, and the two buffer pools' limit
+proxy/src/proxy_wall_release.h
+proxy/src/proxy_pool_guard.h

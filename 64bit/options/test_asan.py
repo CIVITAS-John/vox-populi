@@ -60,6 +60,10 @@ def main():
         ('asan_canary.exe', [out / 'asan_canary.cpp'], ['/nologo', '/Zi', '/Od', '/fsanitize=address']),
         ('test_options_asan.exe', [ROOT / 'options' / 'src' / 'vp64_options.cpp',
                                    ROOT / 'options' / 'tests' / 'test_options.cpp'], flags),
+        # ticket 5668: the live path's writer, live read and message
+        ('test_ini_writer_asan.exe', [ROOT / 'options' / 'src' / 'vp64_options.cpp',
+                                      ROOT / 'options' / 'src' / 'vp64_ini_writer.cpp',
+                                      ROOT / 'options' / 'tests' / 'test_ini_writer.cpp'], flags),
     ]
     # CreateProcess searches the caller's PATH, not env's: find cl in the vcvars PATH
     cl = shutil.which('cl', path=env.get('PATH', env.get('Path', '')))
@@ -92,6 +96,14 @@ def main():
     print(text.rstrip())
     if cp.returncode != 0 or 'AddressSanitizer' in text or ' 0 failed' not in text:
         print(f'test_asan: FAIL: tests exit {cp.returncode}')
+        return 1
+    print('test_asan: test_ini_writer_asan.exe', flush=True)   # ticket 5668
+    cp = subprocess.run(memcap + [str(out / 'test_ini_writer_asan.exe'), str(out / 'scratch-writer')],
+                        cwd=str(out), env=env, capture_output=True, text=True, errors='replace')
+    text = cp.stdout + cp.stderr
+    print(text.rstrip())
+    if cp.returncode != 0 or 'AddressSanitizer' in text or ' 0 failed' not in text:
+        print(f'test_asan: FAIL: ini writer tests exit {cp.returncode}')
         return 1
     print('test_asan: OK')
     return 0

@@ -1,7 +1,8 @@
 # Third-party source archives the x64 build compiles (epic 1400, 2026-11-10). Read by tools/x64-dll/thirdparty.py.
 # Nothing here is committed to the repository. Each archive is looked up, in order: an explicit path given to the
-# build script; the cache root ($CV64_DEPS_CACHE, default %LOCALAPPDATA%\Temp\claude\cv64-deps);
-# a download from `url` into the cache root. The SHA-256 below is checked every time; a mismatch is fatal.
+# build script; the cache root ($CV64_DEPS_CACHE, default C:/c5-64bit-work/cv64-deps where C:/c5-64bit-work exists,
+# else %LOCALAPPDATA%/c5-64bit-patch/cv64-deps; never under %TEMP%, ticket 5907; the old default
+# %LOCALAPPDATA%\Temp\claude\cv64-deps is read only as a fallback); a download from `url` into the cache root. The SHA-256 below is checked every time; a mismatch is fatal.
 
 [lua]
 version = 5.1.4

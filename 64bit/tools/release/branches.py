@@ -26,6 +26,17 @@ naming the file and the blob that differs. A series without `merge` rows behaves
 Branches are written only when both are complete. --push pushes both to the clone's `origin` (new branches only, never
 a force push). <out>/branches.json records every row (applied, dropped, skipped, with the new commit) and the result.
 
+The layered form (ticket 5717, D429): a row may carry seven more columns after `needs` (write `-` for no needs),
+thirteen in all: `layer` (upstream, port, fix, speed, feature: the Architect's layers, research/07-architecture-
+decisions/architect-2026-12-17-upstream-patch-stack-proposal.md section 6 point 2), `package` (`-` or the switches the
+row belongs to, comma-separated), `plan` (`pick`; `fold`: an upkeep commit that a layer-ordered rebuild folds into the
+packages it names; `merge`: a merge of the stack's own branches, never picked, dropped after a check that it has two
+parents, its commits being rows of their own), `author`, `state` (`ours`, `picked`, or the later Vox Populi release
+that has the change, `Release-<version>`), `problem` (the problem the row solves and its check, free text, `-` for a
+merge) and `verdict` (the re-earn rule, note section 10: `keep`, `fold`, `merge`, `theirs`, or `;`-joined
+`kept|dropped|read|carried:<upstream commits>`). Only `layer` and `plan` change what the tool does or records:
+branches.json gives each row's columns and the counts per layer.
+
 Exit codes: 0 done; 10 stop (one line `take_release: STOP branches (CL step 3): <what>; to unblock: <what>`);
 1 failure (git failed in a way the tool does not expect); 2 bad arguments or series file.
 """
@@ -41,6 +52,13 @@ from pathlib import Path
 
 CLASSES = ("port", "identity", "fix")
 BRANCHES = ("i0", "x64", "merge")
+LAYERS = ("upstream", "port", "fix", "speed", "feature")   # ticket 5717: in the order a layered rebuild applies them
+PLANS = ("pick", "fold", "merge")
+STATE_RE = re.compile(r"^(ours|picked|Release-[0-9]+(\.[0-9]+)*)$")
+PACKAGE_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+VERDICT_RE = re.compile(r"^(keep|fold|merge|theirs|(kept|dropped|read|carried):[0-9a-f]{7,40}(,[0-9a-f]{7,40})*"
+                        r"(;(read|carried):[0-9a-f]{7,40}(,[0-9a-f]{7,40})*)*)$")
+LAYERED_FIELDS = 13
 EXIT_STOP = 10
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 HEX_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
@@ -88,7 +106,7 @@ class Git:
 
 
 class Row:
-    def __init__(self, line_no, cls, branch, commit, subject, upstream, needs):
+    def __init__(self, line_no, cls, branch, commit, subject, upstream, needs, layered=None):
         self.line_no = line_no
         self.cls = cls
         self.branch = branch
@@ -96,6 +114,10 @@ class Row:
         self.subject = subject
         self.upstream = upstream
         self.needs = needs
+        # ticket 5717: layer, package (list), plan, author, state, problem, verdict; all None in a row of the five- or
+        # six-column form
+        (self.layer, self.package, self.plan, self.author, self.state, self.problem,
+         self.verdict) = layered or (None,) * 7
         self.status = "pending"
         self.reason = ""
         self.new_commit = None
@@ -104,8 +126,10 @@ class Row:
 
     def as_json(self):
         return {"line": self.line_no, "class": self.cls, "branch": self.branch, "commit": self.commit,
-                "subject": self.subject, "upstream": self.upstream, "needs": self.needs, "status": self.status,
-                "reason": self.reason, "new_commit": self.new_commit, "warnings": self.warnings}
+                "subject": self.subject, "upstream": self.upstream, "needs": self.needs, "layer": self.layer,
+                "package": self.package, "plan": self.plan, "author": self.author, "state": self.state,
+                "problem": self.problem, "verdict": self.verdict, "status": self.status, "reason": self.reason,
+                "new_commit": self.new_commit, "warnings": self.warnings}
 
 
 def parse_series(path):
@@ -117,10 +141,35 @@ def parse_series(path):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         f = line.split("\t")
-        if len(f) not in (5, 6):
-            raise ValueError("%s:%d: %d tab-separated fields, expected 5 or 6" % (path, n, len(f)))
+        if len(f) not in (5, 6, LAYERED_FIELDS):
+            raise ValueError("%s:%d: %d tab-separated fields, expected 5, 6 or %d (the layered form)"
+                             % (path, n, len(f), LAYERED_FIELDS))
         cls, branch, commit, subject, upstream = (x.strip() for x in f[:5])
-        needs = [x.strip() for x in f[5].split(",") if x.strip()] if len(f) == 6 else []
+        needs = [x.strip() for x in f[5].split(",") if x.strip() not in ("", "-")] if len(f) >= 6 else []
+        layered = None
+        if len(f) == LAYERED_FIELDS:   # ticket 5717
+            layer, package, plan, author, state, problem, verdict = (x.strip() for x in f[6:])
+            if layer not in LAYERS:
+                raise ValueError("%s:%d: layer %r is not one of %s" % (path, n, layer, ", ".join(LAYERS)))
+            if plan not in PLANS:
+                raise ValueError("%s:%d: plan %r is not one of %s" % (path, n, plan, ", ".join(PLANS)))
+            pkgs = [] if package == "-" else package.split(",")
+            if any(not PACKAGE_RE.match(p) for p in pkgs):
+                raise ValueError("%s:%d: package %r is not - or comma-separated switch names" % (path, n, package))
+            if plan == "fold" and not pkgs:
+                raise ValueError("%s:%d: a fold row names the packages it folds into" % (path, n))
+            if plan == "merge" and branch == "merge":
+                raise ValueError("%s:%d: plan merge is a merge of the stack's own branches, not a merge row" % (path, n))
+            if not author:
+                raise ValueError("%s:%d: no author" % (path, n))
+            if not STATE_RE.match(state):
+                raise ValueError("%s:%d: state %r is not ours, picked or Release-<version>" % (path, n, state))
+            if not problem or (problem == "-" and plan != "merge"):
+                raise ValueError("%s:%d: no problem and check (D429; only a plan merge row may have -)" % (path, n))
+            if not VERDICT_RE.match(verdict):
+                raise ValueError("%s:%d: verdict %r is not keep, fold, merge, theirs or kept|dropped|read|carried:"
+                                 "<commits>" % (path, n, verdict))
+            layered = (layer, pkgs, plan, author, state, problem, verdict)
         if cls not in CLASSES:
             raise ValueError("%s:%d: class %r is not one of %s" % (path, n, cls, ", ".join(CLASSES)))
         if branch not in BRANCHES:
@@ -136,7 +185,7 @@ def parse_series(path):
         for x in needs:
             if not HEX_RE.match(x):
                 raise ValueError("%s:%d: needs token %r is not a commit hash prefix" % (path, n, x))
-        rows.append(Row(n, cls, branch, commit, subject, ups, needs))
+        rows.append(Row(n, cls, branch, commit, subject, ups, needs, layered))
     seen = {}
     for r in rows:
         if r.commit in seen:
@@ -282,6 +331,12 @@ def patch_ids(git, revs):
 def apply_rows(git, rows, start, base, base_prs, base_pids, branch_label, all_rows):
     head = start
     for r in rows:
+        if r.plan == "merge":   # ticket 5717: a merge of the stack's own branches; its commits are rows of their own
+            if len(git.out("log", "-1", "--format=%P", r.commit).split()) != 2:
+                raise Stop("row %d (%s) has plan merge but is not a merge of two parents" % (r.line_no, r.commit[:9]),
+                           "give the row plan pick, or name the merge commit")
+            r.status, r.reason = "dropped", "plan merge: a merge of the stack's own branches, its commits are rows"
+            continue
         skipped_needs = [q.commit[:9] for q in all_rows for x in r.needs
                          if q.commit.startswith(x.lower()) and q.status == "skipped"]
         if skipped_needs:
@@ -372,6 +427,13 @@ def main(argv=None):
         rec["rows"] = [r.as_json() for r in rows]
         rec["counts"] = {s: sum(1 for r in rows if r.status == s)
                          for s in ("applied", "dropped", "skipped", "conflict", "pending")}
+        if any(r.layer for r in rows):   # ticket 5717: rows and statuses per layer
+            rec["layers"] = {}
+            for ly in LAYERS:
+                mine = [r for r in rows if r.layer == ly]
+                rec["layers"][ly] = dict({"rows": len(mine)},
+                                         **{s: sum(1 for r in mine if r.status == s)
+                                            for s in ("applied", "dropped", "skipped")})
         rec["seconds"] = round(time.time() - t0, 1)
         (out / "branches.json").write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
         return code
@@ -496,6 +558,9 @@ def main(argv=None):
             line += "; " + rec["push"][k]
         print(line)
     code = finish("ok", 0)
+    if "layers" in rec:
+        print("branches: layers: " + ", ".join("%s %d/%d applied" % (ly, c["applied"], c["rows"])
+                                               for ly, c in rec["layers"].items()))
     print("branches: %(applied)d applied, %(dropped)d dropped, %(skipped)d skipped; %(json)s"
           % dict(rec["counts"], json=out / "branches.json"))
     return code

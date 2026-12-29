@@ -10,6 +10,8 @@
    test_remote_feed.cpp with srv_remote_feed.cpp and srv_feed.cpp into DIR/test_remote_feed.exe and runs it in DIR:
    every check must pass (exit 0, "0 failed").
 3. Negative test of this runner: the same build with -DFEED_TEST_INJECT_FAIL must exit 1 with a FAIL line.
+   Failing-first arm of ticket 5891 (the feed's stale mark at a new game or a load, server-host.md 22.7): the same build
+   with -DFEED_STALE_TODAY (SrvFeed::MarkTableStale does nothing) must exit 1 with FAIL lines only in checks named [5891].
 4. --asan: MSVC cl (vcvarsall x64) with /fsanitize=address builds the same three files (DIR/msvc_compat.h, force-included,
    maps the clang-only attribute macros of srv_common.h to nothing) and a canary that must be caught; then the tests must
    pass with no ASan report. Both under shell/tools/memcap.py (2048 MB).
@@ -126,6 +128,17 @@ def main():
     cp = run([str(out / 'test_remote_feed_inject.exe')], cwd=str(out))
     neg = cp.returncode == 1 and 'FAIL injected' in cp.stdout and ' 1 failed' in cp.stdout
     print(f'test_remote_feed_inject.exe (negative): exit {cp.returncode} -> {"PASS" if neg else "FAIL"}')
+    fails += not neg
+    if not clang('test_remote_feed_today5891.exe', ['/DFEED_STALE_TODAY']):
+        print('run_remote_feed_test: BUILD FAILED (FEED_STALE_TODAY)')
+        return 2
+    cp = run([str(out / 'test_remote_feed_today5891.exe')], cwd=str(out))
+    flines = [ln for ln in cp.stdout.splitlines() if ln.startswith('FAIL ')]
+    neg = cp.returncode == 1 and len(flines) > 0 and all('[5891]' in ln for ln in flines)
+    print(f'test_remote_feed_today5891.exe (FEED_STALE_TODAY, failing-first): exit {cp.returncode}, {len(flines)} FAIL '
+          f'lines, {sum("[5891]" not in ln for ln in flines)} outside [5891] -> {"PASS" if neg else "FAIL"}')
+    for ln in flines:
+        print('  ' + ln)
     fails += not neg
     if a.asan:
         venv = feedrun.vcvars_env()

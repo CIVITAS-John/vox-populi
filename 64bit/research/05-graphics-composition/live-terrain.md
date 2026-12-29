@@ -2553,7 +2553,9 @@ drawing the change.
    pool end below 4 GB. When `exeBase` is set, `[0xD90FC4]` still points at the grid. The EXE's field must be exactly
    the server's size (another load is refused).
 3. Every touched tile's directory entry, in both layers, is read: one read covers the touched tile rows. The entry must
-   be pooled (state 0), since a constant tile is never written. Its pool index must lie inside the pool.
+   be in the pool (state 0) with its index inside it, or packed (state 1, every texel is the entry's value; handled since
+   2026-12-18, ticket 5780: `../03-dll-engine-boundary/upstream-13810-terrain-memory.md` 9.2; was "a constant tile is never
+   written"). Any other state is refused.
 4. Every touched run of pool slots is checked before any pool read. The runs are the reads, and the writes are a
    subset of them. Each run must lie inside its layer's pool, `[ptrHigh + pool, + poolSize * tileBytes)`. It must lie
    outside the EXE's image, `[exeBase, exeBase + SizeOfImage)`; `OpenExeFieldTarget` reads SizeOfImage, and an unknown

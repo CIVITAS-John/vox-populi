@@ -241,6 +241,33 @@ def resolve_major_civs(src, requested=MAJOR_CIVS_DEFAULT, unvalidated: bool = Fa
 def major_civs_tag(n) -> str:
     """'' for the default 22, else 'm<N>': the layout names (x64-<commit8>-m43-p<tools8>) and the version suffix."""
     return '' if int(n) == MAJOR_CIVS_DEFAULT else f'm{int(n)}'
+
+
+# Ticket 5829: the VP64 release's name in the version string. The DLL writes the string into crashes.log, CustomMods.log, the save and
+# its minidump, and the part between the first '-' and the last ' ' into the minidump's file name, from a buffer of 64 bytes.
+RELEASE_MARK_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+RELEASE_MARK_MAX = 24
+VERSION_SHORT_MAX = 64   # CvGlobals.cpp, shortVersion[64]: strncpy_s ends the process on a longer one
+
+
+class ReleaseMarkError(Exception):
+    """A --release-mark name the build refuses (one line; exit non-zero)."""
+
+
+def check_release_mark(name) -> str:
+    """'' for None (no mark), else the name: 1 to 24 letters, digits, '.', '_' and '-' (a letter or digit first), so it is safe in a
+    C string and in a file name and cannot be read as another "+token"; never m<digits>, which reads as the major count's."""
+    if name is None:
+        return ''
+    if not RELEASE_MARK_RE.fullmatch(str(name)):
+        raise ReleaseMarkError(f'--release-mark {str(name)!r}: only ASCII letters, digits, . _ and -, a letter or digit first')
+    if len(name) > RELEASE_MARK_MAX:
+        raise ReleaseMarkError(f'--release-mark {name!r}: {len(name)} characters; at most {RELEASE_MARK_MAX} characters')
+    if re.fullmatch(r'm\d+', name, re.I):
+        raise ReleaseMarkError(f'--release-mark {name!r}: reads as a major-civilisation count')
+    return name
+
+
 DEFAULT_LIBS = [
     'winmm.lib', 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'winspool.lib', 'comdlg32.lib', 'advapi32.lib',
     'shell32.lib', 'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'odbc32.lib', 'odbccp32.lib',
@@ -313,6 +340,13 @@ def read_dll_lock(path: Path = DLL_LOCK) -> dict:
 def git_out(src: Path, *args) -> str:
     cp = subprocess.run(['git', '-C', str(src)] + list(args), capture_output=True, text=True, errors='replace')
     return cp.stdout.strip() if cp.returncode == 0 else ''
+
+
+def describe_head(src: Path, head: str) -> str:
+    """The checkout's `Release-<version>-<n>-g<sha>` for the DLL's version string, `No-Tag <head>` when no Release-* tag
+    is reachable. Only Release-* tags count (ticket 5745): a layered release branch (D429) carries export/ tags of its
+    own, and the nearest one would name the DLL otherwise."""
+    return git_out(src, 'describe', '--tags', '--long', '--match', 'Release-*', 'HEAD') or f'No-Tag {head[:9]}'
 
 
 # Fingerprint of the build inputs (issue 1508): lets a plain copy without .git be checked against the locked commit.
@@ -391,8 +425,8 @@ UPSTREAM = 'upstream'   # resolve_src's mode without deps/dll.lock (ticket 0777)
 def upstream_source_info(src) -> dict:
     """Ticket 0777: the DLL source of a build without deps/dll.lock (the upstream layout: this folder as `64bit/`
     inside the DLL repository, which upstream builds without a pin, plan 4.5). Nothing is checked against a pin and no
-    pin is recorded: head and describe come from the DLL repository's git (describe as build_vp_clang.py's
-    update_commit_id.bat would, `No-Tag <head>` without a tag), else 'unknown'; dirty = tracked changes in the build
+    pin is recorded: head and describe come from the DLL repository's git (describe_head: the nearest
+    Release-* tag, `No-Tag <head>` without one), else 'unknown'; dirty = tracked changes in the build
     inputs only (FINGERPRINT_FILES and FINGERPRINT_DIRS: in the upstream layout the same repository holds `64bit/`,
     whose changes are not the DLL's). Returns resolve_src's dict with mode 'upstream', lock_commit '' and `git`."""
     src = Path(src)
@@ -401,7 +435,7 @@ def upstream_source_info(src) -> dict:
     if is_git and head:
         changes = git_out(src, 'status', '--porcelain', '--untracked-files=no', '--',
                           *FINGERPRINT_FILES, *(d.rstrip('/') for d in FINGERPRINT_DIRS))
-        describe = git_out(src, 'describe', '--tags', '--long', 'HEAD') or f'No-Tag {head[:9]}'
+        describe = describe_head(src, head)
         dirty = bool(changes)
         what = f'git HEAD {head[:9]}{", tracked changes in the DLL sources" if dirty else ""}'
     else:
@@ -456,8 +490,7 @@ def resolve_src(src, unlocked: bool = False, lock_path=None) -> dict:
     if (src / '.git').exists():
         head = git_out(src, 'rev-parse', 'HEAD')
         changes = git_out(src, 'status', '--porcelain', '--untracked-files=no')
-        info.update(head=head, describe=git_out(src, 'describe', '--tags', '--long', 'HEAD') or f'No-Tag {head[:9]}',
-                    dirty=bool(changes))
+        info.update(head=head, describe=describe_head(src, head), dirty=bool(changes))
         if head == commit and not changes:
             info.update(mode='git', note=f'git checkout at the locked commit {commit[:9]}, no tracked changes')
         elif unlocked:
@@ -488,24 +521,29 @@ def resolve_src(src, unlocked: bool = False, lock_path=None) -> dict:
     return info
 
 
-def version_string(info: dict, major_tag: str = '') -> str:
+def version_string(info: dict, major_tag: str = '', release_mark: str = '') -> str:
     """CURRENT_GAMECORE_VERSION: "<describe> <Clean|Dirty|Copy>", with "+<tag>" after the describe for another major
     count than 22 (issue 4252: "Release-5.4.8-51-g04b1211b8+m43 Copy"), so a 43 DLL never reports itself as the 22 one
-    (the save carries the string, player-limits.md 5.1). The form follows the instance-aware builds' "+ia<n>"."""
+    (the save carries the string, player-limits.md 5.1). The form follows the instance-aware builds' "+ia<n>".
+    release_mark (ticket 5829): the VP64 release's name, "+vp64-<name>" after the count; without one the string is unchanged."""
     no_git = info['mode'] == 'copy' or info.get('git') is False   # ticket 0777: an upstream source without git
     status = 'Copy' if no_git else ('Dirty' if info['dirty'] else 'Clean')
-    return f'{info["describe"]}{"+" + major_tag if major_tag else ""} {status}'
+    short = f'{info["describe"]}{"+" + major_tag if major_tag else ""}{"+vp64-" + release_mark if release_mark else ""}'
+    if release_mark and len(short.split('-', 1)[-1]) >= VERSION_SHORT_MAX:
+        raise ReleaseMarkError(f'--release-mark {release_mark!r}: {short!r} is too long for the minidump\'s name '
+                               f'({VERSION_SHORT_MAX - 1} characters after the first "-")')
+    return f'{short} {status}'
 
 
-def write_commit_overlay(out: Path, info: dict, major_tag: str = '') -> Path:
+def write_commit_overlay(out: Path, info: dict, major_tag: str = '', release_mark: str = '') -> Path:
     """<out>/gen/commit_id.inc (the string update_commit_id.bat would write) plus a clang VFS overlay that maps it
     over <src>/commit_id.inc, so `#include "../commit_id.inc"` finds it whether or not the source has one.
     Status word: Clean/Dirty as the batch for a git tree, Copy for a plain copy (git status is unknown there).
-    major_tag: resolve_major_civs()'s tag ('' for 22: the string is unchanged)."""
+    major_tag: resolve_major_civs()'s tag ('' for 22: the string is unchanged); release_mark: check_release_mark()'s name."""
     gen = out / 'gen'
     gen.mkdir(parents=True, exist_ok=True)
     inc = gen / 'commit_id.inc'
-    text = (f'const char CURRENT_GAMECORE_VERSION[] = "{version_string(info, major_tag)}"; '
+    text = (f'const char CURRENT_GAMECORE_VERSION[] = "{version_string(info, major_tag, release_mark)}"; '
             '//autogenerated by tools/x64-dll/build.py, do not commit this file!\n')
     if not inc.exists() or inc.read_text(encoding='utf-8') != text:  # keep the timestamp when unchanged
         inc.write_text(text, encoding='utf-8')
@@ -696,7 +734,7 @@ MARKER_DEFINES = (
     ('VP64SpeedTrade.h', ('VP64_SPEED_TRADE', 'VP64_SPEED_TRADE_TR4', 'VP64_SPEED_TRADE_TR7',
                           'VP64_SPEED_TRADE_TR8')),         # ticket 5320's trade package (epic 0562), shipped by 5277
     ('VP64SpeedP4.h', ('VP64_SPEED_P4',)),                  # ticket 5323's P4 package (epic 0562), shipped by 5277
-    # epic 0562's packages shipped by 5381 (beta 8); P3's TA11 and TA17 stay off (no row: VP64_SPEED_P3_TA11/_TA17)
+    # epic 0562's packages shipped by 5381 (beta 8); P3's TA17 stays off (no row: VP64_SPEED_P3_TA17)
     ('VP64SpeedP3.h', ('VP64_SPEED_P3',)),                  # tickets 5321/5362's P3 (tactical AI)
     ('VP64SpeedP5.h', ('VP64_SPEED_P5',)),                  # ticket 5322's P5 (path finder quick items)
     ('VP64SpeedP6.h', ('VP64_SPEED_P6',)),                  # ticket 5325's P6 (path finder kept values, needs P5)
@@ -704,6 +742,21 @@ MARKER_DEFINES = (
     ('VP64SpeedP11.h', ('VP64_SPEED_P11',)),                # ticket 5327's P11 (city-state bonus passes)
     ('VP64SpeedP14.h', ('VP64_SPEED_P14',)),                # ticket 5326's P14 (path finder neighbour fills deferred)
     ('VP64SpeedOpenList.h', ('VP64_SPEED_OPENLIST',)),      # ticket 5329's open list (epic 0562), shipped by 5423 (beta 9)
+    # epic 5628 (D420, the port of the "VP64 Multithreaded AI" build): one row per child with DLL code, all added by
+    # ticket 5632 (MC #44622, so no child edits this file). Each child's code is behind its own define with the stock
+    # text in #else; its run-time keys are off by default (the fork's VP64MtAi.h lists them). C9 (5641), C11 (5643) and
+    # C12 (5644) have no DLL code and no row.
+    ('VP64MtAi.h', ('VP64_MT_AI_C1',)),                     # 5632 C1: the executor and every item's key accessor
+    ('VP64MtAiC2.h', ('VP64_MT_AI_C2',)),                   # 5633 C2: trade routes in parallel, trade bounds
+    ('VP64MtAiC3.h', ('VP64_MT_AI_C3',)),                   # 5634 C3: distance maps (path length, geometry)
+    ('VP64MtAiC4.h', ('VP64_MT_AI_C4',)),                   # 5635 C4: tactical analysis map, target distances
+    ('VP64MtAiC5.h', ('VP64_MT_AI_C5',)),                   # 5636 C5: reach without the index, mixed flood
+    ('VP64MtAiC6.h', ('VP64_MT_AI_C6',)),                   # 5637 C6: army paths in parallel
+    ('VP64MtAiC7a.h', ('VP64_MT_AI_C7A',)),                 # 5638 C7a: threat rosters, danger first reach, sight pass
+    ('VP64MtAiC7b.h', ('VP64_MT_AI_C7B',)),                 # 5639 C7b: diplomacy, settle, buildings, religion, missions
+    ('VP64MtAiC8.h', ('VP64_MT_AI_C8',)),                   # 5640 C8: save writing in blocks
+    ('VP64MtAiC10.h', ('VP64_MT_AI_C10',)),                 # 5642 C10: the zero-sleep tactical yield (G21's DLL part)
+    ('VP64SpeedTargets.h', ('VP64_SPEED_TARGETS',)),        # ticket 5835: tactical target distances by one pass (needs P3)
 )
 MARKER_OPT_OUT_ENV = 'VP64_MARKER_DEFINES'
 
@@ -1586,10 +1639,20 @@ def main():
     ap.add_argument('--unvalidated-major-civs', action='store_true',
                     help=f'allow a --major-civs value other than {" and ".join(map(str, MAJOR_CIVS_VALIDATED))} '
                          f'(still {MAJOR_CIVS_RANGE[0]}..{MAJOR_CIVS_RANGE[1]})')
+    ap.add_argument('--release-mark', metavar='NAME',
+                    help='ticket 5829: the VP64 release this DLL is built for (0.1b10): "+vp64-NAME" in the version string, so a '
+                         f'crash dump, crashes.log, CustomMods.log and a save name it. At most {RELEASE_MARK_MAX} letters, digits, '
+                         '. _ -; not m<digits>. Default: no mark, the string and the DLL as before')
     ap.add_argument('--no-render-events', action='store_true',
                     help=f'ticket 4932: leave /D{RENDER_EVENTS_DEFINE} out for a source that has {RENDER_EVENTS_HEADER} '
                          '(the with-and-without identity test only; the product always has it)')
     a = ap.parse_args()
+    try:
+        release_mark = check_release_mark(a.release_mark)
+        if release_mark and a.no_commit_id:
+            raise ReleaseMarkError('--release-mark and --no-commit-id: the mark is written into the generated commit_id.inc')
+    except ReleaseMarkError as e:
+        sys.exit(f'build.py: FAILED: {e}')
     pgo = check_pgo_args(a)  # tickets 4801, 0513: before anything else, so a wrong use costs nothing
     profile_sha = pgo['sha256'] if pgo else None
     if a.config in WHOLE_PROGRAM and not a.compile_only:
@@ -1605,7 +1668,8 @@ def main():
     src = srcinfo['src']
     try:
         major = resolve_major_civs(src, a.major_civs, a.unvalidated_major_civs)
-    except MajorCivsError as e:
+        version = version_string(srcinfo, major['tag'], release_mark)
+    except (MajorCivsError, ReleaseMarkError) as e:
         sys.exit(f'build.py: FAILED: {e}')
     out = a.out.resolve()
     if a.write_narrowing_baseline and not a.shorten:
@@ -1629,6 +1693,9 @@ def main():
         if prev.exists() and json.loads(prev.read_text(encoding='utf-8')).get('major_civs',
                                                                            MAJOR_CIVS_DEFAULT) != major['major_civs']:
             sys.exit(f'--link-only: the objects in {out} were built with another --major-civs')
+        if prev.exists() and (prev_summary.get('release_mark') or '') != release_mark:
+            sys.exit(f'--link-only: the objects in {out} were built with another --release-mark '
+                     f'({prev_summary.get("release_mark") or "none"}, now {release_mark or "none"})')
     if a.clean and not a.link_only:
         clean(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -1641,6 +1708,10 @@ def main():
                'whole_program': a.config in WHOLE_PROGRAM, 'for_timing': a.config not in MARKED_CONFIGS,
                'major_civs': major['major_civs'], 'major_civs_define': major['define'],
                'major_civs_header': major['header']}
+    if release_mark:   # ticket 5829: absent without the option
+        summary['release_mark'] = release_mark
+    if not a.no_commit_id:
+        summary['version_string'] = version
     if a.config == PGO_INSTR:  # ticket 4801
         summary['instrumented'] = True
     profile_use = None
@@ -1722,7 +1793,7 @@ def main():
         if not commit_inc.exists() and not a.link_only:
             die(log, f'--no-commit-id: {commit_inc} does not exist (it is untracked in the fork); drop --no-commit-id')
     else:
-        overlay = write_commit_overlay(out, srcinfo, major['tag'])  # never writes into --src
+        overlay = write_commit_overlay(out, srcinfo, major['tag'], release_mark)  # never writes into --src
         commit_inc = out / 'gen' / 'commit_id.inc'
     log(f'commit_id.inc ({commit_inc}): '
         f'{commit_inc.read_text(errors="replace").strip() if commit_inc.exists() else "MISSING"}')

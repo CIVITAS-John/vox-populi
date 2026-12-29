@@ -578,14 +578,609 @@ on the Lua channel's thread. Steady values (sampler, 60-150 s after the first fr
 
 | idea | what | size | risk | expected gain |
 |---|---|---|---|---|
-| a game-side read copy | the proxy answers pure plot-state getters (`IsWater`, terrain, feature, resource, owner, flags) from a per-plot table the server keeps current through a write-through hook in the DLL's plot setters | 4-6 days (fork change + proxy) | medium: a missed setter is a silent stale read; needs 5488's local verify over a map script, AI turns and a load | about 3.5 M of the ~6 M crossings left per Huge map: 5-8 s of a Huge map on main; interface plot reads too |
-| map generation in the server's Lua | remote mode runs the map script in the server's direct-mode engine Lua host (server-host.md 2) instead of the EXE's VM | 1-2 weeks | high: mods' VFS in remote mode, EXE-only globals, the same map for a seed (pairs() order 32 vs 64 bit), 5369's error text | every crossing of the map script: Huge from about 16.5 s (main, unstamped, server-host.md 22.7) to stock's 6.8-7.3 s; nothing for interface Lua |
-| a cheaper call path | a lean wire form for an instance plus up to 3 scalars returning one scalar: fixed record, no value codec, no per-call callee decode, epoch bookkeeping only for impure functions | 3-5 days | medium: every Lua call's hot path; the 5242/0313 epoch rules must stay exact | the 1.6 us of bookkeeping of 8.2 to about 0.5: a crossing about 2.3 -> 1.0-1.3 us on main; every interface and map-script call |
+| a game-side read copy | the proxy answers pure plot-state getters (`IsWater`, terrain, feature, resource, owner, flags) from a per-plot table the server keeps current through a write-through hook in the DLL's plot setters | 4-6 days (fork change + proxy) | medium: a missed setter is a silent stale read; needs 5488's local verify over a map script, AI turns and a load | about 3.5 M of the ~6 M crossings left per Huge map: 5-8 s of a Huge map on main, at the crossing's price of 2026-12-15 (1.59-1.75 us) and this count; with #13759's Lua files, in our installer since 0.1b9, 0.6-0.75 s (6027, plot-state-table-design.md, the note at its top); interface plot reads too |
+| map generation in the server's Lua | remote mode runs the map script in the server's direct-mode engine Lua host (server-host.md 2) instead of the EXE's VM (plan: server/evidence/5607/PLAN.md) | about 70 h | high: mods' VFS in remote mode, EXE-only globals, the same map for a seed (pairs() order 32 vs 64 bit), 5369's error text | every crossing of the map script: Huge from about 16.5 s (main, unstamped, server-host.md 22.7) to below stock's 6.8-7.3 s: the server's own Lua made one Huge map in 4.42 s `[L, n = 1, another machine and seed]`; about 4.5-6 s once 5790 and 5605 are in `[I]`; nothing for interface Lua |
+| a cheaper call path | a lean wire form for an instance plus up to 3 scalars returning one scalar: fixed record, no value codec, no per-call callee decode, epoch bookkeeping only for impure functions | 3-5 days | medium: every Lua call's hot path; the 5242/0313 epoch rules must stay exact | a Huge map start with our installer's Lua files crosses about 2.1 M times, so about 0.9 s there `[I]` (6027); measured 2026-12-23 (8.7, slot A): a crossing 1.699 -> 1.275 us, 0.424 us less [0.395, 0.453] `[L]` (expected here: 2.3 -> 1.0-1.3); every interface and map-script call |
 | the start window | the bake-ahead yields to Lua crossings (pause it while a crossing arrived within the last few ms, or cap its workers to cores - 2), and the reporter's core count and esync/fsync | 1-2 days | low | the 18 s window on Huge: the reporter's 18 s of 200,000 calls back to about 0.6 s |
 
 Tools and raw results: `server/evidence/5572/` (drivers `drv5572.sh`, `seq5572.sh`; `summarize5572.py`,
-`luaprof_series.py`; `results/summary.txt` with every arm's windows and snippet rounds). The 9 launches' full logs stay in
-`C:/c5-64bit-work/5572/live/inst-c5h-551-b` (not in git).
+`luaprof_series.py`; `results/summary.txt` with every arm's windows and snippet rounds). The 9 launches' full logs stayed in
+`C:/c5-64bit-work/5572/live/inst-c5h-551-b` (not in git). *(Corrected 2026-12-17, 5623: that folder no longer exists;
+only the committed `results/` remain, and its `proxy-lua-calls-*-top.tsv` keep the top 11 rows only.)*
+
+### 8.5 schnetziomi5's scripting-interface preview: what it is, what it means for the split (ticket 5623, 2026-12-17)
+
+Reading and design only: no build, no game run, no product change. Source: schnetziomi5's Community-Patch-DLL fork
+(trusted, D358/D387), branch `lua_preview`, head **31602c2c8** (2026-12-16 02:03 UTC), the three newest commits
+**0ca6cc993** "lua_tmp" (6 files), **85c98452a** "Run gamecore script functions through a scripting-neutral ScriptCall"
+(39 files, +2,765 / -1,905) and **31602c2c8** "Run map scripts and World Builder Lua through IRemoteLuaState" (13 files,
++708 / -758), fetched by URL into a `--shared` clone of the local fork clone (`C:/c5-64bit-work/5623/fork`, handle
+identity set, no commit, no push; `server/evidence/5623/s01_clone.sh`). The branch is **26 commits on upstream master
+13e0e2ed9** (2026-12-08; #13776 included), 308 files against that base: the other 23 commits move the DLL off the
+engine's libraries (FirePlace, database, localization, World Builder map, logs, files) behind an `IEngine` interface
+(`GamecoreInterface/VpEngine.h`, `Interface/Legacy/LegacyBridge.cpp`). Its interface header calls itself "DRAFT
+(prototype for performance measurements)". Marks: `[C]` read in that source or in this repository at main f078731d8,
+`[I]` inferred.
+
+#### 8.5.1 What the interface is `[C, GamecoreInterface/VpScripting.h at 31602c2c8]`
+
+- **Values**: `ScriptValue`, 16 bytes (type, tag, 8-byte payload). Primitives inline: nil, boolean, integer (int64),
+  number (double), **UID** (the 64-bit scripting UID of #13776; tag = its type tag) and "aux function" (output only).
+  Opaque, owned by the host: string, **Other** (anything the DLL does not take: tables, functions, other userdata,
+  threads; input only, can only be passed back unread), and the output-only **Record** (named fields), **Table** (rows of
+  records whose columns are named once) and **List** (a sequence). Fields, cells and items are primitives, strings or
+  passed-through values, never nested structures. The DLL never reads a script table.
+- **A call**: `ScriptCall`, a virtual class with one data block (argument array, argument count, result array, its
+  capacity, results pushed). Arguments are immutable and are the only values the DLL reads; results are everything it
+  pushed, in order, never read back. The host implements the opaque operations (strings, conversions with the
+  language's rules, records, tables, lists, extra result slots, `setError`).
+- **Registration**: the DLL's export `getGamecore()` -> `IGamecore::getScriptApi()` -> `IScriptApi::registerApi(
+  IScriptApiCollector*)`: utilities, gamecore utilities, gamecore types (name + type tag) and row arrays; per function a
+  `ScriptFunction` pointer and an **info word**: `ReadOnly` (bit 0, changes no state) and `Batchable` (bit 1: returns
+  nothing, fires no events, calls no scripts; "calls may be deferred and run back to back in their original order");
+  0 = may write, not batchable. A call goes through `IScriptApi::execute(call, function, info)`, which catches every
+  error (0 = success). **At 31602c2c8 every function is registered with info 0**: no function is marked `ReadOnly` or
+  `Batchable` yet (`git grep` finds the bits used only in `ScriptingSupport.cpp`, to pass "writing" on to the executor,
+  whose lock is a TODO).
+- **UID** (`ScriptUID`): index bits 0-23 (1 or more; freed indices are reused first, so a host may keep its handles in
+  one array indexed by it), type tag bits 24-31, serial bits 32-63 (new per object). The DLL checks every UID it gets.
+- **Scripts the DLL drives itself** (`VpEngineScripting.h`, 31602c2c8): `IEngine::createRemoteLuaState(name)` gives an
+  `IRemoteLuaState` with `runCommand(code)`, `runScript(file)`, `setGlobalFunction(name, ScriptFunction, info)`,
+  `release()`. `CvMapGenerator` and `CvWorldBuilderMapLoader` no longer touch Lua: the map script is loaded by
+  `runScript`, `GetMapInitData` and `GetGameInitialItemsOverrides` are run as command strings that pass their table's
+  fields to receiver functions set with `setGlobalFunction` (`VpReceiveMapInitData`, `VpReceiveInitialItemsOverride`),
+  `GenerateMap()` is a command; `GetMapPreview` / `GetMapPlayers` are typed C++ and the EXE-facing
+  `CvDllWorldBuilderMapLoader` builds the setup screens' tables.
+
+#### 8.5.2 How a call travels in the preview (32-bit, in process) `[C, Lua/CvLuaScriptCall.cpp, !CvLuaApiBase.*, ScriptingSupport.cpp]`
+
+Every DLL function in a Lua state is the C closure `callTrampoline` with upvalues 1 = light userdata `IScriptApi*`,
+2 = light userdata `ScriptFunction`, 3 = the info word as a number, and for an aux method 4 = the aux function's own
+trampoline closure. A call reads the three upvalues, builds a `LuaScriptCall` on the C stack (16 argument and 16 result
+slots of 16 bytes in place, node pools for strings and passed-through values), reads each Lua argument once (a whole
+number in int32 range becomes Integer, a string points into Lua's buffer, an 8-byte userdata becomes a UID, anything else
+Other = its stack index), calls `api->execute`, which wraps the function in `try`/`catch` (debug builds also log a
+function whose return value differs from what it pushed), then copies the results out: records, tables and lists become
+new Lua tables (a table's column names pushed once, shared by all rows), Other is the argument pushed again. An error
+leaves the copy-out with the message on top and `lua_error` is raised after every C++ destructor has run. The ~3,480
+API functions (CvLuaPlayer 1,277, CvLuaCity 617, CvLuaUnit 537, CvLuaGame 380, CvLuaPlot 278, ...) are unchanged
+`lua_*` code compiled against a **stand-in layer**, `!CvLuaApiBase.h`: `lua_State` is `#define`d to `ScriptCall`, and
+`lua_tonumber`, `luaL_checkint`, `lua_pushboolean`, ... are inline functions on the call's argument and result arrays
+(no `lua_settop`, no table functions; errors throw).
+
+#### 8.5.3 What it replaces, what still uses real Lua `[C]`
+
+- **Replaced**: every registered API function (the `Method(...)` lists of the 13 `Lua/CvLua*.cpp` files, Fractal's 6,
+  `CvLuaExe`'s 11, `CvLuaEnums`' integers) now runs on `ScriptCall`; registration goes through the collector, not
+  `luaVp_pushcclosure`. About 80 call sites build results natively (`pushCreateRecord/Table/List`, `luaEx_value*`;
+  CvLuaPlayer 46, CvLuaGame 17, CvLuaLeague 8, CvLuaUnit 6). Functions whose old results had other shapes are
+  registered as `...Rows` (`Game.GetReplayMessage(s)Rows`, `GetAdvisorCounselRows`, `Player.GetReplayDataRows`,
+  `GetImprovementOptionsRows`, `GetPotentialInternationalTradeRouteDestinations(From)Rows`,
+  `GetEconomic/MilitaryStrategiesRows`) and functions that took tables under new names with plain arguments
+  (`Fractal.CreateWithFlagBits`, `CreateRiftsWithFlagBits`, `BuildRidgesWithFlagBits`, `Player.SetPersonaTrait`,
+  `SetEconomic/MilitaryStrategyIDs`, `GetCompetitiveSpawnUnitTypeForCombats` of Player and City). **The old names exist
+  only as Lua adapters made by `GamecorePostProcess.lua`**: `Fractal.Create` included, which every map script calls.
+- **Still real Lua (`lua.hpp`)**: the host itself (`CvLuaScriptCall.cpp`), registration and the support thread
+  (`CvLuaSupport.cpp`: `LuaScriptingCollection`, `DoPostProcess`, `!VPDLL` with `GamecoreInit.lua`, `CallHook` and the
+  other event calls through `ICvEngineScriptSystem1`, unchanged), contract D (`CvDllScriptSystemUtility.cpp`:
+  `Push/Get*Instance` now `LuaSupport::PushInstance/ToInstance`, UID userdata), the EXE-facing World Builder loader
+  (`CvDllWorldBuilderMapLoader.cpp`) and the legacy `IRemoteLuaState` (`Interface/Legacy/LegacyScripting.cpp`: a thread
+  from `CreateLuaThread`; `runScript` = `LoadFile`, `runCommand` = `luaL_loadbuffer` + `CallFunction`, both inside
+  `CallCFunction`; `setGlobalFunction` pushes a trampoline).
+
+#### 8.5.4 GamecorePostProcess.lua's new order, and what it means for the proxy `[C path; I effect, not run]`
+
+- **Before** (upstream master, our 0315 path, proxy-design.md 36): `GamecoreInit.lua` on the DLL's `!VPDLL` thread ran
+  `do_gamecore_post` on the `gc_post` event; the server keeps that engine call and the proxy makes it per engine
+  registration (`MakePostCalls`), so the post-process runs in the EXE's context.
+- **Now** (85c98452a): `GamecoreInit.lua` no longer handles `gc_post`. The DLL's `RegisterScriptLibraries(L)` ->
+  `DoRegisterScriptData(L)` registers the API into L's globals and then `DoPostProcess(L)`: `LoadFile(L,
+  "GamecorePostProcess.lua")` on **the registration state itself**, then `do_gamecore_post(L's globals,
+  REGISTRY.vpdllinternals, _LOADED.debug)`, which builds the adapters of 8.5.3, `Players[0..63]` / `Teams[0..63]` by
+  `GetByID` (128 calls per registration) and the `Players` iterators, then clears the global.
+- **Under our split as built**: the EXE's `RegisterScriptLibraries` is answered by the proxy, which has the server run
+  the DLL's registration on a server scratch state (`kRt_LuaRegister`, proxy-design.md 11.5). The preview's
+  `LoadFile(L)` then names a state that is no DLL thread: the server's `LoadFile` answers `UnknownThread` and false
+  (`srv_remote_lua.cpp` `LoadFile`, main f078731d8), so `GamecorePostProcess.lua` never runs anywhere: no
+  `Fractal.Create` (**every map script fails**), no `Players`/`Teams` tables, no `SetPersona`, `GetReplayData`,
+  `GetImprovementOptions`, ... in any engine context. Even if the server ran it on its scratch state, the adapters would
+  be server Lua closures (server values of one channel). **The fix belongs in the proxy**: after it has rebuilt the
+  registered globals in an engine state, it runs `GamecorePostProcess.lua` there itself (the engine's `LoadFile` on that
+  state, then `do_gamecore_post` with that state's globals, its mirrored `vpdllinternals` and `_LOADED.debug`), and the
+  server ignores the DLL's `LoadFile` of the registration state (counted, not LOUD). The adapters are then engine Lua
+  around proxy thunks, as on 32-bit. This replaces 0315's `gc_post` keeping for this form.
+
+#### 8.5.5 The preview under the bridge as it stands (main f078731d8) `[C path; I effect]`
+
+1. **Function shape not recognised.** `CFuncIdAt` knows master's wrapper W{f} (0313) and #13776's aux method
+   W{f{W{aux}}} (5348). A preview function is `callTrampoline` with 3 or 4 upvalues, two of them light userdata:
+   `WrappedFunc` (upvalue 1 must be a C function) and `AuxShape` (no upvalue 2) both refuse, so **every function crosses
+   as a server value of the registering channel** (kLSRef): the 0313 failure class for all ~3,480 functions (a call from
+   another EXE thread finds nil or "server value ... of channel N").
+2. **Post-process not run** (8.5.4).
+3. **UID instances**: the preview keeps #13776's 8-byte UID userdata and `vpdllinternals` metatables, which 5348 taught
+   the bridge (upstream-13776-scripting-uids.md 10) [I: `luaVp_registerMetatable` / `luaVp_tryPushUIDObject` are still
+   called the same way; 5348's `LearnMasterTypes` test not re-run on this form].
+4. The map generator's `IRemoteLuaState` works on the existing scratch-thread path [I]: `CreateLuaThread` gives S linked
+   to engine thread T; `runScript` forwards `LoadFile`; `runCommand` compiles the command on the server's S and runs it
+   there, `GenerateMap`/`GetMapInitData` are fetched from T as engine stubs (`kRtE_LuaCall`, results as one table since
+   5094), and the receivers set by `setGlobalFunction` live on S, so they run in the server without a crossing. That also
+   ends 11.5's lost-result problem for `GetMapInitData` (its fields come back as receiver arguments). `collectgarbage`
+   then runs on S, not in the map script's engine state (harmless [I]).
+None of this affects today's product: the pin 1ce8dcba5 carries neither #13776 nor the preview.
+
+#### 8.5.6 Design: how our split would carry the preview's calls `[I, design; nothing built]`
+
+- **The wire form is the ScriptCall itself.** A Lua call becomes (function id, info, n arguments of 16 bytes, string
+  bytes appended); the reply (n results of 16 bytes, string bytes, and per Record/Table/List a columnar block: field or
+  column names once, then cells). The proxy plays `CvLuaScriptCall.cpp`'s host role in the EXE (read Lua arguments into
+  slots; push results, building tables from the blocks); the server wraps the received slots as its own `ScriptCall`
+  and calls `api->execute(call, function, info)`. **No Lua state, no closure push, no `lua_pcall` and no traceback
+  handler on the server for a call** (8.2's server-side `callee`, `arguments`, most of `pcall`, `encode out`), and no
+  general Lua value codec on either side (`kLUnsupported` disappears: the DLL never reads tables).
+- **Registration** without running Lua on the server: the server calls the DLL's `getGamecore()->getScriptApi()->
+  registerApi(collector)` with a collector of its own that records names, function pointers (-> ids), info words, aux
+  functions, constants, type tags and row arrays, and sends that description; the proxy builds the engine tables and one
+  thunk per id, then runs `GamecorePostProcess.lua` there (8.5.4). The closure-shape learning of 0313/5348 is not needed
+  for this form. (The EXE still calls `RegisterScriptLibraries`; the proxy answers it as today.)
+- **Instances are UIDs.** The UID crosses as its 8 bytes; it is valid on every channel and checked by the DLL, so the
+  proxy needs no token table for it and 0576's stale-instance guard stays off (as 5348 already does for UID types). The
+  documented index reuse lets the proxy keep its engine userdata in one array by index with the serial as the check,
+  which bounds 10.5 item 4's ever-growing token table.
+- **Other** (a table or function the script passes) stays in the EXE: the proxy sends a placeholder with the argument's
+  index, and an Other result is that argument pushed again, exactly as the preview's host does.
+- **The info word feeds the proxy's per-call policy.** `ReadOnly` is what the proxy's purity lists hold
+  (proxy-design.md 16.9, `proxy/model/lua-pure-bindings.tsv`): once the DLL sets it, the epoch bookkeeping runs only
+  for calls without it (5605's "epoch bookkeeping only for impure functions", read from the DLL instead of derived), and
+  our audited lists become a check of the bits. Today every bit is 0, so nothing changes until he fills them.
+- **Batching with order kept (`Batchable`).** Proxy side, per EXE thread: a batchable call is appended to a queue and
+  returns at once; the queue is sent ahead of the next crossing of that thread, of ANY interface (not only Lua: an
+  engine method into the DLL may observe the writes), inside the same message (one round trip for N + 1 calls); a
+  crossing from another EXE thread first flushes every other thread's queue (the stock order: a write is done before
+  its Lua call returns); and a cap (calls or bytes) flushes on its own. Open point: where a deferred call's error is
+  raised (stock raises it at the call's own line; deferred, at the flush): either the bit also means "cannot fail on
+  arguments it accepts" or the proxy checks arguments before queueing. **Gain for map generation is small**: of the
+  10.25 M crossings of a Huge Continental_Drift map (server-host.md 22.4, 5488), 10.08 M are reads (dimensions 3.12 M,
+  structure 1.65 M, plot state 3.54 M, `CalculateYield` 1.64 M, `Map.Rand` 0.13 M), so at most 0.17 M (1.7 %), about
+  0.4 s a map at 2.3 us, are setters a batch could carry [I from those counts]. What cuts the reads is a local answer
+  (5488, 5606) or fewer calls: with his Table/List results a bulk read (one call returning a whole map's plot types or a
+  circle's plots as a table) is cheap to add, but only map scripts written to use it gain (a question for him, 8.5.8).
+- **IRemoteLuaState** is the seam 5607 needs: a server that implements `createRemoteLuaState` with its own Lua host
+  runs the whole map script in the server with no crossing and no DLL change. In the preview the `IEngine` is the DLL's
+  own `LegacyBridge` (a static that calls `oneTimeInit(this)` at load, and `oneTimeInit` refuses a second engine), so a
+  host cannot hand in its own yet (question 3 of 8.5.8).
+- **Relation to 5605 (lean crossing): complements now, same saving later, no conflict if 5605 shapes its record as
+  ScriptValues.** 5605 builds a fixed record for an instance plus up to 3 scalars returning one scalar against today's
+  `lua_CFunction` form (server: push on a scratch state, protected call). With the preview the DLL's functions are
+  `ScriptFunction(ScriptCall*)`, so 5605's server-side dispatch would be replaced, but its proxy-side record and wire
+  message survive if each slot is (type, tag, 8-byte payload): the server then wraps the slots as a `ScriptCall`
+  instead of pushing them on Lua, with no wire change. The two savings are the same bookkeeping, not additive; the
+  preview's form extends it to every call shape (strings, records, tables, lists), not only scalar calls.
+  **Relation to 5606** (proxy plot-state table): complements; the `ReadOnly` bit marks which getters a table may answer,
+  the write-through hook stays ours. **Relation to 5607**: the preview provides its seam (above).
+
+#### 8.5.7 Measurements: not taken `[I]`
+
+- **Not buildable against our pin**: `git merge-tree` of 31602c2c8 into the x64 pin 1ce8dcba5 conflicts in **34 files**
+  (Lua API files, `CvPlayer`, `CvPlot`, `CvUnit`, `CvSerialize`, FirePlace serialization, ...;
+  `server/evidence/5623/mergetree-pin-vs-lua_preview.txt`), because the branch sits on upstream master past Release-5.5
+  (#13776 and the AI changes since) plus the 23-commit engine-library migration our x64 build (closed-library stubs,
+  `build_all.py`) does not carry. No server + proxy build of it exists, so the "across the boundary" leg cannot run.
+- **The in-process leg** (his 32-bit DLL against its upstream base in the stock EXE with 5572's sampler) needs two 32-bit
+  LTO builds and a mod set matching upstream master on a test copy: not run (desk held, D121 for the LTO link). Exact
+  steps: `server/evidence/5623/s02_inprocess_plan.txt`.
+- **Expected** [I, from 8.2's split of an unstamped crossing on main, 2.3 us = 1.6 bookkeeping + 0.3 transport + 0.3
+  the DLL's function in protected mode]: a ScriptCall-form crossing about 1.0-1.3 us (transport 0.3, the proxy's slot
+  reading and result building about 0.3, the server's slot wrap, id lookup and `execute` about 0.15, the function
+  itself, the remaining budget and epoch bookkeeping), the same as 5605's target, on every call shape. On main's Huge map
+  (about 6 M crossings left after 5488) that is the same 6-7 s 5605 expects, not on top of it. In process the trampoline
+  adds a few hundredths of a microsecond per call (three upvalue reads, a 512-byte `ScriptCall`, a virtual call with a
+  `try` block, the copy-out) to stock's 0.06-0.4 us.
+
+#### 8.5.8 Questions for the author (for the MC to post on fork #90; the ticket holds the copy)
+
+1. Will `ReadOnly` / `Batchable` be filled per function, and from what (a review, a tool)? Our audited pure list could
+   seed `ReadOnly`.
+2. `Batchable` and errors: may a batchable function fail on arguments it accepts? If yes, where should a deferred
+   failure surface?
+3. Will a host be able to give the DLL its own `IEngine` (or at least its own `createRemoteLuaState`) instead of the
+   built-in legacy bridge, so that a 64-bit host can run map scripts in its own Lua?
+4. `DoPostProcess` runs `GamecorePostProcess.lua` inside `RegisterScriptLibraries`, in the registered state. A host that
+   registers the API somewhere else than the state it serves (ours) has to run it itself: is the file's contract
+   (arguments: globals, `vpdllinternals`, `debug`) meant to stay stable for that?
+5. Bulk reads for map scripts (a whole map's plot types, a circle's plots, as one Table or List): planned? They cut
+   crossings more than any per-call saving.
+6. The threading model for `execute` (the writing lock is a TODO): one lock for all, or per call kind?
+
+#### 8.5.9 Not verified
+
+- No line of the preview was compiled or run here; every effect under our bridge (8.5.4, 8.5.5) is from reading.
+- The in-process cost and the boundary cost (8.5.7) are estimates.
+- `CvDllWorldBuilderMapLoader`'s new table building under the proxy (setup screens, proxy-design.md 31) was not read
+  against our boundary.
+
+#### 8.5.10 The bridge learns the form: hutest's fake DLL, the failing-first checks, the design and its size (ticket 5699, 2026-12-17)
+
+The form is schnetziomi5's (his Community-Patch-DLL fork, branch `lua_preview`, still at **31602c2c8** when fetched
+2026-12-17 19:39 EST; trusted, D358; a draft not on upstream master). Our code is our own: nothing was posted outside,
+nothing goes upstream (D344). Recipe: `server/evidence/5699/s01_clone.sh` (5623's --shared clone, the branch by URL,
+the read files exported into `C:/c5-64bit-work/5699/preview`; no build, no push).
+
+**What the fake DLL now plays** `[C; compiled and run 2026-12-18, below]`, only with
+`build_hutest.py --scriptcall` (`HUTEST_SCRIPTCALL=1`; without it nothing changes):
+
+- `proxy/tools/hutest/hutest_scriptcall.h`: the preview's `ScriptValue` (16 bytes), `ScriptCall` (40 bytes on x64,
+  the same virtual order), `IScriptApiTable`/`Array`/`Collector`, `IScriptApi` and `IGamecore`, written from
+  `VpScripting.h`/`VpGamecore.h` and ABI-compatible with them, so a host built against his header can call the fake.
+- `hutest_dll.cpp` `RegisterScriptCall`: every function is `ScTrampoline` (his `callTrampoline`) with the upvalues
+  light userdata `IScriptApi*`, light userdata function, the info word as a number and, for the aux method, the aux's
+  own trampoline closure; a Lua-side `ScriptCall` (copy-in of each argument, copy-out of records, tables with columns
+  named once, lists, Other as the argument pushed again, UIDs through 5348's cache); the collector writes into the
+  registration state's globals as his `LuaScriptingCollection` does (types through 5348's `URegisterType`). The API:
+  utility `HtSc` (`Answer`, `Fail`, `Throw`, `Echo`, `Text`, `Big` = 2^40, `List`, `CreateWithFlagBits`,
+  `GetCounselRows`, the Batchable `Note` and `Noted`, constants `FLAG_A/B/C`, `Form`), type `ScPlayer` (tag 4, records
+  5 and 6) with `GetID`, `GetByID` and the aux method `Cities` over 5348's two `UCity` records, array `HtScRows`; info
+  words ReadOnly/Batchable set as a real filling would. `RegisterScriptLibraries` ends with his `DoPostProcess`: the
+  ENGINE's `LoadFile("GamecorePostProcess.lua")` on the registration state, then `do_gamecore_post(globals,
+  REGISTRY.vpdllinternals, _LOADED.debug)`. The export `getGamecore` gives the same API to a host that registers it
+  itself.
+- `hutest_host.cpp`: the fake engine gets a script system (only with the switch) whose `LoadFile` runs
+  `kScPostProcess`, a stand-in for the mod's file after his contract (the `Create` adapter of `CreateWithFlagBits`,
+  the `GetCounsel` adapter of `GetCounselRows`, `ScPlayers[0..3]` by `GetByID`, `__tostring` on the instances'
+  metatable) and records the state it ran in. 21 checks: on the ui channel (`lua_sc_call`, `_error`, `_record_list`,
+  `_rows`, `_other_identity`, `_uid`, `_aux_iterator`, `_array`, `_order`, then what only the post-process makes:
+  `_post_ran`, `_post_flags`, `_post_rows`, `_post_players`, and `_post_engine_loadfile` = the engine's LoadFile ran in
+  the registered engine state and not for the first, empty registration), and on the second thread bound to the aux
+  channel with the ui channel's values (`lua_sc_xchan_call`, `_uid`, `_aux_iterator`, `_rows`, `_post`), each under its
+  own `pcall`. `build_hutest.py` adds `lua_sc_named` (the functions named in `proxy-lua-names.tsv`) and
+  `lua_sc_no_unknown_thread` (the report's unknown scratch threads 0), and the verdict `--scriptcall-expect gap`
+  (exactly `SC_GAP_FAILS` fail, nothing else) or `pass`.
+
+**Failing first, seen** `[L offline, 2026-12-18 17:45 EST, workstation; main c3c7c8c0f's bridge built at pin f3ecf56a4;
+server/evidence/5699/gap-2026-12-18.txt]`: exactly the 13 checks fail that were predicted from the code on 2026-12-17
+(`SC_GAP_FAILS`), the other 97 of 110 pass:
+
+- The trampoline closures have light userdata upvalues, which `CFuncIdAt` (`WrappedFunc`, `AuxShape`) refuses, so every
+  function crosses as a server value of the registering (ui) channel. On the ui channel calls, errors, records, rows,
+  UIDs, the aux iterator, the array and the call order **pass**.
+- On the aux channel four checks fail with the proxy's "server value ... of channel 0 used on channel 2 (nil)"
+  (`lua_sc_xchan_call`, `_uid`, `_aux_iterator`, `_rows`).
+- The functions have no names in `proxy-lua-names.tsv` (`lua_sc_named`).
+- The server refuses the DLL's `LoadFile` on the registration state ("not a scratch thread of this service thread", LOUD,
+  twice: `lua_sc_no_unknown_thread`), so `GamecorePostProcess.lua` runs nowhere: `lua_sc_post_ran`, `_post_flags`,
+  `_post_rows`, `_post_players`, `_post_engine_loadfile`, `lua_sc_xchan_post`.
+- `Echo(t) == t` is false because the bridge copies a table both ways (`lua_sc_other_identity`).
+
+Without `--scriptcall` hutest is unchanged: 87 of 87, and `--break` passes (29 expected failures). Limit: these 13 checks
+have never been seen green, because nothing carries the form yet; a fault in one of them would show when phase A turns
+them green. Run: `server/evidence/5699/s02_gap.sh` (about 4 min, its steps side by side).
+
+**Design of the bridge change, two phases** `[I, design; no product code until the MC and 5605's lead agree]`:
+
+| phase | what | where | size | gain |
+|---|---|---|---|---|
+| A: the form works | (1) the server learns the trampoline: a C closure of 3 upvalues (light userdata, light userdata, number) or 4 (the same and a closure of the same C function with 3) whose C function lies in the DLL is a `kLCFunc` of (trampoline, api, function, info[, aux function, aux info]); `PushFunc` rebuilds it on any channel's scratch state (the light userdata are server pointers, valid on every channel); named like any function. (2) The DLL's `LoadFile` of a state that is the server's registration scratch state is recorded (file name), answered false, counted, not LOUD; the `kRt_LuaRegister` reply carries the file; the proxy, after rebuilding the globals in the engine state, calls the engine's `LoadFile(T, file)` and `do_gamecore_post(T's globals, T's REGISTRY.vpdllinternals or nil, T's _LOADED.debug)` and clears the global, as `DoPostProcess` does; skipped when the DLL did not call it (the first, empty registration). This replaces 0315's `gc_post` keeping for this form only | `srv_remote_lua.cpp` (CFuncIdAt, FuncDesc, PushFunc, LoadFile, the register reply), `proxy_lua.cpp` (the register handler), `vp_wire.h` (one reply field) | 1-1.5 days with tests; every `lua_sc_*` check but `lua_sc_other_identity` passes | map generation and every mod Lua work again under the preview (no `Fractal.Create`, no `Players` today); no speed change: a call still runs through the server's scratch Lua state |
+| B: the ScriptCall wire | 8.5.6: the server calls `getGamecore()->getScriptApi()->registerApi(its collector)` and sends the description; the proxy builds the engine tables, the types (5348's `PushUidTypeTable`) and one thunk per function id with its info word; a call is (id, info, argc, 16-byte slots, string bytes, Other as the argument index) and its reply (slots, strings, per Record/Table/List a columnar block); the server wraps the slots as its own `ScriptCall` and runs `IScriptApi::execute`, with no Lua state; the proxy is the host of `CvLuaScriptCall.cpp` (copy-in, copy-out, Other pushed again from the caller's stack); UIDs cross as their 8 bytes; the info word drives the epoch bookkeeping (ReadOnly) | a new crossing beside `kRt_LuaCall` in `srv_remote_lua.cpp`/`proxy_lua.cpp`, `vp_wire.h`; contract D, events and the map script's `IRemoteLuaState` stay on today's path | 4-6 days with tests, **the same work as 5605's lean crossing** if 5605 shapes its record as ScriptValue slots (8.5.6): together about 5-7 days, not 3-5 + 4-6 | 2.3 -> about 1.0-1.3 us a call on every call shape (8.5.7), `lua_sc_other_identity` passes |
+
+**Against 5605 as it is built** (2026-12-18, read in `proxy/include/vp_lualean.h` at 5605's local branch
+`task-5605-lean-crossing` 99ee89b43, not pushed, not merged) `[C the two layouts; I the conclusion]`: 5605's lean record
+already has the ScriptValue's layout, 16 bytes = u32 kind, u32 type tag, 8-byte payload, and its codes agree for nil (0),
+number (3) and the object (4: there an instance's server pointer, here the UID). Only the booleans differ (there two kinds,
+1 false and 2 true; here kind 1 with the payload 0 or 1, and 2 is the integer). Proxy and server always ship as one pair
+and refuse another `kWireProtocol`, so changing these codes later costs no compatibility, and 5605 needs **no change now**:
+phase B becomes an extension of `vp_lualean.h` (the kinds integer, UID, string, Other; the info word in the request's free
+bits; the columnar reply blocks) with a `ScriptCall` over the received slots in `srv_lua_lean.h` beside `PushSlots`. With
+5605 merged, what is left of phase B is about 2-4 days (the table's 5-7 together less 5605's own 3-5) `[I]`. This replaces
+the request of 2026-12-17 that 5605 shape its slots first. (5605's own design text on that branch is also numbered 8.5;
+8.5 on main is 5623's, so it takes the next free number when it merges.)
+
+**The question the MC and 5605's lead have to answer before any product code**: is this order agreed: no product code
+until a pin carries the interface; then phase A, alone; then phase B as an extension of 5605's merged record, with nothing
+changed in 5605 now? Recommended: yes.
+
+Phase A is needed the day a pin carries the preview (or its successor) and has no speed claim; phase B is the speed
+and should be built once with 5605, not twice. Until the preview reaches upstream master or the MC names an x64 branch
+carrying it, both stay design: the fake DLL and `--scriptcall-expect pass` are the acceptance test either phase must
+turn green (phase A: all but `lua_sc_other_identity`; a phase-A run is `--scriptcall-expect gap` with
+`SC_GAP_FAILS = {'lua_sc_other_identity'}`).
+
+Not verified: no real build of the preview has run under the bridge (the fake is written from his header at 31602c2c8);
+the sizes are estimates; no speed was measured.
+
+### 8.6 The post-load bake-ahead gives way to Lua calls (ticket 5604 with 5831, 2026-12-20)
+
+The follow-up of 8.3 (fork #90): after a load on a Huge map a Lua call into the DLL costs more until the server's bake-ahead
+ends. Marks as above.
+
+- **"Cap the workers at cores minus 2" does nothing** [C, main d1a9d9606]: the bake-ahead never had more than two threads: ONE
+  prep worker (`pipeline.cpp` `prepRun`, normal priority) and the render thread (`THREAD_PRIORITY_ABOVE_NORMAL`,
+  `srv_render_host.cpp`), which makes the idle bakes between two cameras and does not sleep after one. Two further
+  threads matter, the two a call runs on: the EXE's and the server's service thread. 8.3's 4-CPU launch showed the probe
+  without a crossing (`lua:control`) at twice its cost too, so the EXE's own thread loses its processor as well [L].
+- **Processors 0-3 of the workstation are two P-cores with their siblings** (`cputime.py topology`) [L]: "4 CPUs" is two cores.
+- **What is built: a pause** (`srv_bake_idle.h` `LuaDense`, on by default; TEST ONLY `C5_RENDER_BAKE_LUA_YIELD=0` switches it
+  off; no server.cfg or options key). Inside the post-load period there is no background bake and no prep request while Lua
+  calls come in densely: 4 a ms or more over a look of 1 ms or more, held 3 ms. The count is the one server-report.txt
+  prints, read by the render thread through `srv_crossings.h`; nothing is added to a call. One bake per 250 ms still goes
+  in, so the bake-ahead always ends. The tiles' order and bytes do not change, only when a background bake runs; a bake a
+  frame waits for (predraw, held, near) is never held back.
+- **It needs 5831's gap sample**, which is in the same build: without it the fit's estimate froze at 2.5, 7.3 or 42.5 ms by
+  chance and alone decided the bake-ahead's length (90, 33 and 19 s;
+  [terrain-bake-residency.md](../05-graphics-composition/terrain-bake-residency.md) 10.2).
+- **The screening** [L, one or two launches an arm, so a direction and no statistics: workstation, c5h-551-a hidden, EXE and
+  server on processors 0-3, Huge T350, 0.1b9h2 with the branch's server]. Extra cost of a call in %, the median of the 0.5-s
+  bins against the same launch's own 35-75 s (geometric mean of five calls), by seconds after the first reading:
+
+  | arm | launch | 0-5 | 5-10 | 10-15 | 15-20 | 20-25 | 25-30 | last tile |
+  |---|---|---|---|---|---|---|---|---|
+  | as main | ws6/01-0 | +511 | +61 | +35 | +24 | +1 | -3 | 19.2 s |
+  | 5831 alone | ws7/01-a | +196 | +49 | +21 | +16 | -15 | -17 | 20.2 s |
+  | 5831 alone | ws7/06-a | +461 | +35 | +34 | +4 | +1 | 0 | 17.7 s |
+  | worker at a lower priority, 5831 | ws7/02-b | +259 | +51 | +29 | +20 | +2 | +1 | 18.2 s |
+  | worker at a lower priority, 5831 | ws7/05-b | +239 | +53 | +39 | +42 | -1 | +3 | 21.1 s |
+  | **pause, 5831 (as built)** | ws7/03-c | +137 | +17 | +8 | +10 | +8 | -2 | 26.6 s |
+  | **pause, 5831 (as built)** | ws7/04-c | +118 | +17 | +9 | +10 | +7 | +4 | 26.3 s |
+  | pause, lower priority, 5831 | ws8/01-d | +120 | +45 | +12 | +10 | +11 | +1 | 24.7 s |
+  | pause, lower priority, 5831 | ws8/02-d | +131 | +9 | +9 | +7 | +9 | 0 | 25.8 s |
+  | no bake-ahead | ws5/03-n (another copy, slow disk) | +2292 | +67 | +2 | -1 | 0 | +1 | - |
+
+  It was not a quiet machine: a 4-job LTO link of another ticket ran from 11:24 to 12:48, beside all of ws6 and ws7 but its last
+  launch; ws7/06-a and ws8 ran without it. The sampler itself calls without a pause between its probes, so the
+  bake-ahead with it is longer than in play.
+- **The laptop series** [L, 2026-12-20, laptop tb1-551 (4 cores with SMT, no E-cores), quiet timed jobs, Huge T350 (save
+  C5522-HUGE_0350), 0.1b9h2 with the set of commit edbaa9a38 (mset.txt 0b2a6abf445b6989), uncapped, camera at rest; the rule
+  `server/evidence/5604/rule5604.py` committed before the first launch; tables in `server/evidence/5604/tables/`]. Arms by
+  test switches alone: S as main, G 5831 alone, Y both as delivered; P and Q as S and Y without the sampler. 6 launches an
+  arm, the order turned, no launch left out.
+
+  | point of the acceptance | measured (mean, 95 % interval) | the rule |
+  |---|---|---|
+  | 1: 4 processors (0-3, 2 cores with siblings), extra cost at 5-20 s halved | S +24.9 % [17.3, 32.5], G +29.1 % [27.5, 30.7], Y +12.1 % [9.8, 14.5]; Y - S/2 = -0.3 points [-4.3, +3.7] | NOT SHOWN (the estimate sits on the line) |
+  | the same, how much lower | Y - S = -12.7 points [-20.7, -4.8]: lower for sure, by 51 % on average; G - S = +4.2 [-3.6, +12.0] | - |
+  | 3: all processors, no script but the game's own, bake-ahead not longer | P 56.2 s [43.6, 68.7] (46.5 to 71.5), Q 56.7 s [56.1, 57.4]; Q - P = +1.1 % [-21, +23] of P | NOT SHOWN (main's own spread) |
+  | the same with the sampler, 4 processors | S 30.5 s (24.2 to 55.5), G 25.3 s (24.6 to 26.1), Y 37.3 s (36.6 to 38.1) | - |
+  | 2: all processors (8: 4 cores with siblings), the sampler running, no loss in the extra cost at 5-20 s | job 4 (ticket 5893, job 20261220-215516-5b70, launches 31-42): S +31.7 % [24.9, 38.4] (21.2 to 39.2), Y +17.8 % [14.8, 20.9] (14.5 to 21.8); Y - S = -13.8 points [-20.8, -6.8]: lower for sure, by 44 % on average | NO LOSS |
+  | the same, the bake-ahead's length with the sampler, all processors | S 27.5 s [23.6, 31.4] (23.7 to 32.1), Y 42.4 s [41.0, 43.8] (40.3 to 43.9); Y - S = +14.9 s [+11.0, +18.9], +54 % of S [+40, +69] | - (no rule point; stated) |
+
+  Why the numbers moved: with the pause, the render thread makes no background bake while the sampler's calls come in
+  densely (2960-3610 idle calls paused and 624-665 slices ended per launch), so the EXE's thread and the server's service
+  thread keep their processors, and the extra cost falls by half. The bakes so held back come later, so with a script
+  calling, the last tile comes about 7 s later than main's mean (12 s later than main's median and than 5831 alone). Without
+  a script, the game's own Lua (about 16,700 calls in the period) is dense in only 65-80 idle calls a launch, so Q hardly
+  waits and its length is 5831's. Main's length spreads by chance (sd 12 s) because of the frozen estimate
+  (terrain-bake-residency.md 10.2), which is also why point 3 cannot be decided with 6 launches. 5831 alone does not lower
+  the cost [I: its estimate admits more bakes into the gaps than main's chance estimate did in most launches].
+
+  Job 4 (ticket 5893, 2026-12-20 21:58-22:48 EST, the same set, save and rule; native helpers focus_guard.dll 10f1b22204672f52
+  in place of jobs 1-3's 514894a0, compared inside the job only; 12 of 12 launches, none left out; tables
+  `lap-all-sampler.tsv` and `rule-job4.txt`, notes `perf/evidence/5893/`): on all processors the pause also lowers the cost
+  of a call while the sampler calls, with Y paused in 4605-4987 idle calls and 718-807 slices a launch (more than on 4
+  processors, 2960-3610). The price is of the same kind as on 4 processors and larger: the last tile comes 14.9 s later than main's
+  (42.4 s against 27.5 s). What job 4 does NOT show: the bake-ahead's length when no script calls; that is point 3 (P, Q
+  above, NOT SHOWN). 5893's first acceptance text asked for that length; the hand-over and the rule's point 2 run S and Y with the
+  sampler, and the MC corrected the ticket to the hand-over (MC-B #53828, 2026-12-20). Main's own length was steadier in job 4 (sd 3.7 s) than in
+  jobs 1-3 (S on 4 processors 12.4 s, P 12.0 s) [L; why, not known].
+- **A lower priority of the prep worker does not help** (the same table; built, reviewed and taken out again 2026-12-20): the
+  render thread makes the bakes, the worker only prepares them. Who tries it again: a thread at a lower priority must be
+  raised as soon as another waits for it (with 32 busy threads beside it 24 joins waited 1.0 to 12.2 s in all, 9.6 s at
+  most; with the raise 0 ms; at the default priority 0 to 63 ms), and must not lower itself while it holds a lock [C,
+  `c5r_bake_test` of commit 5c14e35b4].
+- **The first 5 s are dear without a bake-ahead too, and that is probably the server's own start-up** [L for the times, I for the
+  cause: no launch was made without the two]. When the first frame shows, the server still runs the units' pre-check (21-27 s
+  on 4 processors, ends 3.2-6.4 s after it) and opens the model library (23-30 s, ends 5.6-9.8 s after it), and the EXE
+  draws units and cities itself until each has gone over. Until then the game makes 3-17 frames a second; 80 % of the later
+  38-47 comes back at 10.3-13.8 s, 0.8-4.7 s after the cities went over, in all 11 launches of ws6 to ws8
+  (`server/evidence/5604/startup5604.py`). A pause of the bake-ahead cannot reach it: ticket 5882.
+
+### 8.7 The lean crossing (epic 5605): design (2026-12-15, lead-5605; numbered 8.5 on its branch until 2026-12-21) [I until measured]
+
+Status (2026-12-21): approved by the MC, written on branch `task-5605-lean`, tested offline; no live run yet, so the saving per call
+is still an estimate. (Until 2026-12-21 this line said that nothing was built.)
+
+**Worth, from counts (2026-12-21, lead-5605)** [C counts; I seconds: counts times the design's 0.5-0.7 us a call, a workstation
+estimate]. 77-96 % of the calls that cross fit (runs of 2026-12-16 to 12-21, 5488's answers left out). Camera at rest or moving on
+Huge: 400-700 calls a second, under 0.5 ms a second. Huge at T645-649 in our runs: 2,000-8,000 calls a second, 0.4-1.0 s a turn.
+One player's session (T635-645, 4,271 s, a release build of 2026-12-15): 19,850 calls a second, 3.5-4.7 s a turn, of which 78 % of the
+calls are two tutorial getters that run in every frame while the advisors are on; our instances have them off (9070), so our
+runs never show it. Were the proxy to answer those two (`server/evidence/5605/ticket-draft-tutorial-getters.md`), about 0.7-1.0 s
+a turn would be left for the lean form in that session: 18.6 M other calls, 4,350 a second, about 83 % of them fitting. AI turns with option 2: 0.05-0.07 s of 8-10 s.
+
+**A raise inside a lean call** (5787's lock rule) [L-offline, 2026-12-21]: hutest `raise_lock_lua_core_3`, `raise_lock_lua_ui_2`,
+`raise_lock_lua_ui_0`: a DLL Lua function raises a GameEvents hook while its thread holds 3, 2 or 0 game wrappers and the other
+thread holds the Lua lock and asks for the game. `build_hutest.py --lean` sets the option; `lean_raise_used` says that all three calls went lean.
+Pass with the option 1 and 0, and with 1 beside `--one-crossing`, 98 checks each (this branch's server, and its proxy without 5873's
+change, which ends hutest before these checks: ticket 5913, `server/evidence/5605/hutest-5873.md`).
+Failing first: the released 0.1b9h1 binaries (before 5787) fail `raise_lock_lua_core_3` and `raise_lock_lua_ui_2` by the time limit.
+
+**The rule for going on** (fixed before the first live launch): `server/evidence/5605/rule5605.py`, a saving above 0.4 us a call with
+its whole 95 % interval. TRAP [C]: the sampler's `plot:GetX` probe asks what the proxy answers itself since 5488
+(GetX 0.26 us a call against 1.7 us for `plot:IsWater`, 5604's tables), so GetX shows no crossing; the rule reads
+`plot:IsWater` and `plot:GetTerrainType`.
+(Corrected 2026-12-23: this named `Map.GetPlot` too; slot A counted 5 M crossings of it a launch, 1.80 us each.)
+A series the owner's game interrupts goes on at the next whole round, at most twice, within one boot and with the same sets
+(agreed 2026-12-21 before any launch; the first START that day, 21:23, was stopped in its setup with 0 launches).
+
+**Slot B1 `[L]`** (2026-12-23 06:27-07:57 EST, 0136 #56755 to #56843, c5h-551-b, set 9f62888ae6cf0b8b of 154490d15, pin 90095357a; other jobs beside it, no timing):
+- Same map twice: four new Small games (lean 0, 1, 1, 0; seeds 5471): 3,312 plots each, 0 different, one SHA-256 (d4129325b6b3eb3e).
+- `local_verify=1` with lean on, a new Huge game and its AI turns: 0 mismatches over 45 turns (the condition asks for 50; the last five were played in a second place, below). The step's own limit
+  of 60 min ended it; a turn took 40 s at first and 95-144 s from turn 25 on. Sequence `verify2` goes on from the autosave of turn 45.
+- What each part checked: map generation 248,338 engine-getter answers, 1,306,421 map answers, 1,852,633 lean calls; the 45 turns after it 84,893,733, 106,878 and 6,274,633.
+  The proxy counts checked answers in total, not per script function.
+- What the turns reach that a map generation does not: 197 of the 500 functions called (against the list of a Small game at turn 0), 193 of them lean. Of the 30 Lua names on
+  the purity list 28 were called; five only by the turns: `City.GetMaxHitPoints` 4,480, `City.GetOwner` 5,220, `City.IsCapital` 8,886, `City.IsHasBuilding` 81,005,
+  `Player.IsMinorCivDisplayedQuestForPlayer` 1,622,106 calls. Not called: `City.IsFranchised` and `Game.GetCorporationFounder` (corporations come late in a game; asked in the second place).
+- The UI-Lua mirror checked nothing (0 answers): it is a shadow in the product and serves no answer.
+server/evidence/5605/slotB1/.
+
+**Slot B1, second place `[L]`** (2026-12-23 08:52-09:24 EST, 0136 #56956 to #57026, same instance, set and pin; other jobs beside it, no timing):
+- The kept Huge game went on from turn 45 to 50, lean on, `local_verify=1`: 13,979,482 engine-getter answers, 60,974 map answers, 1,044,428 lean calls, 0 mismatches. With the first
+  place: map generation and 50 turns, 0 mismatches, played in two launches with a save and load between them, not in one run.
+- The two corporation functions, in our reference save Release-5.5-HUGE_0350 (87fbdfec..., turn 350, no turn played): 8 corporations, 3 with a founder, 117 cities.
+  `Game.GetCorporationFounder` for each corporation and `City.IsFranchised` for each city and founder, twice, each call lean and again on the general way (nils added past the
+  record's 4 arguments; the DLL does not read them): 16 and 702 pairs, 0 different; 29 of the 351 city and founder pairs franchised. 0 mismatches in the checked answers there
+  (443,487 and 15,401). So all 30 Lua names of the purity list have been called with lean on. That a function changes nothing is checked only through the answers the proxy
+  keeps, in total; the claim itself rests on the audit of the source `[C]`.
+- The judge pushed before the run (2f721a050) said FAIL on the text's form: the Lua channel prints a returned text as a `%q` literal (quotes, a backslash before each inner line
+  end). Mended after the run, conditions unchanged; both outputs are in corp.txt.
+
+**D24 `[L]`** (2026-12-23 05:36-05:53 EST, 0136 #56644 to #56682, workstation, headless): `run_d10` tiny and standard PASS, parts 1 to 3, with this branch's
+server (196dd2e918b1266f, 154490d15) and the lock's DLLs (x64 0aed11eaa6630b89, x86 00bf7f59c86ea120); the four direct plays' stats.db equal those of 5876's
+kept run (36,853 rows tiny, 383,859 standard, both arms). It says that the server build plays the same game; the lean crossing itself is not in it, as no
+EXE or proxy runs there. 15.4 min on four processors beside two other jobs; the run needs about 2.1 GB while it lasts and leaves 0.3 GB.
+
+**Slot A, the live saving `[L]`** (2026-12-23 03:13-05:16 EST, workstation, c5h-551-b, 0.1b9h3 with the matching set of 154490d15 at pin
+90095357a, Small map CDrift5572, seeds 5471, 6 rounds; `server/evidence/5605/slotA/`): the mean of `plot:IsWater` and
+`plot:GetTerrainType` costs 1.699 us general (sd 0.023) and 1.275 us lean (sd 0.021): **saving 0.424 us, 95 % [0.395, 0.453]
+(25 %). By the rule BETWEEN: 0.4 lies just inside.** 99.8 % of the calls of the lean arm were lean, 0 of the other; 0 crashes.
+`plot:CalculateYield` (more arguments) saves 0.657 us [0.618, 0.697], `Map.GetPlot` 0.262 us [0.232, 0.291]. The Small map's script takes
+1.94 s against 2.22 s (-0.28 s [-0.44, -0.13]). Stamped, one launch each (D0, D1), us a call: the proxy's own work around the wait
+(pre, enc, send, post) 0.692 -> 0.297, the wait 1.189 -> 1.017, the whole call 2.084 -> 1.462; a call whose answer is an instance
+(leanG) costs 2.459, of which 0.628 is the push of the instance. Round 4 was set aside before any figure was read (another
+job's load, 04:03:33 to 04:14:13) and made again as part 2; with it in, in its replacement's place, or without the round whose
+start met the same load, the verdict is BETWEEN too. The seconds of "worth" above were made with 0.5 to 0.7 us: at 0.424 us the player's session is about
+3.0 s a turn, about 0.6 s once the two tutorial getters are answered, and a late Huge game about 0.3 to 0.6 s a turn `[I]`.
+
+Baseline: main's crossing
+(arm F of 8.2) costs 1.6-1.75 us a call in 5572's sampler unstamped (2.3-2.9 us stamped); the target is at most 1.3 us
+for a call of the lean shape, the same sampler, unstamped.
+
+**What the general crossing spends besides transport and the DLL** (read in the code at main 47fdceead) [C]. Proxy:
+`LuaCallImpl`'s checks (map answers, sweep, mirror mode, `ArgsPureStubs`, which pushes the string `__instance` per
+table argument), `PhaseWord` (epoch, in-flight and engine reads), `ProxyRt::Begin` (force-pure flag, thread state,
+role, binding check, traffic and frame hooks, a staging frame, generation and plot-generation checks, `CallStart`,
+QPC), the value codec (`EncTop` -> `Enc` per argument; an instance copies its type name out of `TokenStore` into a
+`std::string`), `ProxyRt::End` (frame pop, epoch scope, blocked check, budget, map-answer engine-call scope, a copy of
+the staged arguments into the channel), `Finish` (QPC, counters, a copy of the reply into the 64-slot return ring), a
+second copy into `ReplyBuf`, then `PushReplyBytes` (a `Reader` and `Dec` per value). Server: `OnCall` (budget, an args
+copy, `LockSync`, served scopes, the generation scope, `HandleRt`'s switch before `HandleLuaRt`), the callee
+(`DecodeCallee`, cached by 5491), each argument through `DecodeValue` (an instance: its type name read into a
+`std::string`, then `DecodeMaster` by name or `PushInstance`'s `LuaTypes` lookups), the 0576 stale check,
+`LuaCallScope`, `LuaPCall`, `SrvLuaResult::Write` through the general encoder, `LuaStatAdd`.
+
+**Which calls fit** (`server/evidence/5605/callmix5605.py` over `proxy/model/lua.json`'s argument and result kinds and
+a run's `proxy-lua-calls.tsv`; output `server/evidence/5605/callmix.txt`) [I: the model's shapes are a textual parse;
+the proxy checks each call's real arguments]. "Full" = arguments fit (at most 4 values, each an instance, integer, number
+or boolean) and the result is no value or one nil, boolean or number; "args" = the arguments fit, the result does not
+(an instance, a string, several values):
+
+| run (calls counted) | full | args | neither | not in the model |
+|---|---|---|---|---|
+| 5471 P1, Huge, 5 maps and the start of each game, ui channel in flight (48.0 M) | 71.6 % | 26.1 % | 1.7 % | 0.6 % |
+| the same without the 10 functions main's proxy answers itself (5488) | 95.8 % | 0.3 % | 2.8 % | 1.1 % |
+| 5572 P2, Small, 160 s of play, interface only (11,430) | 88.5 % | 4.3 % | 4.9 % | 2.3 % |
+| 2800 F1-T-off, tiny, interface play, older pin (27,533) | 86.3 % | 9.3 % | 3.9 % | 0.5 % |
+
+The "args" share on Huge is almost all `Map.GetPlot` (a plot out), `Map.GetGridSize` (two numbers out) and
+`Map.PlotDirection`, which main answers from the map cache when it hits. The misses are mostly a string argument
+(`Map.Rand`'s log text, `Game.IsCustomModOption`) and tables. So about 9 in 10 crossings left on main fit fully.
+
+**The wire form** (new method `kRt_LuaCallLean = 0xFFF00016`, `kWireProtocol` 3 -> 4 (2 -> 3 until 5668 took 3 on main); layout in a new header-only
+`proxy/include/vp_lualean.h` shared by both sides and tested offline on its own). Request: u32 function id (a
+`kLCFunc` id only; a server value, `kLSRef`, never goes lean), u32 word (bits 0-2 the argument count 0-4, bits 30-31
+the phase as `kRt_LuaCall`'s), then one 16-byte slot per argument: u32 tag (nil, false, true, number, instance),
+u32 type (an instance's index in a fixed list of type names in `vp_lualean.h`: Area, City, Deal, League, Player, Plot,
+Team, TeamTech, TeamTechs, Unit, Game, Map; a token whose name is not listed makes the call general), u64 payload (the
+number's f64 bits, or the instance's server pointer). Trailing nils are sent as slots, so the server's stack is what the
+general crossing builds. Reply: u32 kind: 0 no result, 1 nil, 2 false, 3 true, 4 number (an f64 follows), 0x10 = the
+general reply follows exactly as `kRt_LuaCall`'s RETURN (status, results or the error message). An error, a string, a
+table, an instance or more than one result take 0x10; the proxy then copies the bytes into `ReplyBuf` and pushes them
+with `PushReplyBytes` as today. So any call whose arguments fit may go lean whatever it returns.
+
+**Proxy side.** In `LuaCallImpl`, after the map answers (5488) and the sweep (5242): the call goes lean when the option
+is on, the callee is a `kLCFunc`, the UI-Lua mirror is not answering (mode 2, `lua_mirror=1`, keeps the general path for
+pure-listed calls) and the thread's channel is decided (corrected 2026-12-15 by w1-5605's reading: was "traffic recording is
+off"; the proxy has no traffic recording, only `counters=1`, on by default, and the lean call makes the same `g_traffic.Add`); then the arguments are checked and
+written in one pass (`lua_type`, `lua_tonumber`; an instance table's `__instance` read with a registry-anchored key, a
+master-form userdata through `MasterInstanceAt`; `TokenStore` gains a lean type byte per token, filled at `Append`, so
+no name is copied). The encoder allocates nothing (no Lua string is created: no GC step, so no `__gc` can run while
+the request is half written), so the slots are written straight into the channel's call writer, with no staging frame
+and no second copy. A shape that does not fit falls back to the general path before anything is sent. The lean call
+keeps every rule the general one has where the result could differ for a Lua call: the blocked-call check and the same
+failure policy (`CallFailed`), the turn budget's out-call frame, the counters (a `kRt_LuaCallLean` row in
+`vpproxy-calls.tsv`), the thread's call depth (served calls nested in the wait see the same depth as today), the
+release queue flush; it skips what is constant for a Lua call (role, frame hooks, Init/Uninit and plot-generation
+checks, the map answers' engine-call scope: `proxy_mapanswer.h IsLuaMethod` names the new method). A reply of kinds 0-4
+is read in place from the channel's data area (pushing a number or a boolean cannot cross), so the return ring's copy
+is skipped too.
+
+**Server side.** `OnCall` tests the lean method before `HandleRt`; `LockSync`, the budget frame, the served and
+generation scopes and the counters stay as they are. The handler: the callee from the 5491 cache, each slot pushed
+directly (an instance by the type list's fixed `std::string` into the same `DecodeMaster` / `PushInstance` as today, so
+both instance forms, 5.4.8's tables and 5.5.1's userdata and UIDs, behave as before; a per-state cache of the resolved
+type is a second step only if the stamps show the argument decode still large), the 0576 stale check over the instance
+slots (a stale instance answers nil, as today), `LuaCallScope`, `LuaPCall`, `FlushReleases`, then the lean reply when
+the results fit, else `ret.u32(0x10)` and exactly the general result writer. `LuaStatAdd` counts the call under its
+function and phase as before; `proxy-lua-calls.tsv` gains a last column `lean_calls` (tools read it by name).
+
+**Purity and epochs.** A pure-listed function (purity.tsv's `lua` lines, `proxy/model/lua-pure-bindings.tsv` through
+`derive_purity`) goes lean with no epoch work at all: no `CallStart`/`CallEnd`, so neither the epoch nor the in-flight
+count moves, as mirror mode's `ForcePureNext` already does for these calls. Change against today's shadow mode: there a
+pure-listed call still moves `g_epoch` (discounted only in the Lua epoch), so after 5605 the engine-getter mirror's
+entries also survive pure Lua calls. That is exact if and only if the purity list is right, the assumption mirror mode
+already rests on. Every other function is impure: `CallStart` before the send and `CallEnd` after the reply, as
+today (epoch moved at both ends, counted in flight meanwhile). Nothing is answered from a cache by the lean path: it
+only carries the call more cheaply.
+
+**Switch.** `[Performance] LeanLuaCrossing` in VP64Options.ini (options/, the installer's schema), read once at the
+boot like `PlotYieldsOneCrossing`: 1 lean, 0 every call general. One build gives both arms of the series; release
+default to be set by the MC (proposal: 1).
+
+**Measurement and checks.** (1) Offline: `vp_lualean.h` round trips against stock Lua 5.1.4 (32-bit proxy toolchain and
+x64), every tag, trailing nils, every reply kind, the 0x10 fallback, a type outside the list; the proxy's and the
+server's existing Lua tests (`luacrossing`, `libref`, `mapanswer`, `luamultret`, `wire_protocol`, `test_purity_drops.py`,
+`purity_unit`). (2) Speed [L, grade A]: one unstamped build of the branch on the workstation's c5h-551-b (VP 5.5.1 mods
+form, CDrift5572, seeds 5471, Small), 5572's sampler (`server/evidence/5572/sampler_install.lua`), LeanLuaCrossing 0
+and 1 interleaved, at least 6 launches each, quiet lock held, steady window 60-150 s: per function mean, sd and 95 %
+interval and the difference with its interval; one main build launch as a sanity check that arm 0 equals main. (3) Why:
+the 5491 stamp injector extended to the lean path (`server/evidence/5605/inject5605.py`, a diagnostic copy never
+shipped), one launch per arm: the split of 8.2 with the proxy pre, encode, receive, post and the server decode and
+encode-out segments shrunk. (4) Identity: runbook 3.5e (the same map twice, plot by plot) with the option 0 against 1;
+D24 tiny and standard (`run_d10`; the DLL is unchanged, so this checks only that the server build is); a
+`local_verify=1` launch with the option on: zero mismatches over the counted answers (the engine-getter mirror and the
+map answers under the new pure-call rule). (5) One VP 5.4.8 build launch (tables form) with the option on: map
+generation and 60 s of sampler, lean and general counts per function, no LOUD line. (6) The Huge map script's time,
+option 0 against 1, 3 launches each, for fork #90's reply.
+
+**As built (2026-12-15, branch task-5605-lean-crossing; offline tests only, nothing live yet)** [C, read and tested by
+w1-5605 and w2-5605]:
+- Proxy (`proxy/src/proxy_lualean.h` the encoder, `proxy_lua.cpp` the branch in `LuaCallImpl`, `proxy_rt.cpp`
+  `ProxyRtInt::LeanChannel` / `LuaCallLean`, counter row `rt:LuaCallLean`): `TokenStore` entries carry a lean type byte
+  (`vpll::TypeIndex`) published with the entry; `LookupLean` reads it without a lock and without copying the name. The
+  `__instance` key is a string kept in the registry (stored once per global state). Refusals are counted by reason (too
+  many arguments, string, table, userdata, other type, unknown token, unlisted type, pointer 0) in the shutdown line
+  `local: lean crossing ...`. `LeanChannel` gives none (the general path) for no endpoint, an undecided thread or a
+  thread at the staging depth limit. The thread's depth is left alone: the general `End` pops its frame before sending,
+  so a call served in the wait sees the same depth. Pure-listed lean calls skip the UI-Lua mirror's would-hit counting
+  in shadow mode with `local_verify=1` too, so that run checks the no-epoch rule. A map-answer miss (5488) goes lean;
+  the cache is filled from the `kRpGeneral` bytes, or for a scalar from bytes built as the server's `EncodeValue` writes
+  them (`ScalarAsGeneral`, checked offline against `PushReplyBytes`). The budget files the lean call under the Lua class
+  on both sides (`vp_budget.h ClassOfRuntime`, added by the lead; `kRt_LuaSweep` is still filed as other).
+- Server (`server/src/remote/srv_lua_lean.h` `PushSlots` and `CallAndReply`, `HandleLuaCallLean`, `OnCall` before
+  `HandleRt`): **`kRt_LuaCall` now goes through the same `CallAndReply`**, so the general reply and the lean general body
+  are one code. `proxy-lua-calls.tsv` has a last column `lean_calls`; `server-report.txt` a separate line
+  `Lua: N kRt_LuaCallLean` (so `run_proxy_game.py`'s parse of the Lua line is unchanged); a lean call's errors are still
+  counted under the site text `kRt_LuaCall`. The dll-fatal report describes a lean call's slots.
+- Offline proof: proxy `proxy/tests/lualean` 65 checks (record, refusals, encoder against Lua 5.1.4 values slot by slot
+  against a model of the general codec, 0 Lua and 0 C++ allocations over 20,000 calls) in clang -m32, -m64 and MSVC x86
+  ASan; server `server/tests/remote/lualean` 42 checks incl. 156 general/lean pairs (13 fake DLL functions x 12 argument
+  sets: the same Lua-visible arguments, the lean reply the scalar of the general RETURN or `kRpGeneral` + that RETURN
+  byte for byte), stale, error and 5469 refusal paths, 0 allocations, ASan; 5 mutants of `srv_lua_lean.h` all caught.
+  A proxy of the new protocol meeting a server of the one before is refused in 0.3-0.5 s with exit 3 and the report route
+  (`proxy/tools/test_proxy_rt.py --only-wire`, case wire-prev-server). Not covered offline: the product's
+  `MasterInstanceAt`, `DecodeMaster`/`PushInstance` with real DLL types, `StaleArgs`, `OnCall`'s dispatch: the live checks.
+- Offline timing [L, indicative, not the acceptance]: the lean encoder for `plot:IsWater`'s shape 31-32 ns against
+  54-60 ns for a model of `EncTop`; `CalculateYield(0, true)` 41-47 against 71-74 ns (clang-cl -m32 /O2, best of
+  5 x 2,000,000; staging and copies left out of the model).
+- Diagnostic stamps of both paths (never shipped): `python -I server/evidence/5605/inject5605.py <git-archive copy>`
+  (28 exact anchors in proxy_lua.cpp, proxy_rt.cpp, srv_remote_lua.cpp, srv_lua_lean.h, srv_rt.cpp; exit 2 on a missing
+  or doubled anchor with nothing written, 4 when already injected, 1 on a checkout), then the copy's own builds (proxy
+  39 s, server `--no-proxy` 84 s, 2026-12-15 [L] for the build). Lines `LUAPROF5605 proxy|server path=general|lean|leanG`
+  (leanG = a lean request whose reply was `kRpGeneral`); the lean path has an extra `args` segment (the encoder) inside
+  `pre`; a refused lean encode re-takes p1 as general. Read with `server/evidence/5605/luaprof5605.py <run dir>` [`--bin S`].
+- MSVC x86 turns a signalling NaN into a quiet one through the x87 stack on both paths; Lua makes only quiet NaNs.
+
+**Expected** [I]: of the stamped 0.85 us on the proxy side and 0.79 us on the server side (8.2) about half goes; a lean
+call about 0.9-1.2 us unstamped. Map scripts gain about that on each of their crossings: about 2.1 M a Huge map with our installer's Lua files (6027; was ~6 M, before #13759).
 
 ## Contradictions and uncertainty
 

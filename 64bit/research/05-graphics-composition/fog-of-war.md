@@ -623,6 +623,148 @@ What stock draws for the fog of war has four parts; the server builds each from 
 - **Models and the clouds' order**: stock draws its models before the cloud planes [L, 2.3], so cloud edges cover
   models near unexplored plots; in the joined frame the EXE draws its models over the server's image, so models stay
   uncovered under cloud edges [I how much shows: no model stood near an unexplored edge at the two cameras, 2.9]. Measured 2026-11-19 for a server-drawn landmark (wheat) under the cloud edge at the capital: stock hazes it too (mean opacity 0.46, the server 0.21) [L, ticket 4886, city-renderer.md 12.7].
+- **The same order, seen by a player at the first load of a session (ticket 5948, 2026-12-22).** For the first 17-19 s of map frames the EXE
+  still draws the landmark class (resources with a model, improvements, ruins, camps) and the cities, and for 12-15 s the units, all over the
+  server's cloud planes. Trees are the server's from the start and fade as they should.
+  - Seen [L]: 5674's run on `c5h-551-a`, VP 5.5.1 with EUI, test build 95b0cba89, new Tiny game, map seed 141447461, turn 0: a dye resource on the visible
+    plot (24, 8) stands uncovered over the cloud south of it at 04:38:30.58; `models mode: landmarks bit 1` at 04:38:30.653; covered at 04:38:35.
+    In a box of that cloud: 557 dye-coloured pixels before, 0 to 7 in the eleven other pictures of the same map.
+  - The signal [C, reading of `srv_models_mode.h`, `srv_models_scene.cpp`, `srv_model_layer_c5r.cpp`]: the bit waits for the model layer's open (city-renderer.md
+    11.13), which needs the game database copy and so starts only at the load. Measured there: open 19,000 ms, bit 667 ms later.
+  - Only the first load of a process [L]: at the second load (04:39:38.066) units, cities and landmarks bits were all set 0 ms after the first drawn frame.
+  - The mask behind the white handle (section 9) was in place from 04:38:11.380 and does not help: the overhang is the cloud planes' (gated by the mask's G), and
+    R, which the models read, is still full on the visible plot [C 2.2, 3.5; L log].
+  - Nothing hidden is shown, in this game [L]: the landmark box's sweep (landmark-renderer.md, ticket 0792) made the EXE submit every landmark of the world; 16 of 16 sweep
+    taps complete and exact, 30 instances in every frame before, during and after it, the store at 30 entries. So the EXE held no landmark model outside the start
+    view. Cities were not covered (none existed); units are drawn by the DLL's visibility (2.9).
+  - **Where the open's 17-19 s go** [measured 2026-12-22 05:31 EST without a game, one run per copy, warm file cache not controlled; `server/evidence/5948/open_cost.cpp`, the
+    product's calls in the product's order, linked to 95b0cba89's libraries; 3 mods; the same database copy for both]:
+
+    | Part of `open()` | Needs | C: c5h-551-a | F: c5h-551-b | Private memory |
+    |---|---|---|---|---|
+    | file index, install + mods | files | 1,344 ms | 340 ms | 25 MB |
+    | art catalogue | database + files | 28 ms | 36 ms | 2 MB |
+    | model library (624 files read, laid out, keyed) | database (names, scales) + files | **11,460 ms** | **11,331 ms** | 15 MB |
+    | wire index (the same files read and repacked again, hashed) | the library | **5,238 ms** | **5,571 ms** | 51 MB |
+    | programs from the EXE | files | 49 ms | 72 ms | 2 MB |
+    | second file index (Low packs) | files | 1,105 ms | 190 ms | 21 MB |
+    | PS inputs | files | 566 ms | 568 ms | 3 MB |
+    | all | | 19,792 ms | 18,108 ms | 121 MB in the test process |
+
+    The two model parts are 84 % and 93 % of it and equal on both drives, so they are computing on one thread, not the disk [I]. The two file indexes are what ticket 5933
+    speeds up: at most 2.4 s of 19.8 on C:, 0.5 of 18.1 on F:. What the two model parts spend it on is in the next item. In the game the open took 16.7-24.0 s in eleven of 5674's runs, wire index 4.9-6.7 s [L logs].
+  - The database is there long before the load [L, 5674's run]: the server started at 04:37:39.98 with the three mods already active, had its own full copy 0.8 s later, and
+    the first map frame came at 04:38:11.26, 31 s after the start. Only the copy for the render side waited for the load (`UnitDatabaseAtLoad`) until a1 (below). The database still
+    changed after that first copy (43,665 rows, 44,118 at 5 s, 44,748 from 21 s on); none of the later rows is in a table the library reads (next but one item; this replaces "NOT known").
+  - **The same files were parsed three times until ticket 5948's a2 (next item); reading them is nothing** [measured 2026-12-22 05:59 EST, `open_cost.exe --profile`, one run on c5h-551-a beside other work]. The library's file loop
+    (624 entries, 610 distinct files, 48.6 MB raw, 50.3 MB repacked) took 11,558 ms: read and unpack 108, `read_gr2` **5,453**, layout 25, `materialParams` **4,785**, repack 125, mesh keys 1,015.
+    `materialParams` (render/src/landmarks/params.cpp:29) loads the whole file again into a `RawFile` of its own, and the loop throws its repacked buffers away, so `WireIndex::build`
+    (render/src/landmarks/tap.cpp:370) reads and parses every file a third time through `ModelLibrary::resident` (5.2 s); its hashes take 13 ms. Kept buffers save the third pass for certain;
+    how much of `materialParams` is the load and not the look-up of the parameters is not measured. More threads: not measured (the run's time was up).
+  - **Since a2 (2026-12-22) each model file is decompressed once** [C code; offline cases on c5h-551-a's files; `models/` and `render/` suites whole, ASan of `models/` and the library tests, server build green at a53e14df6; no game run and no timing claim yet]. (1) `ModelLibrary::load(files, db, art, keepBuffers)`: the
+    server passes true, so the repacked buffers stay for `WireIndex::build`. (2) `read_gr2(..., RawFile* keep)` hands its loaded file on to `materialParams(const RawFile&, ...)`. Counted by
+    `RawFile::loads()`: 648 loads = 624 entries + 24 string databases, none in the wire index; its 77 remaining `GameFiles` reads (264 before) are textures. Buffers kept: 621 files, 50.3 MiB. Equal to
+    the old steps for all 624 entries: layout, keys, textures, buffers, parameters; the hash over them and the wire keys is the same before and after.
+    - Trap: `RawFile` keeps half-built type records when it refuses a file, and has one read budget per file. The file is therefore handed on by `as_loaded()` (records dropped, budget whole), so a
+      file refused by the budget in its geometry gives the same parameters as a load of its own (a case).
+    - Who frees the buffers: `ModelRenderer::fileBuffers`, each file after its upload, as before. A device made again reads single files again. `keepBuffers` is false by default: tools and tests hold
+      nothing. The open's peak is as before: 133.0 MB of private memory before, 132.3 after [measured 2026-12-22 08:09 EST, `open_cost.cpp`, one run each, no game].
+    - `materialParams` from raw bytes stays for `render/tools/cityscene`. Cases: `render/tests/landmarks/test_library_once.cpp`, `models/tests/test_gr2.cpp` (`kept_file`).
+  - **The database is quiet for the library** [C code, L logs]. It reads `ArtDefine_Landmarks`, `Eras`, `BuildingClasses`, `Buildings` and `Features` (ID, Type). Who writes after the server's first copy:
+    (1) the DLL in `PerformDatabasePostProcessing`, done 2.0 s after the server's start: `DatabaseRemapper` writes only the `ID` of the tables in `Remapper` (four of the five are listed; it keeps the
+    rows' order), then `Defines` and `Resources.ResourceUsage`; (2) the DLL in `CacheGameDatabaseData`: `CustomModOptions` and ANALYZE's `sqlite_stat1`; (3) the EXE's map script scan:
+    `MapScripts`, `MapScriptOptions`, `MapScriptOptionPossibleValues`. In 225 server logs of our copies the 165 pulls named these three tables and no other. So of what the library reads only
+    `Features.ID` can change after the first copy. All these logs are CP/VP/EUI copies; a third-party mod set was not seen.
+  - Noticing a change: a SHA-256 over exactly the columns read, 1,213 rows, takes 4 to 6 ms (Python, one database copy).
+  - The render thread polls the models module only once it is READY, 14.8 s after the server's start in the test build's run; an open begun by that poll would gain little more than half.
+  - Other mods: the EXE unloads the proxy at a change and a new server starts (proxy-design.md), so an open begun for the old mods ends with that server.
+  - **Since a1 (2026-12-22) the library's open begins at the server's start** [C code; cases of `models_test` and the real layer on c5h-551-a's files without a game; models, render and ASan suites green at c2fa13084; live run below].
+    - Where: `ServerHook_ICvGameContext3_SetGameDatabase` (0.9 s after the server's start) copies the closed database file once more (`<run>/db/units-<n>.0.db`, a name the proxy deletes at the end) and calls
+      `srvmodels::EarlyOpenBegin` (contract: `server/src/render/landmarks/srv_models_early.h`). A worker of the module's own checks the copy (`quick_check`) and opens the layer, below normal priority; at a load one call raises it to normal.
+    - At the load the rows the library read are compared with the load's database (`srv_model_tables.h`, 11 to 19 ms): the same = used; only `Features` different = its ids read again; anything else = opened again, once. Seen while
+      the open still runs, the difference ends it at the next model file.
+    - Measured without a game (one run each beside other work, `server/evidence/5948/early_real.cpp`, 624 files): open 8.7 to 9.6 s; load 14 s after the start 32 ms, with other feature ids 44 ms; load at the start's own moment 9,633 ms, with another
+      `Buildings` table 4 s into the open 8,546 ms, the old way 9,161 ms; a stop ends the worker in 36 ms; a damaged copy costs one LOUD line and the open at the load (9,277 ms). Private memory 1.5 to 121 MB in the test process.
+    - Memory: it is the one library of the server's life, held from the menu on, also over Exit to Main Menu and a second game; it goes with the process. A player who never loads holds it until the quit.
+    - Another mod set is a new server (proxy-design.md), so an early open never serves another one. The quit: `kRt_Shutdown` sets the stop; nobody waits for the worker, and the process ends by TerminateProcess as before.
+    - Every failure of the early open is one line, then the open at the load as before. `C5_RENDER_MODELS_EARLY_OPEN=0` in the EXE's environment switches it off (diagnostic, for an A/B with one build).
+    - No pointer to the placeholder layer outlives the swap [C code]: tap acceptance, geometry (`m_geom->poll`, by reference), the identity set and `giveOwnership` all go through `m_layer` in `poll()`, the thread that swaps it; `wonderShadow`,
+      `wonderShadowPredict`, `wonderMoves`, `idle` and `beginFrame` need `m_layerOk`, set after the swap; the scene joins the poll's job before it calls any of them; the wonder world is kept in the module and given again by `dressLayer()`.
+    - `units-<n>.0.db` stays open for the server's life. The proxy deletes it (`DeleteRunDatabaseCopies`) only after the server's process has ended by itself within 30 s with code 0 and no error report; in every other end all database
+      copies stay, as before, until the run folder is pruned (`KeepRuns`, 10) [C code; the deletion of this file not yet seen live].
+    - `quick_check` on the 6.8 MB copy: 187 ms the first time, 63 and 66 ms after [measured 2026-12-22, Python's SQLite, other work beside]. It runs on the worker. Equal opens differed by up to 1.1 s on that desk, so the 0.5 s between the
+      load at the start's own moment and the old way is mostly the desk [I].
+    - **Live: the dye is covered from the first picture** [L, 2026-12-22 10:04-10:40 EST, SLOT #55838, c5h-551-a, VP 5.5.1 with EUI, one test build of 483c70d5c, new Tiny game, seed 141447461, hidden, beside other work; rules in `judge5948.py`
+      and `watch5948.py`, written before the run]: judge A1 PROVEN (stock covers, off reproduced, on fixed).
+
+      | | stock (1 launch) | early open off (4) | early open on (4) |
+      |---|---|---|---|
+      | dye pixels over the cloud (one launch each, 18 pictures; open >= 200, covered <= 60) | 0 to 43 in all | 576 to 597 in the first 4 valid pictures, then 0 to 9; 1 invalid | 0 to 42 in all |
+      | landmarks bit after the load's first drawn frame | | 9.3 to 10.3 s | 0.52 to 0.54 s |
+      | layer's open at the load | | 9.1 to 10.0 s | 0.28 to 0.32 s (compare 13 to 26 ms) |
+      | EXE start to the load's snapshot, median | | 95.96 s (94.59 to 101.00) | 96.48 s (95.21 to 107.65) |
+      | EXE start to the first drawn frame, median | | 98.84 s (97.66 to 103.64) | 99.53 s (99.03 to 110.56) |
+      | server's private memory in the menu, 14 s after its start | | 294 MB | 420 to 427 MB |
+
+      By the rule the start is not slower (medians +0.5 and +0.7 s, inside the off side's range); n = 4 a side beside other work, so a slowdown under about 1 s is not excluded. The early open took 9.1 to 11.2 s and was done 20 s or more before the
+      load. At the load's peak both sides hold the same (1.66 to 1.71 GB). A second load in the same server (one launch) had the bits 0 ms after its first frame and opened nothing again.
+      The off side shows a2 as well: 9 to 10 s here, 21 to 23 s in the run before a2. That each file is unpacked once was counted offline only; no log line of a game shows it.
+    - The invalid picture (off side, 4 s after the load screen) has no interface, no units and no resources, only the server's world; the next one is whole. One picture; probably taken in the middle of a frame [I], not followed up.
+    - **Live: the quit from the menu** [L, 2026-12-22 11:33-11:46 EST, SLOT #55912, c5h-551-a, installer e6f8f59fcecb of 57fd7c7c1, beside other work, one launch each; first of two runs; rule: QUIT RULE in `server/evidence/5948/watch5948.py`].
+      Replaces "NOT shown live". The morning's hook called `Events.UserRequestClose()`, which in the front end only opens the exit question; its Yes calls `UI.ExitGame()`, and so does the hook now.
+
+      | Launch | Early open | Server's end / EXE's end after `kRt_Shutdown` | Copies deleted | By the rule |
+      |---|---|---|---|---|
+      | xn40, quit 12.0 s after the menu was back | on | 0.21 / 0.96 s | 2 | pass |
+      | xo40, 9.4 s | off | 0.23 / 0.94 s | 1 | pass |
+      | gn1, a new game, quit from inside it | on | 0.40 / 1.25 s | 3 | pass |
+      | xn3, 2.5 s in the menu, server on one core | on | **4.89 / 5.87 s** | 2 | FAIL |
+      | xo3, the same | off | 0.24 / 1.22 s | 1 | pass |
+
+      *Corrected 2026-12-22 14:1x EST (found by 5961): the hook's seconds run fast; the menu times above are Lua.log's, from the first announcement to the quit. Replaced: "40 s" and "3 s", what the hook was asked for.
+      The results stand: in xn40 the open was done at 11:40:31.798 and the shutdown call came at 11:40:52.847 [L].*
+
+      All five: both processes ended by themselves with code 0, no error report, no database copy left (`units-1.0.db` among those deleted).
+      - **Second run** [L, 2026-12-22 13:38-13:50 EST, SLOT #56028, the same installer and copy, rules pushed before it]: all four pass, VERDICT QUIT PROVEN.
+
+        | Launch | Early open | Server's end / EXE's end | What it shows |
+        |---|---|---|---|
+        | xn2, processor time capped until the quit | on | 0.17 / 1.17 s | **a quit DURING the open**: it stopped before model file 530 of 624, 66 ms after the shutdown call; both copies deleted |
+        | xo2, the same | off | 0.20 / 1.12 s | |
+        | xn3, server on one core, repeated | on | 0.26 / 1.25 s | the first run's 4.89 s did not come back |
+        | xo3, the same | **off** | **10.54 / 11.24 s** | the long stop comes without the early open too |
+
+      - **The long stop on one core is not a1's.** In xo3 `vp-render` used 9.92 s of processor time of the 10.49 s, other programs 0.50 s, the core was idle 0.04 s [L]: the render thread (above normal priority) turns in place during its stop
+        and the single core runs nothing below it, not even `HostStop`'s waiter: its 5 s limit was noted after 10.3 s (`LOUD: the render thread did not stop within 5 s`). It still ended with code 0 and its copies deleted.
+        **Where it turns (5969, 2026-12-22; replaces "is not known"): in the graphics driver, at the last line of `ReleaseDevice`, the final `Release` of the D3D device** [L, the server's render host without a game, stacks of 21 slow stops, NVIDIA nvwgf2umx.dll].
+        - Only at the stop. In the menu the render thread makes about 10 passes a second and sleeps between them [L] (ticket 5969's first title said that it spins as such; that was wrong).
+        - The driver waits for a thread of its own by asking over and over; the render thread is above normal priority from start to end (`ThreadProc`), so on a shared processor the other thread never gets its turn until Windows lifts it [I]. `HostStop`'s own
+          thread starves the same way, so its 5 s limit does not hold.
+        - 30 stops an arm, slow = over 2 s [L, 2026-12-22 15:38-15:52 EST]: one processor 21; the same with the thread at normal priority 0; with `render_prevent_driver_threading=1` 0; **two processors with two busy programs of normal priority 10**.
+          So one processor is not needed: it is enough that every processor is busy *(corrected the same day: read first as "needs programs above normal priority")*. Such a stop on two processors lasts 4.8 to 5.7 s (7 of 30, without the stack reading) *(5975, the same day; "not known" before)*.
+        - For a player: closing the game on a small or fully busy machine can take seconds longer; nothing is lost (code 0 in all 120 stops) [L]. It fits the 2 of 104 stops over 5 s under test load (bake-ahead-after-0365.md 6.6) [I].
+        - The same release runs in a game after a lost device or a changed adapter [C]; not tried there.
+        - **Fixed (5975, 2026-12-22): `ReleaseDevice` runs at normal priority** (scope guard `ReleasePriority`; the old priority is back on every way out, also after a rebuilt device) [L, `server/evidence/5975/README.md`, GAP 16:23 EST, no game].
+          Stops over 2 s of 30, the fix against the same host without the one `SetThreadPriority` call: one processor **0 against 27** (longest 0.28 s against 14.9 s), two processors with two busy programs **0 against 7**.
+          - Not proven gone: one of the fix's 30 stops on two busy processors took 1.90 s, all of it inside `ReleaseDevice` at normal priority; the others at most 0.25 s. Where that one waited was not read. NVIDIA only; no game quit was run.
+          - render.log says it once a release: `device release: priority 1, at the last Release 0, after 1, N ms (ticket 5975)`. Cause and first numbers: `server/evidence/5969/README.md`.
+        The first run's xn3 (4.89 s, no thread times taken) is probably the same [I]. Seen only with the server held to one core, in 2 of 4 such launches; a player's machine
+        with two or more cores was not tried. The time rule passed for that pair because the slow side was the one without the early open.
+    - An exception in the check of the early database copy is a failed early open since 57fd7c7c1 (before, it would have ended the server) [C; a case; not run against the old code].
+    - NOT shown by a case: a worker that ends in the instant between the poll's look at its result and its look at the thread (the second look in `sampleOpen`); taking it out breaks no case, since the window is under a microsecond.
+  - **Stock covers this dye from the first picture; ours does not until the hand-over** [L, 2026-12-22 05:36-05:49 EST, SLOT #55297, c5h-551-a, new Tiny game, seed 141447461,
+    a picture every 2 s for 34 s from the load screen's end; rule and judge `server/evidence/5948/judge5948.py`; one game per arm; this replaces "not verified on stock and 0.1b9h3"].
+    Count of dye pixels over the cloud south of the plot (open >= 200, covered <= 60):
+
+    | Arm | Before the landmarks bit | After it | Bit, after the load's first drawn frame |
+    |---|---|---|---|
+    | stock VP 5.5.1 | 0 to 45 in all 18 pictures | | |
+    | test build 95b0cba89 | 598 to 618, 11 pictures | 0 to 8, 7 pictures | 23.3 s (open 23.2 s) |
+    | released 0.1b9h3 | 548 to 572, 10 pictures | 0 to 10, 7 pictures | 21.4 s (open 21.3 s) |
+
+    So the uncovered dye is ours, not stock's, and players of 0.1b9h3 have it. It is not new in the test build. Other CPU work ran beside these games, so the seconds are no benchmark.
+  - Time available [L]: the server started 38 s (test build) and 33 s (0.1b9h3) before the open began, the open took 23 and 21 s. An open begun at the server's start
+    would have been ready in these two games, if it ran as fast beside the EXE's own loading (not measured).
 - *Corrected 2026-11-16 by ticket 0339 (section 9): decision 3 (ii) is built and on by default (`model_fow=1`): the
   EXE's model draws read the server's mask behind the white handle, the cloud base layer and FOWAnim, so models on
   seen-not-visible plots are tinted as stock [L, 9.3]; what stays different is the window lag during pans (9.3) and the
@@ -1433,7 +1575,9 @@ mask; the server publishes its first mask only after its own install, which may 
 the 30 s end the wait only after **60 map frames**; with fewer the wait lasts up to `fow_models_wait_ms` x 6 = **180 s**
 (above the server's bound, so a server that gives up first names its own reason), one note when the 30 s pass
 (`fow_models: no mask yet after N ms with only M map frames presented ...`), the TIMEOUT text naming the frames and the
-bound. No new ini key (0490: the shipped ini equals the defaults).
+bound. No new ini key (0490: the shipped ini equals the defaults). **Since ticket 5784 (2026-12-18)** the time is counted step by
+step, at most 1 s between two map frames, so a standstill of the main thread no longer ends the wait; with the default keys fewer
+than 60 frames can then no longer reach the 180 s (`route-s-outer-bound.md` 10).
 
 **Tests** [C, 2026-11-17, workstation, `server/evidence/0491/s03_suites.sh`, results in `server/evidence/0491/suites.txt`]:
 - `server/tests/render/fow/test_fow_scene.cpp` case **`slow_load_waits`** (new): the fog's step through `Scene::fowAdmit`
@@ -1979,7 +2123,7 @@ a checked write whose old value differs (the view entry, FOWAnim), a slot textur
 that cannot be made, an access violation, no mask within `fow_models_wait_ms` (30 s) of map frames: the composite puts
 the white view and FOWAnim back, writes `consumerState` FAILED with the reason into the section, and the server's
 `FowScene` fails its install with that text (`FowFatalStep`: the report, the popup, the end of the game, D125). The
-server stopping (STOPPED) puts the white view back (LOUD, counted) until masks come again. Its heartbeat still for
+server stopping (STOPPED) puts the white view back (counted; LOUD only when no mask is back in time, ticket 5947) until masks come again. Its heartbeat still for
 `fow_models_stale_ms` (2 s) is a *late* episode since ticket 0415 (2026-11-16): the last mask stays bound, one line at the
 start and one at the end, LOUD once only past `fow_models_late_loud_ms` (30 s); a new map load in the same process puts the
 white view back until a mask built after the load is copied (`fow-models-compile.md` section 6). (Corrected 2026-11-16 at
@@ -2070,7 +2214,7 @@ process`, reported in the section; dark-red share of the window at the capital *
 (0172's off arm 14.2 / 4.56 %, its on arm 0.57 / 0.50 %, stock 0.66 / 0.60 %); the load view's shot was a grey
 PrintWindow frame (capture glitch, not a result).
 
-**The window lag** (the composite's 10-s line: at each Present the EXE's OverlayProj of the frame just drawn against
+**The window lag** (the composite's 10-s line, once a minute since ticket 5949 with the label `60 s:`: at each Present the EXE's OverlayProj of the frame just drawn against
 the window of the mask its models read; Tiny mfog, frame cap 30): at rest **every frame exact** (0 lag frames in every
 still 10-s window). The mask its models read was built from the overlay pair of **4.0 Presents before** the frame (mean
 over all map frames; the overlay tap copies at Present N, the server builds and publishes at its next frame, the
@@ -2186,7 +2330,7 @@ Ticket 0394 (account B, branch `task-0394-fog-mask-lag`). Removes 9.3's window l
   columns); the z column is ignored: the wrap view's z translation carries float noise (0.500007629 against 0.49999997,
   2026-11-16 [L]) that the first form read as a size change. A resample needs every view to map the same way (else as
   built, `views`).
-- **Measures** (the 10-s lines): `10 s:` as in 9.3 (the **source lag**: the server's window against the frame's, what the
+- **Measures** (the 10-s lines, `60 s:` after the first since ticket 5949): `10 s:` as in 9.3 (the **source lag**: the server's window against the frame's, what the
   models read before 0394); `10 s shifted:` (the **effective lag**: a frame is off when the scale differs or the residual
   is over half a texel on an axis; frames moved, made as built and why, frames whose window moved after the frame start);
   `10 s strip:` (frames that read a strip, how many of them put a strip texel on screen: every 8th strip texel from the
@@ -2362,7 +2506,9 @@ it). Step `0x509990`:
 
 **The draw** (`0x59F8C0`, from `0x602B10` after the cloud planes, FOWLevel 3 only, target begin "FOW Particles"):
 - Per view, the cells of a second rectangle of the view (`0xDA1B60` / `0xDA1B90`, x [c(min), c(max) + 1), y [c(min),
-  c(max) + 2), clamped) [I: the same footprint as above or a wider one; not traced]; per non-empty particle, in cell
+  c(max) + 2), clamped to the grid) [C: this is the view's footprint BEFORE the clamp to the world box, 0572's read in 11.1;
+  *corrected 2026-12-22, ticket 5930; until then "the same footprint as above or a wider one; not traced"*]: past the north
+  and south map edge the sprites go on, as far as the spawn box does (10 cells); per non-empty particle, in cell
   order, at most **10,240 sprites** over all views.
 - Per sprite (`0x5149B0`): the target angle = atan2 of the normalised velocity in [0, 2 pi); the stored rotation moves
   toward it by at most **MaxRotate per drawn frame** (the shorter way round) and is written back; half extent **e = size
@@ -2380,7 +2526,7 @@ it). Step `0x509990`:
 
 **Not traced** (left as [I] in the look-alike): the exact pixel conversion of `flowfield.dds` (an A8R8G8B8 file:
 R mean 78.6, G mean 80.0, B 0, A 255 over 1024 x 1024 [L]) into the float4 image (`0x8CC400`; taken as unorm / 255,
-channel order R, G, so the field only pushes toward +x and +y); the rectangle at `0xDA1B60` / `0xDA1B90`; the extra call
+channel order R, G, so the field only pushes toward +x and +y); the extra call
 of the 16,384th frame (`0x4CBE40` returns 0x1F1); the bin's overflow rule. **`M` is the view's ViewProj [L]**: in 3951's
 capture cam1 t21b the particle draw's own buffer (`D:/c5-64bit-work/0168/3955/cb/cam1_t21b/cb0_389.bin`, 256 B) holds
 rows 0-3 equal to the ViewProj solved from the same frame's cloud planes to 6 digits (2.13511, 2.73275 / 0.716058 /
@@ -2398,8 +2544,10 @@ and hash, not stored). Cells are vectors of `Particle` (44 B); memory: about 44 
 plots: spawn box 8,256 x 5,760, about 98,000 particles at SpawnFrequency 22, about 4.3 MB) against stock's 8 x 24 MB
 blocks and its 2 KB + 4 KB a cell [I: not measured live yet]. Differences from 10.1, named: one thread (stock's jobs
 split the cells; per-thread staging order is not reproducible anyway); no ghost cells at the grid's edges (the
-neighbour query does not wrap: the edges are the spawn box's, outside the map); the draw's rectangle is view 0's footprint
-(as the step's), `0xDA1B60` / `0xDA1B90` not traced; the rasterizer's cull mode is NONE (stock's not read); the seed is 1
+neighbour query does not wrap: the edges are the spawn box's, outside the map); the draw's rectangle *(corrected 2026-12-22,
+ticket 5930: until then each view's CLAMPED footprint, as the step's, which cut the sprites at the north and south edge, 15.7)* is
+`particleDrawRect`: y from the footprint before the clamp, x from the clamped one (the grid ends there, so stock's columns hold
+the same particles); the step keeps view 0's clamped footprint; the rasterizer's cull mode is NONE (stock's not read); the seed is 1
 unless `C5_RENDER_FOW_PARTICLE_SEED` says otherwise (stock's `rand()` state depends on everything the process drew
 before; not reproducible). **`ParticleRenderer`**: `init(dev, exe, gameDir)` reads FOWParticleShader pass 0 (VS
 `0x067796F0`, PS `0x0677D4B0`) from the EXE and `fx_fog_dif.dds`, `flowfield.dds`, `fluidfowsettings.xml` through
@@ -2481,7 +2629,8 @@ cbe37005 release, proxy e6d014da, composite 081605e8, x64 DLL 74588135 (pin x64-
 pictures archived in `F:/c5-64bit-work/0340/` (`live/`, `captures/`; 198 files checked by SHA-256; the C: folder removed).
 
 **Found on the way [L]:** stock's draw rectangle `0xDA1B60` / `0xDA1B90` **equals view 0's footprint** `0xDA1B00` /
-`0xDA1B30` in every sample at both cameras (`draw_rect_equals_footprint: true`), as the server assumes; stock's grid on
+`0xDA1B30` in every sample at both cameras (`draw_rect_equals_footprint: true`) *(2026-12-22, ticket 5930: both cameras look at the
+middle of the map, where the clamp changes nothing; at an edge the two differ, 11.1)*; stock's grid on
 the huge map: origin (-4160, -3040), 130 x 95 cells (nx = 128, ny = 93: 10.1's rule [L]); stock steps 30.0 times a
 second at the instance's frame cap, one per drawn frame [L]; the server spawned **101,083 particles** for the 8191 x 4655
 world in about 60 ms (render.log 05:34:41.000 -> .064) with 0 lost to the cell cap.
@@ -2687,6 +2836,10 @@ which shows the ground past the world box at south_edge; near-black = every chan
   box (its clear is (0, 0, 0, 0); stock's scene clear is (84, 84, 84), 2.3) does not show at this camera: three planes
   over unexplored ground are opaque enough that the near-black share equals stock's [L]; a camera where the mask fades
   the planes out past the box was not seen.
+  *Corrected 2026-12-22 (ticket 5930) [L, these same pictures measured again]: the particles do differ by their extent. South edge,
+  x 700-1850, means of 50-row strips: at y 1200 stock 210.0, fixed 206.4; at y 1300 stock 211.0, fixed 196.7 (strips inside the map
+  within about 3). 0572 mended the planes' rows only; the sprites were still cut at the world box. The Huge map wraps, so
+  the fault is not one of maps that do not wrap. The north pair shows nothing at this zoom.*
 - Visual Checks: stock `vc-20261118-210715-workstation-a5cc` (south), `vc-20261118-210734-workstation-581a` (north);
   ACCEPTANCE (pass) `vc-20261118-212105-workstation-6439` (south), `vc-20261118-212126-workstation-fd8c` (north);
   before (fail, DIAGNOSTIC) `vc-20261118-212754-workstation-e860`, `vc-20261118-212824-workstation-83e6`; each with
@@ -3445,7 +3598,10 @@ the same case built with the old comparison FAILS (`no first frame on a map that
 `frames held from frame 100: the plot table is 4x4, the field's map 4x4 (grid 8x8, not wrapping)`); with the fix it
 PASSES, and every other case of the binary passes (`snapshot_replaces_table` expects `(grid 4x8, wrapping)` now).
 
-### 15.4 The other server passes that take the grid's width for the map's [C: code read 2026-12-01; L: R3's server.log; not changed]
+### 15.4 The other server passes that take the grid's width for the map's [C: code read 2026-12-01; L: R3's server.log; **fixed by ticket 5850, 2026-12-19, see 15.7**]
+
+*(Corrected 2026-12-19, ticket 5850: these were the follow-ups this section named as "not changed"; 15.7 lists every
+module fixed and how. The text below is kept as the 2026-12-01 reading.)*
 
 None of these ends a game; each stops or draws something off on a map that does not wrap (follow-up, not 5093):
 - **Terrain styles (residency)**: `srv_residency_source.cpp` sizes its art-type array `grid.mapW x (grid.mapH - 4)`; the
@@ -3506,6 +3662,134 @@ main's server.exe is not swappable into beta 6: `shell/common/shell_shared.h` an
   `every_case_is_listed_here`); offline-equals-live 14 passed, 4 not results: the four `C5H-4980-*` bundles' sceneshot
   refused its install because that install lies in pool instance c5h-c, claimed by another ticket's soak (`FAILED 9
   Install ... which the pool shows claimed`), not a picture difference.
+### 15.7 Ticket 5850: the owner's Boreal Duel game, and every module that took the grid's width for the map's (2026-12-19)
+
+**The report** (the owner, 2026-12-19, 0.1b9h2 on VP 5.5.1 (mods form), Boreal, Tiny, Babylon; the owner's files are copies
+in `C:/c5-64bit-work/5850/owner-files`, read under D380): fog drawn well above and below the map, roads in the wrong place,
+IGE terrain switching without effect. The ticket's guess was a map size kept from an earlier load ("terrain: field 36x24"
+against "wonders: world 1 for load 1: 32x20").
+
+**Which save and load order** [C: the logs and the saves' headers; L: reproduced in a test copy, below]: run
+`20261219-154229-51960-1` is a NEW game on VP's `Boreal.lua` at WORLDSIZE_DUEL, 32 x 20, wrap 0, saved as
+`Nebuchadnezzar II_0004 BC-3840.Civ5Save` (15:48) and loaded again in the same process (loads 2 and 3, 15:47 and 15:49).
+Its saves name only `(1) Community Patch` and `(2) Vox Populi`. The second run (`155054`) is Pangaea Small (wraps:
+table 66 x 42, grid 66 x 46), and so are saves 0001 and both autosaves. 0040 is Continental Drift Huge. The owner's
+screenshot `owner-lake-screenshot-turn1.webp` is the Pangaea run (fork #103's lake, ticket 5851), not this one.
+
+**Reproduced in a test copy** [L, 2026-12-19, laptop `tb1-551` (VP 5.5.1 mods form, EUI), 0.1b9h2 laid by its installer,
+TB_GRANT #51909]: a NEW VP Boreal game at WORLDSIZE_DUEL with one AI (`server/evidence/5850/job5850.py`, arm h, job
+20261219-183902-c177) gives the owner's lines word for word: `terrain: field 36x24 plots (... wrap 0 ...)`,
+`residency: tile styles of load seq 3: art types 36x20 from none yet (all Generic)`, `live terrain: load seq 3: waiting for
+the bake's plot table of the field's size (36x20 plots; table 32x20)`. The owner's save itself does NOT load on a test
+copy: `save-mod-mismatch` (its game data hash 0x4d97c2f7-... against the copy's 0x7a94aee6-...; both list only CP v152 and VP
+v17; the owner has five more mods without AffectsSavedGames, MC #51928), job 20261219-181821-9d80. TRAP [L]: an EUI copy
+started with mods `cp,vp` raises the EXE's `Texture Load Error` / `Unable to load texture [DC45_WorkerPlanner.dds]` box
+(ticket 5109's trap; pressed under MC override #51928): start new games there with `cp,vp,eui`.
+
+**The fix, live** [L, 2026-12-19, same copy, release server of 51ff1e4a6 + the branch (build_server, PGO deps of
+cd49e5a20) swapped into the installed 0.1b9h2, arm m, against 0.1b9h2 as released, arm h; jobs 20261219-190032-9639 and
+20261219-192256-5552, the second with the owner's road keys `EnableVisualAdditions = 1, RoadLayout = 2, RoadJitter = 1,
+RoadConnectionLook = 4, RoadConnectionAnyOwner = 1`]:
+- **IGE-style terrain change** (Lua `Plot:SetTerrainType` on a plot next to the capital, then back): arm h never
+  leaves `live terrain: load seq 3: waiting for the bake's plot table of the field's size (36x20 plots; table 32x20)` and
+  draws neither change; arm m logs `live terrain: load seq 3 change 3: live, field generation 1: 1 plots` and `change 4`,
+  each about 0.6 to 1.2 s after the change, and the picture changes.
+- **Roads** (Lua `Plot:SetRouteType(ROUTE_ROAD)` on the three plots east of the capital): arm h draws the road two plots
+  west of its plots (through the city and west of it); arm m draws it east of the city on its plots and logs
+  `roadlayout: load 3: the map does not wrap: its plots lie 2 columns into the field (ticket 5850)`.
+- **Tile styles**: arm h `art types 36x20 from none yet (all Generic)` for the whole session (every tile Generic); arm m
+  `art types 36x20 from the feed's table (table generation 1)` with Africa tiles.
+- **Fog at the map's edges**: settled live by ticket 5921 on 2026-12-22, see "Fog above and below the map" below. *(Until then:
+  "not settled live": this job's `UI.LookAt` on plot (0, H-1) did not move the camera, because the plot was not revealed.)*
+
+**Cause** [C]: **no earlier size is kept.** 36 x 24 is the EXE's own grid of a 32 x 20 map that does not wrap (15.2:
+(W + 4) x (H + 4)); "wonders: world 1 for load 1: 32x20 plots (wrap 0)" is the DLL's table and right ("world 1 for load
+1" is the wonders module's own counter). The symptoms are 15.4's follow-ups plus three more modules found here. The
+owner's render.log at 15:43:42 has all of them:
+`live terrain: load seq 3: waiting for the bake's plot table of the field's size (36x20 plots; table 32x20)` (the whole
+load: no IGE change is ever drawn), `residency: tile styles of load seq 3: art types 36x20 from none yet (all Generic)`.
+
+**Every module that took the grid's width for the map's, and its fix** [C code and tests; branch
+`task-5850-map-size-kept`]. The rule in all of them is `c5r::heightfield::marginLeft(wrapX)` (DLL plot x = grid column
+x + 2 on a map that does not wrap, 0 on one that wraps) and `gridFitsMap`:
+
+| module | the fault on a map that does not wrap | the fix |
+|---|---|---|
+| live terrain, producer (`render/src/liveterrain/producer.cpp`, `coastlines.cpp`, `producer.h`) | `MapFrame::fromConstantsBlock` refused the EXE's (W + 4) pattern grid ("pattern grid 36x24 for a 32x20 map"); the window and wait loops read plot (gx, gy - 2) | the frame accepts the grid by `gridFitsMap` and keeps `marginLeftCols`; `gridW()` = W + 2 marginLeftCols; `cellPlotX/Y` used in the window, wait and wonder checks; the coast regions use the grid's size |
+| live terrain, scene (`srv_liveterrain_scene.cpp`, `srv_liveterrain.cpp`) | waited for `w == grid.mapW` for the whole load | `gridFitsMap(m_grid, w, h)`; the wait line names map, grid and wrap; the replay and the journal's box check take the margin |
+| ice refresh (`srv_liveterrain_icewaves.*`) | a drawn window's column read as plot column (2 plots east) and wrapped across the seam | `onLoad(..., marginLeft)`; columns outside the map skipped, no wrap |
+| tile styles (`srv_residency_source.*`) | art types W x H against a (W + 4) grid: all Generic; per-plot art at the wrong column | the art array keeps the grid's width (margin columns 0xFF), `artIndex` adds the margin |
+| residency plot raise (`render/src/bakeresidency/residency.cpp` `Residency::onPlotsChanged`) | plot index split by the grid's width (another plot, 2 columns and a row off) | the map's width = grid width - `marginCols`, column + `marginLeft` (bounds only) |
+| roads (`render/src/extras/roads.cpp`, `roads.h`, `server/src/extras/srv_extra_roads.*`) | every road decal, the stock route clear, the footprint and `PlotAtSample` 128 samples (2 plots) west | `MapIn::marginLeft`, set by the producer from the field (`FieldMarginLeft`: 2 when the field is W + 4 wide and the map does not wrap); `plotCentre(m, ...)`, `isoCentre(c.m, ...)`, the layout's world width, the bridges, the clear and the footprint shift by it |
+| farm fields and buildings (`render/src/farmfields/*`, `srv_farmfields.*`, `srv_render_scene.cpp`) | fields, tracks and buildings 2 plots west | `LayoutInput::marginLeft`: the layout runs in its own frame and every field, track and building moves east by 64 marginLeft; a building faces its fields' direction in that frame |
+| visible outline extra (`srv_extra_visible_outline.cpp`) | refused the field (BadLayout) | `gridFitsMap`; its placement already used the EXE's matrix |
+Already right (read, not changed): the fog's mask and planes (5093), units, wonders (`srv_wonder_place.h`, world-centred),
+forest (the EXE's matrix).
+*Corrected 2026-12-21 (ticket 5922): the minimap stood in this list ("falls back to defaults ... its world aspect does not
+[come out the same]; not reported, not changed"). It is an eighth module: `MinimapFillMap` refused the grid, and before
+that the proxy's `MapSizeFromGrid` keeps the server's minimap from going live on such a map at all, so the EXE draws its own
+[L, the owner's run]. Stock uses the whole grid's world size [C, L]. minimap-server.md 4.11, last part.*
+
+**Tests, failing first** [L 2026-12-19, workstation, clang-cl / MSVC ASan]:
+- `render/tests/liveterrain/producer/producer_test.cpp` `frame_not_wrapping_has_margin_columns_5850`,
+  `change_on_a_map_that_does_not_wrap_5850`, `lw_on_a_map_that_does_not_wrap_5850` (a small map then a bigger one and the
+  reverse; a wrapping load after one that does not); on main b772572df: `map frame: pattern grid 36x24 for a 32x20 map`.
+- `render/tests/bakeresidency/residency_test.cpp` `plots_changed_on_a_map_that_does_not_wrap_5850`.
+- `render/tests/farmfields/buildings_test.cpp` `margin_columns_move_fields_tracks_and_buildings_5850` (does not build on
+  main: the input is new).
+- `server/tests/render/test_map_margin_5850.cpp` (new program in `server/tests/extras/run_extras_test.py`, also under ASan):
+  `FieldMarginLeft`, `PlotAtSample`, the road producer over a non-wrapping 32 x 20 and a wrapping 36 x 20 load on one
+  36 x 24 field in both orders (the footprint under the road's own plots, not 2 west), the stock route clear.
+- `server/tests/render/liveterrain/icewaves/test_icewaves.cpp` `not_wrapping_5850`; `test_extras.cpp`'s outline cases on
+  the EXE's (W + 4) grid with a refusal of the old one; `test_liveterrain.cpp`'s replay refusal.
+The numbers per run: `server/evidence/5850/acceptance.txt`.
+
+**Fog "above and below the map"** [L, ticket 5921, 2026-12-22 00:06-00:18 EST; oldpc `tb1-551`, EXE 4390913, VP 5.5.1 mods
+form with EUI, asset set in both arms: Vibrant Textures present, hash 45b3b433, 55 files; FOWLevel 3, 1914 x 1051; job 20261222-000422-933b]. New VP Boreal game,
+WORLDSIZE_DUEL, 32 x 20, no wrap, seed 5921, turn 0, on stock and on 0.1b9h3 as released; same plot and resource digests, same
+camera (read back from the EXE) in both. *(Replaces the [I] of 2026-12-19: "the planes cover the grid, margin rows included;
+whether stock draws the same clouds over the margins is a live comparison".)*
+- **How far the fog reaches is stock's own.** Stock too draws clouds over the 2 margin rows and on to the edge of the screen,
+  north and south. That the map has cloud well above and below it is not a fault of the patch.
+- **How it looks past the margin is NOT stock's.** Over the map and up to 2.5 rows past its edge the band means are equal
+  (difference 0.3-5.7 of 255, limit 6). Farther out 0.1b9h3 is darker, with dark streaks, where stock stays even: zoom 20.5, north 4-7
+  rows 9.8 and 7-12 rows 11.0; south 2.5-4 rows 16.3 and 4-7 rows 8.5 (noise between three pictures 0.3-1.4). The same with the
+  whole map revealed. At zoom 14.5 the bands on screen are equal.
+- **It is the thin places that are dark:** past the margin the darkest 1 % of the pixels is 25 (north) and 22 (south) darker than
+  stock's, the median 7 and 12, the brightest 5 % 6 and 8 (red channel); over the grid the same percentiles differ by at most 7.
+- **Cause** [C in the code; L: the place of the step in these pictures; ticket 5930, 2026-12-22]: **the fog sprites (FOWLevel 3) end
+  where our draw's rectangle does.** `ParticleRenderer::frame` took the cells of each view's footprint clamped to the world box;
+  stock's draw takes y from the footprint before the clamp (10.1, 11.1). By half rows, mean difference: north equal to 4.0 rows past
+  the edge, 14-15 from 4.5 on (our last cell ends at 4.28 rows; the terrain at 2.99); south -2 at 1.5, 5-8 at 2.0, 13-14 from 2.5
+  (last cell 2.12; terrain 1.99). The north's step stands at the sprites' end, not at the terrain's. Particles exist out there in both:
+  the spawn box is 10 cells higher than the map on each side. Wrapping maps have the same fault (11.3's correction). *(Replaces
+  5921's [I] of the same day: "what lies behind the clouds", the server's clear (0, 0, 0, 0) against stock's (84, 84, 84), with a
+  follow-up to change the clear. The clear stays as it is.)*
+- **Fix** (ticket 5930) [C code and tests; offline replay and live 2026-12-22]: `particleDrawRect` (10.2). Main's code draws no sprite 200-480 units
+  past the edge, the fix covers it (`particles_game_test`). A replayed Tiny scene with a camera at each edge: rows inside the map byte-equal, the
+  first plot past the old end 13-16 of 255 brighter, farther out 2-11 (`server/evidence/5930/acceptance.txt`; two limits a side of that
+  comparison were guessed too high and are not met).
+  **Live** [L, 2026-12-22 02:55-03:06 EST, oldpc tb1-551, job 20261222-025440-ad28, against the same stock arm]: the far bands fall from
+  9.8-11.0 (north) and 7.5-16.3 (south) to 0.2-1.6 and 0.2-3.3; 5921's judge says EQUAL in every band; no streaks by eye. By the rule fixed
+  beforehand it is a near miss, not a pass: one band (S-open, 1.5-2.5 rows) is 5.0 with a limit of 4.4. The clear needed no change for this.
+  **The one repeat passes the same rule** [L, 2026-12-22 04:31-05:11 EST, job 20261222-043044-b754, both arms new, 8 pictures a view over 140 s]: in the
+  zoomed-out views no band past the edge differs by more than 1.4 (north) and 2.5 (south), S-open 1.5-2.5 rows by 0.9; EQUAL everywhere past the
+  edge; no streaks in 96 pictures. **Stock differs from itself**: the means of one view's first and last four pictures (0-60 s, 80-140 s) differ by up to 3.4
+  in the band 1.5-2.5 rows (S-far), 4.1 near (S-near 0.5-1.5). So fog brightness in one band is no better known than about 3-4 of 255 from
+  pictures taken within seconds; spread them over minutes, alike in both arms.
+  RULE A at 0:0 on the 18 library bundles: byte-equal (2026-12-22, 510 test cases and programs, none failed or skipped).
+  The south-edge bundle of 11.4 cannot be replayed any more: it is of format 8 and
+  today's reader takes 9 to 12, and no bundle of the library looks past an edge. `server/evidence/5930/edgecam5930.py` therefore gives a copy
+  of the Tiny bundle a camera at each edge. The live rule, fixed before the first build: `server/evidence/5930/judge5930.py`.
+- The judge also flags the row "S-open in": a plot tooltip in the stock picture, not fog. Numbers:
+  `server/evidence/5921/acceptance.txt`; recipe: runbook 3.5l2.
+
+**Relation to 5837** (forest shadow lines after a bigger map) [C for 5850's side]: **a different cause.** 5837 is a
+load of a bigger map after a smaller one in one process, where the forest meets the old world rectangle for some
+seconds; 5850 keeps no earlier size and its run has none of 5837's lines (`outside the world rectangle`: 0 in both of
+the owner's render.logs). One fix does not close both. *5837 (2026-12-19): only its log was loud; fixed by holding the
+forest's records until a field that fits the table (trees.md 12.7).*
+
 ## 16. No revealed plot at the start: a defeated human after a map script error (ticket 5369, fork issue #69, 2026-12-08)
 
 ### 16.1 The report [C: the player's VP64 report]

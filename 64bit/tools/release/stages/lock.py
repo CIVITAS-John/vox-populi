@@ -66,7 +66,9 @@ def run(ctx):
             return StageResult.stop(f'{b} commit {br[f"{b}_commit"]} is not in the fork clone {ctx.fork}',
                                     f'git -C {ctx.fork} fetch origin, then run again')
         info = {'tag': ctx.tag, 'tag_commit': tag_commit, 'branch': br.get(f'{b}_branch', ''), 'commit': commit,
-                'describe': ctx.git('describe', '--tags', '--long', commit, check=False) or f'No-Tag {commit[:9]}'}
+                # Release-* only (ticket 5745): a layered branch's export/ tags (D429) must not name the DLL
+                'describe': ctx.git('describe', '--tags', '--long', '--match', 'Release-*', commit, check=False)
+                or f'No-Tag {commit[:9]}'}
         if b == 'x64':
             r = ctx.run(ctx.tool('src_fingerprint') + ['--git', ctx.fork, '--commit', commit], name='fingerprint',
                         heavy=False)

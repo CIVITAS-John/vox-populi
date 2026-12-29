@@ -37,6 +37,11 @@ research/03-dll-engine-boundary/sync-archives-multiplayer.md 3.1 and 3.2. Every 
                      multiplayer code mixed-lobby).
             past, later (negative): an index past N in the first entry (the sentinel) and in the second (the server's
                      different-list answer): R2's stop, exit 3, the reason names the index.
+            passover the server passes the city's check over (ticket 5440; VP_SERVER_TEST_SYNC_RECV=drop): a differing value,
+                     then an index of a longer list: no mismatch, no apply, no desync line; exit 0.
+            refused (negative): the server refuses the sender (ticket 6046; =stop): the stop of the switch off, exit 3.
+            option   no mp_sync_send line, [Multiplayer] SyncCheck = 1 in the options file: as equal (ticket 6046).
+            lineoff  mp_sync_send=0 beats SyncCheck = 1: as off.
             short, thread (negative): a payload cut short; an element call from another thread: the server ends the
                      game through SrvRemote::ReportAndExit (stage server-death, the server's reason), exit 3.
 Exit code 0 when every check passes (a skipped part counts as a failure: --no-asan or no --build gives exit 1).
@@ -126,7 +131,8 @@ def test_static(src, build_dir):
               'ours %s; header %s' % (ar, arc))
     hp = SRC / 'proxy_sync_archive.h'
     pairs = [('kMagic', 'kRecvMagic'), ('kOpInfo', 'kOpInfo'), ('kOpCompare', 'kOpCompare'), ('kOpApply', 'kOpApply'),
-             ('kOpStop', 'kOpStop'), ('kOk', 'kRecvOk'), ('kOff', 'kRecvOff'), ('kDifferentList', 'kRecvDifferentList'),
+             ('kOpStop', 'kOpStop'), ('kOk', 'kRecvOk'), ('kOff', 'kRecvOff'), ('kDifferentList', 'kRecvDifferentList'), ('kSkip', 'kRecvSkip'),
+             ('kOpAsk', 'kOpAsk'),
              ('kMaxVars', 'kRecvMaxVars'), ('kMaxBytes', 'kMaxBytes')]
     for a, b in pairs:
         va, vb = const(hp, a), const(SERVER_SYNC, b)
@@ -245,12 +251,12 @@ def fields(line):
 
 
 def run_case(s, build_dir, exe, lua_dir, pack, case, args):
-    on = case != 'off'
+    on = case not in ('off', 'option')   # a mp_sync_send line in server.cfg
     proxy = build_dir / 'proxy' / 'bin' / 'CvGameCore_Expansion2.dll'
     ini = 'mode=on\npack=1\n'
     if on:
         extra = s / ('cfg-extra-%s.txt' % case)
-        extra.write_text('mp_sync_send=1\n', encoding='ascii')
+        extra.write_text('mp_sync_send=%d\n' % (case != 'lineoff'), encoding='ascii')
         ini += 'server_cfg_extra=%s\n' % extra
     d = rt.layout(s, 'case-' + case, proxy, build_dir, ini=ini, vp64=False)
     shutil.copytree(pack[0], d / 'VP64')
@@ -258,12 +264,18 @@ def run_case(s, build_dir, exe, lua_dir, pack, case, args):
     cfg = rt.test_config(s, 'sr-' + case)
     env = {k: v for k, v in os.environ.items() if k not in ('VPPROXY_INI', 'VP_SERVER_TEST_SYNC_SEND',
                                                             'VP_SERVER_TEST_SYNC_RECV')}
-    env['VP64_OPTIONS'] = str(s / 'VP64Options.ini')   # never the real Documents\My Games
+    opts = s / 'VP64Options.ini'                        # never the real Documents\My Games
+    if case in ('option', 'lineoff'):
+        opts = s / ('VP64Options-%s.ini' % case)
+        opts.write_text('[Multiplayer]\nSyncCheck = 1\n', encoding='ascii')
+    env['VP64_OPTIONS'] = str(opts)
     env['VPPROXY_TEST_CONFIG_INI'] = str(cfg)           # the reports root under --scratch
-    env['VP_SERVER_TEST_SYNC_RECV'] = '1'
+    trigger = {'passover': 'drop', 'refused': 'stop'}.get(case, '1')
+    env['VP_SERVER_TEST_SYNC_RECV'] = trigger
     out_file = s / ('standin-%s.txt' % case)
     t0 = time.perf_counter()
-    p = rt.OnDesktop(desk().name, [exe, d / 'CvGameCore_Expansion2.dll', lua_dir] + args[:2] + [case] + args[2:],
+    p = rt.OnDesktop(desk().name, [exe, d / 'CvGameCore_Expansion2.dll', lua_dir] + args[:2] +
+                     [{'option': 'equal', 'lineoff': 'off'}.get(case, case)] + args[2:],
                      env, out_file, cwd=exe.parent, detached=True)
     rc = p.wait(180)
     rc = -1 if rc is None else rc
@@ -281,12 +293,12 @@ def run_case(s, build_dir, exe, lua_dir, pack, case, args):
     summ = text(reps[0] / 'popup-summary.txt') if len(reps) == 1 else ''
     print('    %s: exit code %s in %.1f s' % (case, rc, took))
     check('%s: the server ran the test trigger and the stand-in got the four handles' % case,
-          'TEST (VP_SERVER_TEST_SYNC_RECV=1)' in st and 'recorded payload' in out, (st[-800:], out[-800:]))
+          'TEST (VP_SERVER_TEST_SYNC_RECV=%s)' % trigger in st and 'recorded payload' in out, (st[-800:], out[-800:]))
     check('%s: no unexpected slot of the engine utility; no read past the end of the EXE\'s stream' % case,
           "engine utility's slot" not in out and 'the read stream threw' not in out and 'read stream\'s slot' not in out,
           out[-600:])
-    if case in ('words', 'equal', 'differ', 'predict', 'slots'):
-        check('%s: exit code 0 after an orderly shutdown' % case, rc == 0 and ('standin: done: case %s' % case) in out,
+    if case in ('words', 'equal', 'differ', 'predict', 'slots', 'passover', 'option'):
+        check('%s: exit code 0 after an orderly shutdown' % case, rc == 0 and ('standin: done: case %s' % {'option': 'equal'}.get(case, case)) in out,
               'rc %s: %s' % (rc, out[-800:]))
         check('%s: no UNIMPLEMENTED or mixed-lobby line; no report' % case,
               'UNIMPLEMENTED' not in lt and 'mixed lobby' not in lt and not reps, lt[-1200:])
@@ -319,14 +331,14 @@ def run_case(s, build_dir, exe, lua_dir, pack, case, args):
         check('words: the proxy logged each kind\'s list once', all(
             len(re.findall(r'multiplayer: the %s\'s sync archive look-alike: %d variables' % (k, N), lt)) == 1
             for k, _, _, _ in KINDS), lt[-1500:])
-    elif case == 'equal':
+    elif case in ('equal', 'option'):
         for kind, _, _, _ in KINDS:
             f = fields(exe_line(out, kind, 'recorded compare'))
-            check('equal %s: no mismatch; the stream read to its end' % kind,
+            check('%s %s: no mismatch; the stream read to its end' % (case, kind),
                   f.get('mismatches') == '0' and f.get('pos') == f.get('size') and f.get('size') not in (None, '0'), f)
             # skips: one per entry, plus the one inside SetPosition (the stand-in's SetPosition is the EXE's: Rewind,
             # then Skip)
-            check('equal %s: one read of the rest (GetSizeLeft once, SetPosition back once), a skip per entry' % kind,
+            check('%s %s: one read of the rest (GetSizeLeft once, SetPosition back once), a skip per entry' % (case, kind),
                   f.get('sizeleft-calls') == '1' and f.get('setpos') == '1' and f.get('skips') == str(N + 1) and
                   f.get('reads') == str(N + 2), f)
     elif case == 'differ':
@@ -363,7 +375,23 @@ def run_case(s, build_dir, exe, lua_dir, pack, case, args):
               len(lines) == 2 and all(all(v == '1' for v in fields(ln).values()) for ln in lines), lines)
         loud = re.findall(r'LOUD: the sync archive look-alike\'s (\S+)', lt)
         check('slots: eleven slots, one LOUD line each', len(loud) == 11 and len(set(loud)) == 11, loud)
-    elif case == 'off':
+    elif case == 'passover':
+        for label in ('passover', 'longer'):
+            f = fields(exe_line(out, 'city', label + ' compare'))
+            check('passover: %s: no mismatch, the stream before the first index, no apply' % label,
+                  f.get('mismatches') == '0' and f.get('pos') == '4' and
+                  exe_line(out, 'city', label + ' apply') is None, f)
+        check('passover: the server compared and applied nothing: no line in VP\'s format, no differing variable',
+              'DESYNC_DETECTED' not in st and 'differs in' not in st and 'sync check compare' not in st and
+              'sync check apply' not in st, st[-1500:])
+    elif case == 'refused':
+        check('refused (negative): exit code 3, the compare never came back', rc == 3 and 'refused compare' not in out,
+              'rc %s: %s' % (rc, out[-600:]))
+        check('refused (negative): one report folder: stage multiplayer, code mixed-lobby, as with the switch off',
+              len(reps) == 1 and '\nstage: multiplayer\ncode: mixed-lobby\n' in rep, rep[:1200])
+        check('refused (negative): the server compared nothing', 'DESYNC_DETECTED' not in st and
+              'sync check compare' not in st, st[-1500:])
+    elif case in ('off', 'lineoff'):
         check('off: exit code 3, the call never returned', rc == 3 and 'GetSyncArchive returned' not in out,
               'rc %s: %s' % (rc, out[-600:]))
         line = re.compile(r'^.*multiplayer: ICvCity1::GetSyncArchive\(\) called for the city of handle \(type 0x[0-9A-F]+, '
@@ -402,7 +430,7 @@ def run_case(s, build_dir, exe, lua_dir, pack, case, args):
           m.group(0) if m else 'no server pid in the log')
 
 
-CASES = ['words', 'equal', 'differ', 'predict', 'slots', 'off', 'past', 'later', 'short', 'thread']
+CASES = ['words', 'equal', 'differ', 'predict', 'slots', 'off', 'past', 'later', 'short', 'thread', 'passover', 'refused', 'option', 'lineoff']
 
 
 def test_standin(s, build_dir, lua_dir, only):

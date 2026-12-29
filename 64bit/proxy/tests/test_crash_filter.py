@@ -26,6 +26,12 @@ desktop (COMMON rule 14; tools/harness/tests/desktops.py through proxy/tools/tes
             pointer, a data address and a number in a local array: the three are listed 12 and 8 bytes apart, the
             others are not written. The unit mode's StackUnit does the same on a fake stack and a fake CONTEXT (the
             24 limit, the end of readable memory, the ebp chain and its ends, a bad esp in four forms).
+            Ticket 5683: code addresses of every other module are named on "foreign: at esp+0x..: <module>+0x.." lines
+            (at most 96) and frames in other modules are named; the "overlays:" line says which known overlay or hook
+            modules are mapped. The case stack-overlay overflows the stack by a recursion through
+            bin\overlay\gameoverlayrenderer.dll (a renamed copy of crash_filter_dll.dll, as a Steam overlay hook
+            recursion would): the record names it as loaded and on foreign lines; the unit mode checks the same module
+            on a fake stack.
             external: the stand-in waits in Sleep three calls deep and proxy/tests/provoke_fault.py (the live
             smoke's tool) sets its main thread's eip to 0x10 from outside: execution at 0x10, the stand-in's frames listed.
    x64      proxy_crash_filter.cpp compiled for x64 (clang-cl -m64 /c, /W3), no warning (5142: the rsp/rbp form).
@@ -54,13 +60,16 @@ VERBOSE = False
 DESKS = {}
 KEYS = ('exception ', 'code: ', 'where: ', 'module base: ', 'rva: ', "va at the EXE's ImageBase: ", 'access: ', 'thread: ',
         'process: ', 'time: ', 'flags: ', 'written by: ', 'address: ', 'stack: ', 'return: ', 'frame: ',
-        'address space: ')  # 5142: stack, return, frame; 5352: address space
+        'address space: ', 'address space left: ', 'foreign: ', 'overlays: ')  # 5142: stack, return, frame; 5352: address space; 5683
+WINE_NOTE = (r'; under Wine 10\.0-test the free figures of this line can be far too low \(Wine may count unused space as '
+             r'reserved\)')
 EXE = 'crash_filter_standin.exe'
-RECORD_MAX = 6144   # the filter's static record buffer (5142: was 2048)
+RECORD_MAX = 16384  # the filter's static record buffer (5142: was 2048; 5683: was 6144)
 # fault modes whose faulting stack holds code of the stand-in EXE above esp (main's frame at least); "two" faults in a
 # thread whose only caller is kernel32's thread start (not a listed module)
 EXE_ON_STACK = ('av-read', 'av-write', 'av-exec', 'ud2', 'dll-ud2', 'div0', 'cpp', 'stack', 'nolog', 'noprev', 'planted',
-                'external')
+                'external', 'stack-overlay', 'wine', 'wine-none')
+LISTED = ('crash_filter_standin.exe', 'd3d11.dll', 'shell_composite.dll')
 
 
 def check(name, ok, detail=''):
@@ -94,12 +103,24 @@ def build(s):
     ok, out = clang(d / EXE, [STANDIN, FILTER])
     if not check('build: %s (clang-cl -m32, VC9 headers, /MT, /W3) with proxy_crash_filter.cpp' % EXE, ok, out):
         return None
-    warn = [ln for ln in out.splitlines() if 'proxy_crash_filter' in ln and 'warning' in ln]
+    warn = [ln for ln in out.splitlines() if ('proxy_crash_filter' in ln or 'proxy_addrspace' in ln) and 'warning' in ln]
     check('build: no warning in proxy_crash_filter.cpp', not warn, '\n'.join(warn))
+    src = FILTER.read_text(encoding='utf-8')
+    check('source: the filter counts nothing itself, it prints the newest sample (ticket 5781)',
+          not re.search(r'VirtualAlloc|ProxyAddrSpace::(Measure|Count|Test|Start|DetectWine|SystemApi)', src))
     ok, out = clang(d / 'crash_filter_dll.dll', [STANDIN], ['/LD', '/DCRASH_FILTER_DLL'])
     if not check('build: crash_filter_dll.dll (the fault in another module)', ok, out):
         return None
+    overlay_copy(d)
     return d
+
+
+def overlay_copy(d):
+    """Ticket 5683: <d>\\overlay\\gameoverlayrenderer.dll, a renamed copy of crash_filter_dll.dll (the stand-in loads it
+    for the unit's overlays checks and the case stack-overlay)."""
+    o = d / 'overlay'
+    o.mkdir(exist_ok=True)
+    shutil.copyfile(d / 'crash_filter_dll.dll', o / 'gameoverlayrenderer.dll')
 
 
 def run(exe, args, out, timeout=60):
@@ -141,10 +162,14 @@ CASES = [
     ('two', 0xC0000005, True, r'exception 0xC0000005 EXCEPTION_ACCESS_VIOLATION at crash_filter_standin\.exe\+0x[0-9A-F]+ '
                               r'\(VA 0x[0-9A-F]{8}\), thread \d+$', 'write to 0x00000040', True),
     ('nolog', 0xC0000005, True, r'exception 0xC0000005 EXCEPTION_ACCESS_VIOLATION', 'read of 0x00000010', True),
+    # ticket 5781: av-read in a process that counts as under Wine, with a sample and with none
+    ('wine', 0xC0000005, True, r'exception 0xC0000005 EXCEPTION_ACCESS_VIOLATION', 'read of 0x00000010', True),
+    ('wine-none', 0xC0000005, True, r'exception 0xC0000005 EXCEPTION_ACCESS_VIOLATION', 'read of 0x00000010', True),
     ('badpath', 0xC0000005, False, None, None, True),
     ('uninstalled', 0xC0000005, False, None, None, True),
     ('noprev', 0xC0000005, True, r'exception 0xC0000005 EXCEPTION_ACCESS_VIOLATION', 'read of 0x00000010', False),
     ('fastfail', 0xC0000409, False, None, None, False),
+    ('stack-overlay', 0xC00000FD, True, r'exception 0xC00000FD EXCEPTION_STACK_OVERFLOW at ', None, True),
     ('planted', 0xC0000005, True, r'exception 0xC0000005 EXCEPTION_ACCESS_VIOLATION at crash_filter_standin\.exe\+0x[0-9A-F]+'
                                   r' \(VA 0x[0-9A-F]{8}\), thread \d+ \(the proxy\'s boot thread\)$', 'read of 0x00000010', True),
 ]
@@ -203,7 +228,19 @@ def fault_case(bindir, s, mode, code, want_rec, pat, access, want_prev):
     stack_checks(tag, mode, rec, out)
     check('%s: the address-space line (ticket 5352): committed, private, free, largest free block, regions' % tag,
           re.search(r'\r\naddress space: committed \d+ MB \(private \d+ MB\), free \d+ MB, largest free block \d+ KB, '
-                    r'top 0x[0-9A-F]{8}, \d+ regions\r\n', rec) is not None, rec[:900])
+                    r'top 0x[0-9A-F]{8}, \d+ regions%s\r\n' % (WINE_NOTE if mode.startswith('wine') else ''), rec) is not None,
+          rec[:900])
+    left = re.findall(r'\r\naddress space left: ([^\r\n]*)', rec)
+    if mode == 'wine':
+        check('%s: the newest sample with its age and what it was counted from (ticket 5781)' % tag,
+              len(left) == 1 and re.match(
+                  r'the game had about 312 MB of address space left, at most 140 MB of it in one piece, 4[12] s ago, with 2761 MB '
+                  r'committed \(private 2516 MB\); counted as 4096 MB less the virtual size, plus VirtualQuery\'s free: Wine 10\.0-test, '
+                  r'highest address 4095 MB, virtual size 3806 MB, free 22 MB, falsely reserved 1200 MB in 310 regions$', left[0]) is not None, left)
+    elif mode == 'wine-none':
+        check('%s: no sample yet, said so (ticket 5781)' % tag, left == ['no sample yet'], left)
+    else:
+        check('%s: no such line on Windows (ticket 5781)' % tag, left == [], left)
     check('%s: the record names its process' % tag, re.search(r'\r\nprocess: \d+\r\n', rec) is not None, rec[:600])
     if mode == 'two':
         check('%s: one record (the once-flag): one "exception" line' % tag, rec.count('exception 0x') == 1, rec[:600])
@@ -232,6 +269,30 @@ def stack_checks(tag, mode, rec, out):
     check('%s: at most 24 return lines, each module + offset of a listed module' % tag,
           len(rets) <= 24 and all(re.match(r'(crash_filter_standin\.exe|d3d11\.dll|shell_composite\.dll)\+0x[0-9A-F]+$', w)
                                   for _, w in rets), rets)
+    # ticket 5683: the foreign lines, the named frames, the overlays line
+    fors = re.findall(r'\r\nforeign: at esp\+0x([0-9A-F]+): ([^\r\n]*)', rec)
+    check('%s: at most 96 foreign lines, each module + offset of a module not listed' % tag,
+          len(fors) <= 96 and all(re.match(r'[^\s+()]+\+0x[0-9A-F]+$', w) and w.split('+')[0].lower() not in LISTED
+                                  for _, w in fors), fors)
+    check('%s: no frame line says "(not listed)" (frames in other modules are named)' % tag,
+          '(not listed)\r\n' not in rec and all(re.match(r'(.+\+0x[0-9A-F]+( \(VA 0x[0-9A-F]{8}\))?|not a code address \(not '
+                                                         r'written\))$', f)
+                                                for f in re.findall(r'\r\nframe: \d+ at esp\+0x[0-9A-F]+: ([^\r\n]*)', rec)),
+          rec[-1500:])
+    m = re.search(r'\r\noverlays: loaded: ([^;]*); not loaded: ([^(]*) \(by the mapped file\'s name, ticket 5683\)\r\n', rec)
+    check('%s: the overlays line' % tag, m is not None, rec[:1200])
+    if mode == 'two':
+        check('%s: the thread start is named on a foreign line (kernel32 or ntdll)' % tag,
+              any(w.lower().startswith(('kernel32.dll+', 'ntdll.dll+')) for _, w in fors), fors)
+    if mode == 'stack-overlay':
+        check('%s: the overlays line: gameoverlayrenderer.dll loaded' % tag,
+              m is not None and m.group(1) == 'gameoverlayrenderer.dll', rec[:1200])
+        check('%s: the recursion through gameoverlayrenderer.dll is named on foreign lines (at least 4)' % tag,
+              sum(1 for _, w in fors if w.startswith('gameoverlayrenderer.dll+0x')) >= 4, fors)
+        check('%s: all of its foreign lines name one return site (the recursion)' % tag,
+              len(set(w for _, w in fors if w.startswith('gameoverlayrenderer.dll+0x'))) == 1, fors)
+    elif m is not None:
+        check('%s: the overlays line: none loaded' % tag, m.group(1) == 'none', m.group(0))
     if mode != 'planted':
         return
     want = re.findall(r'expect-return: (\S+ \(VA 0x[0-9A-F]{8}\))', out)
@@ -316,6 +377,9 @@ def test_asan(s):
         if not check('asan: %s compiled with MSVC /fsanitize=address' % exe, cp.returncode == 0,
                      (cp.stdout + cp.stderr)[-2000:]):
             return
+    if (s / 'bin' / 'crash_filter_dll.dll').exists():  # 5683: the overlay stand-in for the unit's overlays checks
+        shutil.copyfile(s / 'bin' / 'crash_filter_dll.dll', d / 'crash_filter_dll.dll')
+        overlay_copy(d)
     memcap = [sys.executable, '-I', str(REPO / 'shell' / 'tools' / 'memcap.py'), '--mb', '2048', '--']
     cp = subprocess.run(memcap + [str(d / 'canary.exe')], cwd=str(d), env=env, capture_output=True, text=True,
                         errors='replace', timeout=120)
@@ -343,6 +407,7 @@ def main():
         if bindir is not None:
             rc, out = run(bindir / EXE, ['unit'], s / 'unit.out')
             unit_summary('unit (proxy toolchain)', out, rc)
+            check('unit: the overlay stand-in was loaded (ticket 5683)', 'info: overlay stand-in loaded' in out, out[-600:])
             only = set(x for x in a.only.split(',') if x)
             for c in CASES:
                 if not only or c[0] in only:

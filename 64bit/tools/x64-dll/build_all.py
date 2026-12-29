@@ -4,6 +4,7 @@
     python tools/x64-dll/build_all.py [--src <fork source>] --out <dir> [--config debug|release]
                                       [--lua-tarball PATH] [--sqlite-zip PATH] [--offline] [--unlocked]
                                       [--no-gate] [--jobs N] [--major-civs N [--unvalidated-major-civs]]
+                                      [--release-mark NAME]
 
 `--src`: the DLL fork source at the commit pinned in deps/dll.lock, either a git checkout of that commit
 without tracked changes, or a plain copy of it without .git (`git archive` export). Any other commit needs
@@ -27,6 +28,10 @@ source's CustomModsGlobal.h must equal N) and recorded in build_all.json (`major
 step counts as failed, even with exit 0, unless the DLL's own start line in <out>/run/work/Logs/CustomMods.log says
 `Supporting N major civilizations` and its version line carries "+mN" (none for 22); both lines go into build_all.json
 (`smoke_major_civs`) and the OK output.
+
+Ticket 5829: `--release-mark NAME` (the VP64 release's name, checked before any step) goes to the dll step only and into
+build_all.json (`release_mark`); the smoke step fails unless the DLL's version line carries "+vp64-NAME", and fails without
+the option when it carries any.
 """
 import argparse
 import json
@@ -87,9 +92,15 @@ def smoke_major_civs(run: Path) -> dict:
     return res
 
 
-def smoke_major_problem(seen: dict, want: int):
+def release_mark_args(mark: str) -> list:
+    """The dll step's extra arguments (ticket 5829): none without a mark, so the default command line stays as it was."""
+    return ['--release-mark', mark] if mark else []
+
+
+def smoke_major_problem(seen: dict, want: int, mark: str = ''):
     """None when the smoke run's DLL said `Supporting <want> major civilizations` and its version string carries the
-    tag of a non-default count ("+m43"; no "+m" for 22), else the reason (issue 4252)."""
+    tag of a non-default count ("+m43"; no "+m<N>" for 22) and the release mark asked for ("+vp64-<mark>"; none without
+    one), else the reason (issue 4252, ticket 5829). The tokens are those between the '+' of the part before the space."""
     if seen['major_civs'] is None:
         return f'step smoke exited 0 but {seen["log"]} has no "Supporting N major civilizations" line'
     if seen['major_civs'] != want:
@@ -97,10 +108,15 @@ def smoke_major_problem(seen: dict, want: int):
                 f'{want}')
     tag = x64build.major_civs_tag(want)
     version = seen['version'] or ''
-    if tag and f'+{tag} ' not in version + ' ':
+    tokens = version.split(' ')[0].split('+')[1:]
+    if tag and tag not in tokens:
         return f'step smoke: the DLL\'s version string {version!r} does not carry "+{tag}"'
-    if not tag and re.search(r'\+m\d+\b', version):
+    if not tag and any(re.fullmatch(r'm\d+', t) for t in tokens):
         return f'step smoke: the DLL\'s version string {version!r} carries a major-count tag, --major-civs is {want}'
+    if mark and f'vp64-{mark}' not in tokens:
+        return f'step smoke: the DLL\'s version string {version!r} does not carry "+vp64-{mark}"'
+    if not mark and any(t.startswith('vp64-') for t in tokens):
+        return f'step smoke: the DLL\'s version string {version!r} carries a release mark, --release-mark is not given'
     return None
 
 
@@ -162,10 +178,17 @@ def main():
                          '/DMOD_GLOBAL_MAX_MAJOR_CIVS=43 to the dll step only); the smoke step checks the DLL says N')
     ap.add_argument('--unvalidated-major-civs', action='store_true',
                     help='allow a --major-civs value other than 22 and 43 (2..62)')
+    ap.add_argument('--release-mark', metavar='NAME',
+                    help='ticket 5829: the VP64 release this DLL is built for; "+vp64-NAME" in its version string (build.py)')
     ap.add_argument('--no-render-events', action='store_true',
                     help='ticket 4932: the dll step without VP64_RENDER_EVENTS for a source that has its header '
                          '(build.py --no-render-events; the identity test only)')
     a = ap.parse_args()
+    try:
+        release_mark = x64build.check_release_mark(a.release_mark)
+    except x64build.ReleaseMarkError as e:
+        print(f'build_all: FAILED at step src (exit 1): {e}')
+        sys.exit(1)
     if (a.profile is not None or a.profile_unlocked) and a.config != x64build.RELEASE_PGO:
         print(f'build_all: FAILED at step src (exit 1): --profile and --profile-unlocked are for --config '
               f'{x64build.RELEASE_PGO} only, not {a.config}')
@@ -239,6 +262,7 @@ def main():
     if major['major_civs'] != x64build.MAJOR_CIVS_DEFAULT:   # issue 4252: the default command line stays as it was
         dll_cmd += ['--major-civs', str(major['major_civs'])]
         dll_cmd += ['--unvalidated-major-civs'] if a.unvalidated_major_civs else []
+    dll_cmd += release_mark_args(release_mark)
     dll_cmd += ['--no-render-events'] if a.no_render_events else []   # ticket 4932: default command line unchanged
     if pgo:   # ticket 0513: the profile checked above, by its path (build.py checks it again against the lock)
         dll_cmd += ['--profile', str(pgo['path'])] + (['--profile-unlocked'] if a.profile_unlocked else [])
@@ -260,6 +284,8 @@ def main():
               'major_civs_header': major['header'],
               'render_events': x64build.render_events_state(src, not a.no_render_events),   # ticket 4932
               'steps': []}
+    if release_mark:   # ticket 5829: absent without the option
+        record['release_mark'] = release_mark
     if pgo:   # ticket 0513
         record['profile'] = {'path': str(pgo['path']), 'sha256': pgo['sha256'], 'locked': pgo['locked']}
         record['lib_config'] = lib_config
@@ -284,7 +310,7 @@ def main():
         if rc == 0 and name == 'smoke':
             seen = smoke_major_civs(run)
             record['smoke_major_civs'] = seen
-            why = smoke_major_problem(seen, major['major_civs'])
+            why = smoke_major_problem(seen, major['major_civs'], release_mark)
             if why:
                 rc, reason = 1, why
             else:

@@ -131,6 +131,12 @@ struct Settings
 	                          // the DLL's libraries are registered into, and posts UI records on the ui channel
 	bool uiBridgeTest;        // ui_bridge_test= (default 0; issue 0178): with ui_bridge=1 also the Lua table
 	                          // VP64UiBridgeTest (QueueRaise, Stats) and a record per UnitMoving call; tests only
+	std::string vpRelease;    // vp_release= (ticket 5494): the Vox Populi release whose 32-bit DLL the installed variant
+	                          // accepts ("Release-5.5.1"), written by tools/installer/build_installer.py from the version
+	                          // table; "" = none (an install made before 5494, a development layout)
+	std::string vpModinfo;    // vp_modinfo= (ticket 5494): that release's .modinfo SHA-256s, comma-separated (the version
+	                          // table's sixth column), or "-" (the table has none); "" = none. With vpRelease and the
+	                          // proxy's folder it goes to ProxyReport::SetVpData: every report's "Vox Populi data:" line
 	std::string problems;  // parse problems, one per line, logged once the log is open
 	Settings();
 };

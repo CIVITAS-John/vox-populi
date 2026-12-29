@@ -452,6 +452,10 @@ void Push(const Event& e);                                // seq assigned here
 void BeginSnapshot(uint32_t width, uint32_t height);      // a new table; plots default to all -1 / 0
 void SetPlot(uint32_t index, const PlotRecord& r);        // inside a snapshot, or a patch after one (marks it changed)
 void EndSnapshot();                                       // publishes the table (snapshotGen + 1, a kSnapshot event)
+// Ticket 5895 (server-host.md 22.7): the snapshot being filled is a load's, taken under the load screen (the remote feed's
+// AfterSetupGraphical): its EndSnapshot publishes its generation as LoadSnapshotGen() in the same lock acquisition as the
+// table. Outside a snapshot: nothing. A snapshot without the call (an Update's, an overflow's) leaves LoadSnapshotGen().
+void MarkLoadSnapshot();
 
 // ---- reader (the render thread) ----
 // Moves the events and changed plots accumulated since the last call into `out` (cleared first). False when nothing
@@ -460,6 +464,10 @@ void EndSnapshot();                                       // publishes the table
 bool Drain(Batch& out);
 // Copies the whole plot table (empty before the first snapshot) and its generation.
 void CopyPlots(std::vector<PlotRecord>& out, uint32_t& snapshotGen, uint32_t& width, uint32_t& height);
+// Ticket 5895: the generation of the newest load snapshot (MarkLoadSnapshot), 0 before the first. A table whose
+// generation reached it is a new game's or a loaded save's, made before the EXE hands that load's field over
+// (server-host.md 22.7): Scene::liveTerrainStep holds its live steps until the next field load takes it as its baseline.
+uint32_t LoadSnapshotGen();
 
 // ---- epic 0375: units (implemented by issue 4452) ----
 enum class UnitOp : uint8_t { kUpsert, kPatchFlags, kRemove, kNone };

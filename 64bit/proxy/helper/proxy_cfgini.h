@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+struct HWND__;  // windows.h's window handle type (FolderPathFn below)
+
 namespace cfgini
 {
 // Off: every one of our keys holds the player's value and there is no side file.
@@ -80,6 +82,15 @@ bool ConfigIniPath(std::wstring* out);
 // Documents folder) and SHGetFolderPathW: the default Documents folder, which a copy of the helper never acts on.
 enum ConfigSource { kFromTestVar = 1, kFromDocuments = 2 };
 bool ConfigIniPath(std::wstring* out, int* source);
+
+// Ticket 5815: the function ConfigIniPath asks for the Documents folder (SHGetFolderPathW's own signature, written
+// without windows.h). FolderPath() returns it without calling it: shell32's SHGetFolderPathW, null when it cannot be
+// found, unless SetFolderPathForTest set another. Only proxy/tools/rt_tests/cfgini_unit.cpp sets one, before its first
+// ConfigIniPath, so that the test never asks Windows for the player's real folder; NULL takes it back.
+// proxy/tools/test_cfgini.py checks that no product source names SetFolderPathForTest.
+typedef long(__stdcall* FolderPathFn)(HWND__* wnd, int csidl, void* token, unsigned long flags, wchar_t* path);
+FolderPathFn FolderPath();
+void SetFolderPathForTest(FolderPathFn fn);
 
 // Ticket 5198 (incident 2026-12-04): true when dir (a full path) lies in a test copy's tree, a folder named
 // c5-instances, c5-64bit-work or c5-testbed (any letter case) on its way. A helper there never uses the default

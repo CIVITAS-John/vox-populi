@@ -221,6 +221,7 @@ Status placeUnit(const FormationTable& table, const heightfield::HeightGrid& g, 
     if (!finite(in.waterLevel)) return Status::fail(Err::BadLayout, "water level is not finite");
     if (!finite(in.footRadius) || in.footRadius < 0 || in.footRadius > 16)
         return Status::fail(Err::BadLayout, "footRadius outside 0..16");
+    if (in.hasYaw && !finite(in.yaw)) return Status::fail(Err::BadLayout, "yaw is not finite");
     if (in.seed == 0xFFFFFFFFu)
         return Status::fail(Err::BadLayout, "seed -1 (the EXE's running generator) cannot be reproduced per unit");
     float px = 0, py = 0;
@@ -234,7 +235,7 @@ Status placeUnit(const FormationTable& table, const heightfield::HeightGrid& g, 
     C5R_TRY(livingFigures(static_cast<uint32_t>(n), in.damage, in.maxHp, in.alive, living));
     std::vector<Slot> slots;
     C5R_TRY(formationSlots(*rec, static_cast<uint32_t>(n), in.seed, true, table.unitScale(), slots));
-    const float yaw = facingYaw(in.facing);
+    const float yaw = in.hasYaw ? in.yaw : facingYaw(in.facing);
     const float c = std::cos(yaw), s = std::sin(yaw);
     out.rootX = px;
     out.rootY = py;

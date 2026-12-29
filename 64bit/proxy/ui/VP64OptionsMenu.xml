@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- VP64OptionsMenu.xml - the in-game options screen of the Vox Populi 64-bit patch (ticket 5735, epic 5669, D426).
+     Opened by the proxy, once per game, with ContextPtr:LoadNewContext(<pack>\VP64\VP64OptionsMenu); the contract between
+     the two is research/06-tooling-and-workflows/live-options.md section 4.2. Everything the screen shows about an option
+     comes from the VP64 table's records: nothing here names an option.
+     Our own text (D83): the game's styles, fonts and colour sets are used by their names only.
+     The frame is 980x720, so it fits the smallest screen the game offers (1024x768).
+     SPDX-License-Identifier: GPL-3.0-or-later -->
+<Context ColorSet="Beige_Black_Alpha" Font="TwCenMT18" FontStyle="Shadow">
+
+  <!-- built into the Esc menu's MainStack by the Lua, below "Options"; every row of that menu, 45 px like this one, is then made
+       40 px (a row keeps its text where the first height put it, so ours starts as high as they do). There each
+       of the rows from "Options" on draws the line over itself, so ours does too; the frame is the one its rows show under the mouse -->
+  <Instance Name="VP64GameMenuEntry">
+    <GridButton ID="Button" Anchor="C,T" Size="320,45" Style="ZoomButton" String="VP64 OPTIONS">
+      <ShowOnMouseOver>
+        <AlphaAnim Anchor="C,C" Size="320,42" Cycle="Bounce" Speed="1" AlphaStart="1.5" AlphaEnd="1">
+          <Grid Anchor="C,C" Size="320,42" Style="Grid9FrameTurnsHL" />
+        </AlphaAnim>
+      </ShowOnMouseOver>
+      <Image ID="Line" Anchor="C,T" AnchorSide="I,O" Offset="0,0" Size="300,1" Texture="bar300x2.dds" />
+    </GridButton>
+  </Instance>
+
+  <!-- built on the in-game Options screen, between its Cancel and Defaults buttons -->
+  <Instance Name="VP64OptionsEntry">
+    <GridButton ID="Button" Anchor="C,C" Offset="-191,295" Size="170,32" Style="SmallButton">
+      <Label Anchor="C,C" Offset="0,0" Font="TwCenMT18" String="VP64 options" />
+    </GridButton>
+  </Instance>
+
+  <!-- a section's heading in the list -->
+  <Instance Name="VP64SectionRow">
+    <Container ID="Root" Anchor="L,T" Size="510,38">
+      <Label ID="Name" Anchor="L,C" Offset="8,2" Font="TwCenMT24" String="" />
+    </Container>
+  </Instance>
+
+  <!-- one option in the list. The Lua sets the offsets (the depth) and the height (the notes) -->
+  <Instance Name="VP64OptionRow">
+    <Button ID="Row" Anchor="L,T" Size="510,34" Style="BoxButton">
+      <Box ID="Chosen" Anchor="L,T" Offset="0,0" Size="510,34" Color="255,255,200,40" Hidden="1" />
+      <CheckBox ID="Check" Anchor="L,T" Offset="8,2" IsChecked="0" String="" ConsumeMouse="1" />
+      <Label ID="Title" Anchor="L,T" Offset="48,8" Font="TwCenMT18" String="" />
+      <Label ID="Head" Anchor="L,T" Offset="48,6" Font="TwCenMT22" String="" Hidden="1" />
+      <Label ID="Note" Anchor="L,T" Offset="48,30" Font="TwCenMT16" WrapWidth="404" String="" Hidden="1" />
+      <!-- the sign of a row without a box: its values are on the right (6111) -->
+      <GridButton ID="Field" Anchor="L,T" Offset="48,32" Size="404,30" Style="SmallButton" Hidden="1">
+        <Label ID="FieldText" Anchor="L,C" Offset="12,0" Font="TwCenMT16" TruncateWidth="350" String="" />
+        <Image ID="FieldArrow" Anchor="R,C" Offset="8,0" Size="18,18" Texture="Assets/UI/Art/Controls/ScrollBarRight.dds" />
+      </GridButton>
+    </Button>
+  </Instance>
+
+  <!-- one value of the chosen option, on the right -->
+  <Instance Name="VP64ChoiceRow">
+    <Container ID="Root" Anchor="L,T" Size="336,34">
+      <CheckBox ID="Pick" Anchor="L,T" Offset="0,0" IsChecked="0" String="" ConsumeMouse="1" />
+      <Label ID="Text" Anchor="L,T" Offset="40,6" Font="TwCenMT16" WrapWidth="290" String="" />
+    </Container>
+  </Instance>
+
+  <Box Style="BGBlock" ID="BGBlock" />
+  <Grid ID="Frame" Size="980,720" Anchor="C,C" Offset="0,0" Padding="0,0" Style="Grid9DetailFive140" ConsumeMouse="1">
+
+    <!-- the frame's drawn lines lie 42 px under its top and 40 px over its bottom: the title above the one, the buttons above the other -->
+    <Label ID="Heading" Anchor="C,T" Offset="0,13" Font="TwCenMT24" String="VP64 options" />
+    <Label ID="Banner" Anchor="C,T" Offset="0,58" Font="TwCenMT16" WrapWidth="900" String="" />
+
+    <!-- the presets (6111): their names and values come from the patch -->
+    <Container ID="PresetBar" Anchor="L,T" Offset="32,84" Size="916,36" Hidden="1">
+      <Label ID="PresetsLabel" Anchor="L,C" Offset="8,0" Font="TwCenMT18" String="" />
+      <GridButton ID="Preset1" Anchor="L,C" Offset="90,0" Size="256,34" Style="SmallButton">
+        <Label ID="PresetText1" Anchor="C,C" Offset="0,0" Font="TwCenMT18" String="" />
+      </GridButton>
+      <GridButton ID="Preset2" Anchor="L,C" Offset="360,0" Size="256,34" Style="SmallButton">
+        <Label ID="PresetText2" Anchor="C,C" Offset="0,0" Font="TwCenMT18" String="" />
+      </GridButton>
+      <GridButton ID="Preset3" Anchor="L,C" Offset="630,0" Size="256,34" Style="SmallButton">
+        <Label ID="PresetText3" Anchor="C,C" Offset="0,0" Font="TwCenMT18" String="" />
+      </GridButton>
+    </Container>
+
+    <!-- left: the list -->
+    <Container ID="ListBox" Anchor="L,T" Offset="32,130" Size="540,470">
+      <ScrollPanel ID="ListScroll" Anchor="L,T" Offset="0,0" Size="512,470" Vertical="1" AutoScrollBar="1">
+        <Stack ID="ListStack" Anchor="L,T" Offset="0,0" Padding="2" StackGrowth="Bottom" />
+        <ScrollBar Style="VertSlider" Anchor="R,C" AnchorSide="O,I" Offset="0,0" Length="434" />
+        <UpButton Style="ScrollBarUp" Anchor="R,T" AnchorSide="O,I" Offset="0,0" />
+        <DownButton Style="ScrollBarDown" Anchor="R,B" AnchorSide="O,I" Offset="0,0" />
+      </ScrollPanel>
+    </Container>
+
+    <!-- right: the chosen option -->
+    <Container ID="DetailBox" Anchor="L,T" Offset="586,130" Size="364,470">
+      <ScrollPanel ID="DetailScroll" Anchor="L,T" Offset="0,0" Size="338,422" Vertical="1" AutoScrollBar="1">
+        <Stack ID="DetailStack" Anchor="L,T" Offset="0,0" Padding="8" StackGrowth="Bottom">
+          <Label ID="DetailTitle" Anchor="L,T" Font="TwCenMT22" WrapWidth="330" String="" />
+          <Label ID="DetailWhere" Anchor="L,T" Font="TwCenMT14" WrapWidth="330" String="" />
+          <Label ID="DetailHelp" Anchor="L,T" Font="TwCenMT16" WrapWidth="330" String="" />
+          <Stack ID="ChoiceStack" Anchor="L,T" Padding="4" StackGrowth="Bottom" />
+          <Container ID="EditRow" Anchor="L,T" Size="336,64" Hidden="1">
+            <Label ID="EditHint" Anchor="L,T" Offset="0,0" Font="TwCenMT16" String="" />
+            <Box ID="EditEdge" Anchor="L,T" Offset="0,26" Size="220,34" Color="255,250,220,200">
+              <Box ID="EditFrame" Anchor="C,C" Size="218,32" Color="0,0,0,255">
+                <EditBox ID="ValueEdit" Anchor="C,C" Size="200,22" Font="TwCenMT18" MaxLength="64" EditMode="0" />
+              </Box>
+            </Box>
+            <GridButton ID="EditSet" Anchor="L,T" Offset="232,26" Size="96,34" Style="SmallButton">
+              <Label Anchor="C,C" Offset="0,0" Font="TwCenMT18" String="Set" />
+            </GridButton>
+          </Container>
+          <Label ID="DetailNote" Anchor="L,T" Font="TwCenMT16" WrapWidth="330" String="" />
+          <Container ID="DetailEnd" Anchor="L,T" Size="330,10" />   <!-- a label says about 9 px less than its lines take -->
+        </Stack>
+        <ScrollBar Style="VertSlider" Anchor="R,C" AnchorSide="O,I" Offset="0,0" Length="386" />
+        <UpButton Style="ScrollBarUp" Anchor="R,T" AnchorSide="O,I" Offset="0,0" />
+        <DownButton Style="ScrollBarDown" Anchor="R,B" AnchorSide="O,I" Offset="0,0" />
+      </ScrollPanel>
+      <GridButton ID="ResetOne" Anchor="L,B" Offset="0,0" Size="336,36" Style="SmallButton">
+        <Label ID="ResetOneText" Anchor="C,C" Offset="0,0" Font="TwCenMT18" String="" />
+      </GridButton>
+    </Container>
+
+    <Label ID="FileLine" Anchor="L,B" Offset="36,94" Font="TwCenMT14" TruncateWidth="900" String="" />
+    <GridButton ID="ResetAll" Anchor="L,B" Offset="36,50" Size="330,36" Style="SmallButton">
+      <Label ID="ResetAllText" Anchor="C,C" Offset="0,0" Font="TwCenMT18" String="" />
+    </GridButton>
+    <GridButton ID="CloseButton" Anchor="R,B" Offset="36,50" Size="220,36" Style="SmallButton">
+      <Label ID="CloseText" Anchor="C,C" Offset="0,0" Font="TwCenMT18" String="" />
+    </GridButton>
+  </Grid>
+
+  <!-- the question before all options go back or a preset is taken; Esc answers it with no. The Lua sets the frame's height -->
+  <Container ID="Confirm" Anchor="C,C" Offset="0,0" Size="1024,768" Hidden="1" ConsumeMouseButton="1">
+    <Box Anchor="C,C" Offset="0,-6" Size="972,696" Color="0,0,0,160" ConsumeMouse="1" />
+    <Grid ID="ConfirmFrame" Anchor="C,C" Offset="0,0" Size="520,240" Padding="0,0" Style="Grid9DetailFive140" ConsumeMouse="1">
+      <Label ID="ConfirmText" Anchor="C,T" Offset="0,62" Font="TwCenMT18" WrapWidth="430" String="" />
+      <GridButton ID="ConfirmYes" Anchor="L,B" Offset="46,56" Size="200,36" Style="SmallButton">
+        <Label ID="ConfirmYesText" Anchor="C,C" Offset="0,0" Font="TwCenMT18" String="" />
+      </GridButton>
+      <GridButton ID="ConfirmNo" Anchor="R,B" Offset="46,56" Size="200,36" Style="SmallButton">
+        <Label ID="ConfirmNoText" Anchor="C,C" Offset="0,0" Font="TwCenMT18" String="" />
+      </GridButton>
+    </Grid>
+  </Container>
+</Context>

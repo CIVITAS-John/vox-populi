@@ -177,13 +177,22 @@ Curve read_curve(const Object& curve2) {
 
 }  // namespace
 
-bool read_gr2(const uint8_t* data, size_t size, const StringDatabase* strings, FileInfo& out, Error* err) {
+bool read_gr2(const uint8_t* data, size_t size, const StringDatabase* strings, FileInfo& out, Error* err,
+              RawFile* keep) {
     out = FileInfo();
-    RawFile f;
+    RawFile own;
+    RawFile& f = keep ? *keep : own;
+    struct AsLoaded {   // on every way out (ticket 5948)
+        RawFile* k;
+        ~AsLoaded() { if (k) k->as_loaded(); }
+    } as_loaded{keep};
     // (issue 9025, bug 0093 V4) the load runs inside the try as well; RawFile::load also reports a failed
     // allocation itself as OutOfMemory
     try {
-        if (!f.load(data, size, strings, err)) return false;
+        if (!f.load(data, size, strings, err)) {
+            if (keep) *keep = RawFile();
+            return false;
+        }
         out.header = f.header();
         out.stats = f.stats();
         for (uint32_t i = 0; i < f.section_count(); ++i) {

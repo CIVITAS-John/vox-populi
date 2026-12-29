@@ -23,6 +23,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "c5models/art.h"
@@ -174,7 +175,25 @@ struct CombatUnitFigures {
     // the fight; Controller::combatFigures sets it). A unit created damaged is held with every figure (4736) while only
     // these are drawn. UINT32_MAX: not known (every standing figure is drawn). CombatParams::fight_drawn_figures.
     uint32_t drawn = 0xFFFFFFFFu;
+    // 5528 (additive): where EVERY figure of the unit stands in its formation at the start, absent ones too (figure i in
+    // slot i), world units; combatPositions fills it. Empty: not known. Read only for a figure that does not stand, by
+    // CombatParams::walk_home_by_shape.
+    std::vector<float> layout_x, layout_y;
 };
+
+// 5528 (unit-combat-server.md 18.136): how stock pairs a unit's figures with the slots of a layout. Both sets (the same
+// count, world units) are moved so that the centre of their own bounding box (along the world's x and y axes) is the
+// origin; all points of both stand in one list by their distance from the origin; from the farthest to the nearest, each
+// point not paired yet takes the nearest free point of the OTHER set (of equals the lower index; two points at the same
+// distance from the origin: the figures before the slots, then the lower index [I: stock's order of them is not known]).
+// Returns the slot index per figure; empty when the counts differ.
+// 5971: two distances that differ by `tie` world units or less count as equal, so that the rounding of the places at another
+// spot of the map (a fight over the seam) does not change the pairing. 0, the walk home's: the distances as they are.
+std::vector<int> pairByShape(const std::vector<std::pair<double, double>>& figures,
+                             const std::vector<std::pair<double, double>>& slots, double tie = 0);
+// The reform's: above what the rounding of float places can do to such a distance on a Huge map (4096 units out, about 0.0015),
+// and well under 0.01: stock tells distances 0.010 apart (5591's riders at a turn of 240 degrees, recorded).
+const double kPairTie = 0.002;
 
 // 4776 (additive): one straight move of a figure in a fight (the approach run, a run charge or a shuffle).
 struct FigureMove {
@@ -339,6 +358,14 @@ struct CombatParams {
     // 4745). A comparison knob.
     bool reform_first = true;
     float reform_min_move = 1.0f;    // world units
+    // 5971 (unit-combat-server.md 18.151): stock's reform turns the unit from its plot to the opponent's plot, not to the
+    // centre of the opponent's figures (34 of 34 recorded reforms within 0.3 degrees; the figures' centre lies up to 1.65
+    // off), and pairs figures with the new slots as at the walk home, by pairByShape (365 of 365 figures; the nearest slot
+    // first: 120) [L]. On (with reform_first): the reform aims at the opponent's root (CombatUnitFigures::centre; without
+    // one the centre of its figures) and pairs so, points within kPairTie as far apart counting as equal, the figures
+    // before the slots, then the lower index [I: stock's order of them is not known]. Off: byte for byte the rule before
+    // 5971. A parity fix (D255); on by default, no host key.
+    bool reform_stock_slots = true;
     // 4742 (W54; unit-combat-server.md 18.18): stock's walk home inside the fight. A surviving figure that finishes
     // without victory, of a placed participant (not an aircraft: 4777's flight home), more than walk_home_min_move from
     // its home runs there inside the fight: Done (0xB) with 1400 (the 1450 shuffle inside ShortMoveRadius, at the 4776
@@ -628,10 +655,41 @@ struct CombatParams {
     // start-slot centroid), rounded to a whole facing (60 degrees: adjacent plots are a whole facing apart) [I: beyond an
     // adjacent melee]; the pairing is 5069's without its member rule (stock's survivors take turned places of other
     // members' figures [L]); the turn goes into CombatResult::turns, FightMotion faces a refaced figure that way, and the server
-    // draws the unit at the turned facing until its next move. Not for a ranged fight, a participant without a heading
-    // or one that re-laid its formation in phase 1 (reformFirst), or a turn of 0. Off: the start facing's slots, byte for
-    // byte. A parity fix; on by default.
+    // draws the unit at the turned facing until its next move. Not for a participant without a heading or a turn of 0,
+    // nor by itself for a ranged fight or a side that re-laid its formation in phase 1 (reformFirst): 5591's switches
+    // below. Off: the start facing's slots, byte for byte. A parity fix; on by default.
     bool walk_home_turned = true;
+    // 5528 (unit-combat-server.md 18.136): the walk home's pairing is stock's own, pairByShape, for riders and foot
+    // [C: static-read.txt 4; L: 1664 of 1666 recorded foot survivors' places; 5069's least longest 1131]. On (with
+    // walk_home_nearest): homeTable pairs the survivors, where they stand, with the same places as before (5508's turn
+    // included) by it, across members; a place whose figure is absent is that figure's own place in the formation
+    // (CombatUnitFigures::layout_x), not the walker's start slot. A participant with a place not known pairs as with the
+    // switch off, and so does a side that can answer at range and has played no death: stock does not pair it and its
+    // figures stay [C static-read.txt 4; L w209u, w213u, w215u, 5591]. Off: byte for byte the rule before 5528. A parity fix (D255); on by default, no host key.
+    bool walk_home_by_shape = true;
+    // 5591 + 5968 (unit-combat-server.md 18.133, 18.137): a side that re-laid itself before the fight (reformFirst: archers,
+    // gun infantry, tanks, the Spearman kind) stays on that line in stock: nobody moves after the last strike when nobody
+    // fell (19 of 19 volleys, 1 of 1 melee), else the survivors take places 0 .. m-1 of the RE-LAID layout (24 of 24) [L].
+    // Main ran it back to its start slots and turned it away again. On (with walk_home_nearest and walk_home_turned, ranged
+    // fights too): homeTable's places are the start slots turned by the reform's own angle about the reform's own centre,
+    // and that angle goes into CombatResult::turns. Not for a turn of 0.05 rad or less (it faced its opponent already), nor
+    // in a fight with a city, a ship or an aircraft on either side (no record). Off: byte for byte the rule before 5591. A
+    // parity fix (D255); on by default, no host key.
+    bool walk_home_relaid = true;
+    // 5591 (unit-combat-server.md 18.133): the DEFENDER of a ranged fight between two land units walks home to its start slots
+    // turned to face the shooter, whether it lost a figure or not, by the exact bearing from root to root (a target of a
+    // ranged attack may stand off the line) [L: 18 of 18 in line, 12 of 12 off it]. On (with walk_home_nearest and
+    // walk_home_turned): homeTurn gives it that turn; within 0.05 rad of a whole facing exactly that, and none within 0.05 of
+    // the heading it has. Not in a fight with a city, a ship or an aircraft (no record). Off: byte for byte the rule before
+    // 5591 (the start slots as they are). A parity fix (D255); on by default, no host key.
+    bool walk_home_turned_ranged = true;
+    // 5968 (unit-combat-server.md 18.137): a side that can shoot (Part::can_answer), did not re-lay itself and has lost nobody
+    // when its first figure finishes is not paired with places in stock: its figures stay where they fought [C; no recorded
+    // fight of this kind]. Main walked them to their turned slots. On (with walk_home_nearest): no figure of such a side
+    // walks home inside the fight and the unit gets no turn; the target of a ranged attack too, before
+    // walk_home_turned_ranged. Not in a fight with a city, a ship or an aircraft. Off: byte for byte the rule before 5968. A
+    // parity fix (D255); on by default, no host key.
+    bool walk_home_shooter_stays = true;
     // 5561 (W354; unit-combat-server.md 18.123): stock's melee figure strikes when it is within the two AttackRadius values
     // of ITS target, the chooser's nearest unclaimed figure (18.44 [C]); it runs past a nearer figure another attacker has
     // claimed [L 5183: 4 of 14 phase-3 strikes stand 9.4-14.0 from such a figure, 14.3-15.8 from their own target, claimed
@@ -643,6 +701,24 @@ struct CombatParams {
     // target and every unclaimed figure still cut it. Off: byte for byte the rule before 5561. A parity fix; on by default
     // (D255: no player key).
     bool reach_cut_unclaimed = true;
+    // 5596 (W357; unit-combat-server.md 18.125): stock's striker reaches its OWN target: every phase-3 strike of 5183's
+    // record stands within the two AttackRadius values of the figure it aims at (27 of 27, 7.5-17.2 units [L]), 9 of them
+    // nearer to another standing figure, and the struck figure dies (26 of 27 [L]); stock's chooser takes the nearest
+    // standing figure not yet claimed (18.44 [C]; the first striker of every fight [L 6 of 6], a later one not always [L]).
+    // Route S aimed at a doomed figure (LastFirst: the rear) and melee_reach cut the run at the first unclaimed figure it
+    // reached, so against a defender turned away its strikers stopped 16 from a corner figure that was nobody's target
+    // (0 of 24 within their own target's reach at kD 1 / 5 of 5186's geometry). On (with melee_reach, in a fight of 5190's
+    // stock waves: without the waves' restrikes a doom that cannot move is never struck, 5183's scan with
+    // melee_stock_waves off ran to the limit): an attacking figure
+    // that melee_reach runs up (not 5068's step, not 5061's step-in, not a defender) (a) takes the nearest standing
+    // figure among the least claimed as its target, the doomed or not (the protected survivor and a rider-marked figure
+    // still aside), (b) its strike approach is cut only by that target's reach, and (c) under DeathPick::LastFirst its
+    // hit on an undoomed figure (not rider-marked, not LastToDie, not spared) takes the doom of the last doomed figure by
+    // index that no striker aims at, no rider marked and that is no LastToDie figure, so the struck figure dies and each
+    // side's count of deaths is unchanged; without such a figure nothing moves (the doomed figure dies, as before).
+    // Off: byte for byte the rule before 5596 (with reach_cut_unclaimed's cut). A parity fix (D255); on by default,
+    // library only, no host or player key.
+    bool striker_own_target = true;
     // 5068 (W176; unit-combat-server.md 18.49): stock's phase 3 of a type 2 fight for every attacking figure. W91's live
     // foot fights [L, read per figure in 18.49] send all 12 attacking figures into the run charge (0xC) at the phase-3
     // start; the 4-5 per fight that strike before the first landing end at the two AttackRadius values of the nearest
@@ -777,6 +853,27 @@ struct CombatParams {
     bool rider_run_stand = true;
     double rider_run_stand_charge_s = 0.634;    // s [L n 74: median 0.634, 0.565-0.706]
     double rider_run_stand_walk_min_s = 0.30;   // s [L: 0.266-0.300 for the riders that walk on straight]
+    // 5576 (unit-combat-server.md 18.131; 18.130 (5); render/evidence/0042/5540/stand-stock.txt, 91 riders of 20 stock
+    // Knight fights [L]; render/evidence/0042/5576/): stock's rider stands by its TURN, not one time: its move flag comes
+    // 10 + ceil((turn - 2.74) / 6.69) steps after phase 3 starts (88 of 91 riders exact), turn = the angle in degrees from
+    // the unit's facing to the rider's ride (start -> ride end), and its ride begins one step before that flag (54 of 54
+    // riders [L]). Route S stood every rider rider_run_stand_charge_s (19.02 steps) and began each leg of a ride at the
+    // step that landed the pick before it, so its riders reached their lines up to 2 steps late (18.130 (5)). On, for a
+    // rider whose first ride F2 (a) stands, in a fight decideSlots laid out on 5517's table (the attacker's facing known,
+    // rider_slots_formation): (a) its move starts rider_stand_by_turn_base_steps + ceil((turn -
+    // rider_stand_by_turn_offset_deg) / rider_stand_by_turn_deg_per_step) steps after its 1120 request (n - 1 of the
+    // fitted n); (b) each later leg of its ride starts where the leg before it ended in time (the rider passed its pick
+    // then), not at the step that landed the pick, and a leg that ends within the step that landed it is over in that
+    // step (its pick lands, or the rider stands at its line, then); (c) a leg counts as ended in a step that lies within
+    // rider_stand_by_turn_arrive_tol_s of its end (float places make a ride of k whole steps a hair longer); and 5519's
+    // first striker (rider_spare_first_strike) is the rider that stood at its line in the earliest step (ties the lower
+    // index), no longer the shortest ride. Any other fight or rider: F2 as before. With rider_run_stand off it is not read.
+    // Off: byte for byte the rule before 5576. A parity fix (D255); on by default (library only, no server key).
+    bool rider_stand_by_turn = true;
+    double rider_stand_by_turn_base_steps = 9.0;      // steps [L fit: 10 - 1, 18.130 (5)]
+    double rider_stand_by_turn_offset_deg = 2.74;     // degrees [L fit, 5540]
+    double rider_stand_by_turn_deg_per_step = 6.69;   // degrees per step [L fit: 6.33-6.69 name the same 88 of 91]
+    double rider_stand_by_turn_arrive_tol_s = 5e-4;   // s (0.015 step) [I]
     // 0989 F3 (W212; unit-combat-server.md 18.64; server/evidence/0989/p4moves989.py over the three stock records [L]):
     // stock's riders strike phase 4 from where they stand. 61 of 74 stock riders do not move between phase 4's start and
     // their release, no rider sends a 1140, and the first rider 1100 goes out 0.033-0.067 s into phase 4 (W208's 4 / 4).
@@ -1013,6 +1110,22 @@ struct CombatParams {
     // its 12 s limit is a fault not copied (D211). A fight with an attacker planned death, a kill, or off: byte for byte
     // the rule before 5518. A parity fix (D255); on by default, no host key.
     bool rider_marks_all_without_attacker_deaths = true;
+    // 5600 (5518's follow-up K1; unit-combat-server.md 18.126; render/evidence/0042/5600/): the same in a KILL. Stock's
+    // phase-3 entry marks every planned death up to the cap of the riders' corridor lists in a kill too, when the
+    // attacker has no planned death [L: W348's 13 mounted kills, 18.114 (2)]; route S on main marked planned - 1 there
+    // with its any-distance fill (stock's count in 1 of 13). On, in a fight rider_line_slots laid out whose attacker has
+    // no planned deaths and whose defender is killed (every standing figure a planned death): 5518's rule (every open
+    // planned death a mark, under rider_picks_by_corridor no fall-back at any distance, the planned deaths left the
+    // spares in turn, every death marked: Sim::keepsLast not applied). Off: byte for byte the rule before 5600; 5518's
+    // own switch keeps its fights (not killed). A parity fix (D255); on by default, no host key. D211's guard (W358e,
+    // MC #45085 (2)): no such kill ends later than main's rule for the same fight. CombatRun::start runs it self-timed
+    // with the rule and with main's (pure probes, no feedback); when the rule's End is later it caps the kill's spares
+    // one fewer at a time (main's any-distance fill marks the rest) and plays the first cap not later, else main's rule
+    // (CombatResult::kill_spare_cap names the choice).
+    bool rider_marks_all_in_kill_without_attacker_deaths = true;
+    // 5600: a test hook for the guard (test_combat, acc5600; no host key): k >= 1 plays the kill's spares capped at k
+    // without the probes; -1 (the default): the guard decides
+    int32_t rider_kill_spare_cap_fixed = -1;
     // 5088 F5 (W220 cause (5) (b), W223 fix): after a kill stock's riders do not walk home: they stay at their slots in the
     // defender's plot (6 stock kill records [L]: the deep riders move 2-3 units, the front-row rider walks to a dead
     // rider's slot and the fight ends with it still walking; 5130: all 6 are kills WITHOUT the attacker's advance, the
@@ -1133,6 +1246,14 @@ struct CombatParams {
     // the first landing on. Read only while melee_stock_waves is on. An internal test parameter (lead-0042 #36307): not a
     // host or player key; melee_stock_waves is the one D255 switch. Off, the attacker strikes in one wave (18.103: F4).
     bool melee_waves_front4 = true;
+    // 5964 (unit-combat-server.md 18.103): 0883's front test did not ask whether the own figure in front is nearer to the
+    // enemy, so two figures on either side of the last defender were each in front of the other; nobody struck and the fight
+    // stood still to its limit (12 on 12 with 10 or 11 defenders to die, one attack direction of six). On: an own figure is
+    // in front only when it is nearer to that enemy than the figure itself, so the nearest attacker is never held back.
+    // The front test has two users, and this changes both: who may take a target (melee_waves_front4) and who keeps its rank
+    // after the first landing (attacker_step_hold). So places may move in fights that never stood still.
+    // Foot only (riders do not ask). Off: byte for byte the rule before 5964. A fix (D255); on by default, no host key.
+    bool wave_front_nearer = true;
     // 5396 (unit-combat-server.md 18.106, from 5183's sampler record [L: 24 stock fights, 100 struck strikers] and 5188's
     // strike tables [L: 24 fights, 133 struck strikers]): stock lands no hit of a struck striker that falls due after its
     // death. Its struck 1100 is cut at the death (the played action leaves the strike one frame later); its struck 1140
@@ -1307,7 +1428,8 @@ struct HomePlace {
 struct HomeTurn {
     int32_t player = -1, id = -1;
     float yaw0 = 0;   // its heading at the start (CombatUnitFigures::facing_yaw)
-    float turn = 0;   // radians, a whole facing (k x 60 degrees, k != 0): the turned heading is yaw0 + turn
+    float turn = 0;   // radians, not 0: the turned heading is yaw0 + turn. A whole facing (k x 60 degrees), or the exact
+                      // turn (5591: a re-laid side's; a target off the line)
 };
 
 struct CombatResult {
@@ -1339,6 +1461,9 @@ struct CombatResult {
     // without the attacker's end home (`place` -1), in the order they finished. FightMotion places them home at once after the end
     // (stock's snap at the removal). Empty with the knob off and for every other fight.
     std::vector<HomePlace> stays;
+    // 5600 (CombatParams::rider_marks_all_in_kill_without_attacker_deaths, D211's guard in CombatRun::start; additive):
+    // -1 the fight played as laid out (no guard step), k >= 1 the kill's spares capped at k, 0 main's rule played
+    int32_t kill_spare_cap = -1;
 };
 
 // Runs one combat. `attacker` / `defender` are the units' figures (ignored for a city side; pass an empty one; 4776: a
@@ -1391,7 +1516,9 @@ public:
                        const std::vector<CombatUnitFigures>& others, CombatClips& clips, const CombatParams& params,
                        CombatFeedback* fb);
     bool step(std::vector<TimedEvent>& out);                // one step of params.step; true when ended
-    bool advance(double dt, std::vector<TimedEvent>& out);  // every step the caller's clock (sum of dt) has reached
+    // every step the caller's clock (sum of dt) has reached. rate (5798): the playback rate already in dt (quick_combat.h):
+    // the figures' clock takes at most ClockParams::max_dt x rate of it, as the controller's does at that rate (0796)
+    bool advance(double dt, std::vector<TimedEvent>& out, double rate = 1.0);
     bool done() const;                                      // ended, or never started (a refusal)
     const CombatResult& result() const;
 private:

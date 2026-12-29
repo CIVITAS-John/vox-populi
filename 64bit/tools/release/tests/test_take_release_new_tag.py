@@ -185,7 +185,13 @@ class NewTag(StageFixture):
         drv.state.entry('testdata', '2').update(status='ok', outputs={'descriptor': str(cand)})
         self.assertEqual(drv.desc_for('offline').tag, NEW)
         self.assertEqual(tr.release_env(drv.desc_for('drift')), str(cand.resolve()))
+        before = cand.stat().st_mtime_ns
         cand.write_text(json.dumps(dict(raw, economic_strategies=99)), encoding='utf-8')   # read again when changed
+        # Ticket 5700: desc_for re-reads on a new (size, mtime); 37 -> 99 keeps the size, and on Windows a write
+        # within the same system-clock tick (15.625 ms) keeps the mtime too, so the test failed now and then in a
+        # long session (1 of 1 in the nine-file run of 2026-12-17). A rewrite of the candidate in a take comes
+        # minutes later; here the later time is set explicitly.
+        os.utime(cand, ns=(before + 10**9, before + 10**9))
         self.assertEqual(drv.desc_for('fixchecks').economic_strategies, 99)
         cand.write_text(json.dumps(dict(raw, tag='Release-10.0.1')), encoding='utf-8')
         with self.assertRaises(descriptor.DescriptorError) as e:

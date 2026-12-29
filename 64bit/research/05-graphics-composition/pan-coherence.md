@@ -2834,9 +2834,10 @@ drawn): **at a still camera the EXE publishes a new camera block every frame**, 
 (`srs` 1176) does not hold and every frame is drawn whatever `m_dirty` says. So main's loss cannot lower the drawn rate
 there; it matters only while a stamp is held (the fog, the field or the tap holding the camera) [I; main's arm was dropped
 by MC #42566]. The ticket's "falls to about 0" is therefore not seen in play. Trap [L]: arcs raised by `lua.py --state
-InGame` with `Events.SpawnArrowEvent` never reach the server (0 `arc: spawn` lines): in that state the event is the stock
-table, and the bridge's wrapper lives in the InGame context's own environment (vpproxy.log gen 1); a live arc needs the
-game's own raise (a ranged unit's attack aim).
+InGame` with `Events.SpawnArrowEvent` never reach the server (0 `arc: spawn` lines). Cause corrected 2026-12-18 (ticket 5770) [C]:
+not another event table, as this note said before, but the thread: the channel's chunk runs on the game-core thread and the wrapper
+tells the server only of calls on the main thread. A live arc needs the game's own raise (a ranged unit's attack aim) or a raise from a
+one-shot `Events.LocalMachineAppUpdate` handler (`server/evidence/5729/live5729.lua`).
 
 #### 5.20.11 Design 3 step 0 as built: three contexts, inputs by value, and the input table at this head with the fork-to-join column (5553 phase B, 2026-12-13) [C: the code at branch `task-5553-d3-step0b` `e430c5edb`; L: marked; I: marked]
 
@@ -3142,6 +3143,46 @@ unchanged to the default-A/B ticket, as its first step before any jobs-on arm (M
 `5fbf037db`); 5554 merges on the offline evidence with `render_record_ahead_jobs` off and auto off. No timing claim of
 any kind (the record ms and join waits above are offline, 8 frames). The rows of 5.20.11 marked "no" are taken as
 5553 proved them; the owner checks guard only the named entry points (a module reached by another route is not checked).
+
+#### 5.20.13 Design 3 step 2: the live launches with the lists as frame jobs, and the default (5588, 2026-12-16) [L: marked; I: marked]
+
+Written 2026-12-16 by w15-0686 (account B). The live launches 5554 left open (5.20.12, "Not verified"), one per machine
+class with `render_record_ahead_jobs=1`, on the **released 0.1b9 installer for VP 5.5.1** (`8d452f03...38fa`) as
+installed plus that one line in the copy's own `server_cfg_extra.cfg` (put back by hash); job5588.py and read5588.py in
+`server/evidence/0686/d3s2/`. The A/B and the default's reading: research/08-performance/auto-cycle-pan-cost.md 23.
+
+**Laptop (tb1-551, 4 cores / 8 threads, correction MC 2026-12-17 from 5693; 2026-12-16 18:46 EST, job `20261216-184653-8886`, save C5522-HUGE_0350 copy) [L]: PASS.**
+render.log: `record ahead jobs: on (render_record_ahead_jobs=1)`, lists TME; device flags 0x0, single-threaded no,
+PREVENT_INTERNAL_THREADING_OPTIMIZATIONS **not set**, driver command lists yes, 2 workers. finish_failed 0, frame-id
+mismatches 0, owner violations 0, job failures 0, dropped 0 (mispredicted 0). Lists recorded by a worker / at a join
+(of them helped): T 9,986 / 13,315 (13,305), M 23,215 / 87 (4), E 16,774 / 6,528 (6,528). The same bars held in the 6
+j launches of the huge-save A/B (all 0). T is mostly taken by the render thread at the units' join (help, W4): it is
+needed about 0.5 ms after its fork, as the Architect's note expected `[I]`.
+
+**The default on the laptop [L]: auto stays off** (2026-12-16, n = 6 an arm, huge save, the Architect's note section 6):
+the jobs arm's frame mean while moving is -0.26 ms [-0.95, +0.44] against the render thread's, n.s.; the frame became the
+EXE's (S -2.3 ms, E +0.43 ms paired [+0.02, +0.84]). Numbers and cause: auto-cycle-pan-cost.md 23. The Large save's
+series was dropped (MC #45320): no Large result could turn auto on.
+
+**Workstation (c5h-551-a, 32 logical cores; 2026-12-17 06:19 EST, W1 job 2, hidden `cli.py launch --mode offscreen
+--timing`, huge save copy) [L]: PASS.** render.log: `record ahead jobs: on (render_record_ahead_jobs=1)`, lists TME;
+device flags 0x0, single-threaded no, PREVENT_INTERNAL_THREADING_OPTIMIZATIONS **not set**, driver command lists yes,
+2 workers. Lists 53,458; finish_failed 0, frame-id mismatches 0, owner violations 0, job failures 0, dropped 0
+(mispredicted 0). The j launch of job 3 had the same bars, all 0. W1 then stopped (a window seen at start-up, not a
+5588 fault; auto-cycle-pan-cost.md 23.4), so the workstation's frame numbers are an indication only: no S gain (S is
+already about 5.3 ms there), E about +1 ms.
+
+**oldpc (tb1-551, 4 cores / 8 threads, the same class as the laptop, correction MC 2026-12-17 from 5693 (was "8 logical cores", read as a second class); 2026-12-17 07:11 EST, job `20261217-071149-dfa3`, TB_GRANT 5588-O1, huge save
+copy) [L]: PASS.** render.log: `record ahead jobs: on (render_record_ahead_jobs=1)`, lists TME; device flags 0x0,
+single-threaded no, PREVENT_INTERNAL_THREADING_OPTIMIZATIONS **not set**, driver command lists yes, 2 workers. Lists 66,567; finish_failed
+0, frame-id mismatches 0, owner violations 0, job failures 0, dropped 0 (mispredicted 0). The same bars held in the 5
+j launches of oldpc's h/j ABBA (all 0). The smokes now pass on all three machine classes.
+
+**The default on every class [L; grade B on oldpc]: auto stays off** (2026-12-17, decision #45822, accepted by
+lead-0686 #45823). oldpc gains on the frame while moving (j - h -0.55 ms [-0.71, -0.40], n = 5 an arm, under an even
+standing Defender load) because S was its longer side, but E rises there too (+0.20 ms [+0.10, +0.30]), which the
+Architect's rule forbids; the laptop does not gain, and the workstation's indication points against j. 5588 changes no
+code: `render_record_ahead_jobs` stays as shipped in 0.1b9 (auto = off). Numbers and cause: auto-cycle-pan-cost.md 23.4.
 
 ### 5.21 0749: the idle bakes paused while the camera moves in the first 60 s after a load (the bake half of 0738's B) [C: the code; L: marked; I: marked]
 

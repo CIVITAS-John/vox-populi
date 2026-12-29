@@ -62,6 +62,19 @@ std::string PlayerSummary();
 bool BodyCut(const std::string& file, const std::vector<std::pair<size_t, size_t> >& pieces, std::string* pDetail);
 // The player's summary line for a load that ran off the end of a cut save (the popup's summary).
 std::string CutSummary();
+// Ticket 5997: a DLL with upstream #13690 stores its major-civ count in each save, refuses a save without that field or with
+// another count, and ends the process. It writes its refusal to CustomMods.log first; that line is the only sign used
+// here (no reading of the field: the DLL decides, this names it). A DLL without #13690 never writes it.
+// kRefusalText: the DLL's own word that it ends the process, in both of its texts for a save (CvGlobals.cpp,
+// ReportMajorCivCountMismatch) and nowhere else in the DLL; compared without case and spacing, and only while a load runs.
+// It is the sign and not "This save was made with", so that a mere warning can never end a good load. A pin that
+// holds ReportMajorCivCountMismatch without this text must fail its gate (ticket 5996): the player would read only
+// "server-death" again.
+const char* const kRefusalText = "The game will now close";
+enum Refusal { kNotRefused = 0, kRefusedOlder = 1, kRefusedOther = 2 };   // the field absent; another count
+Refusal ParseRefusal(const std::string& text);
+const char* RefusedCode(Refusal r);   // the fatal record's code, and the proxy's stage of the same name
+std::string RefusedSummary(Refusal r);
 
 // ---- the module ----
 // A save's read begins: szSaveFile its path (NULL or "" when unknown), pHash16 the body's bytes 4..19 (NULL when not
@@ -70,6 +83,9 @@ std::string CutSummary();
 // loadFileName is empty there: the EXE keeps it, 0681 arm 2 [L]); on a mismatch the module then looks for the save
 // among <Documents>\My Games\Sid Meier's Civilization 5\ModdedSaves and Saves (newest first, at most 400 files and
 // 6 s): the file whose inflated body begins with bodyPrefix (only each file's first zlib piece is inflated).
+// Ticket 6030: on the DLL's refusal (5997) too, on a thread of its own that is waited for 3 s at most, so that the end
+// comes whatever the search does. Every search that finds its save logs "save file: '<path below the game's documents
+// folder>' (<n> bytes) is the save being loaded": vp64helper's bug report zip reads that line and the reason's name.
 void BeginLoad(const char* szSaveFile, const unsigned char* pHash16, const std::string& version,
                const std::string& bodyPrefix);
 // A CustomMods.log line from the DLL (srv_ifaces.cpp, every line of that log). Cheap for every other line.

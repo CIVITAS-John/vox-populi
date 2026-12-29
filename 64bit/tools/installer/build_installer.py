@@ -41,7 +41,8 @@ and, when the version table of Vox Populi's own Lua fixes (vp_lua_fixes.tsv, tic
 release whose 32-bit DLL a variant accepts, <out>/payload/vpfix/ (shared by both variants):
     vpfix.tsv                   the rows install.iss reads (the release, its DLLs, one line per file)
     <mod folder>/<path>         upstream's fixed file, taken from the Community-Patch-DLL clone (--vp-clone) with
-                                `git show <commit>:<path>`, LF turned into CRLF as VP's installer lays it, and checked
+                                vp_releases.blob_bytes (<commit>:<path>, checked against the blob's own name, ticket
+                                5775), LF turned into CRLF as VP's installer lays it, and checked
                                 against the table's SHA-256 (and the release's own file against its installed SHA-256)
                                 at build time; nothing of Vox Populi's is in this repository
                                 (ticket 0917: a fix of the patch's own, a row with commits own:<id>, is the release's
@@ -51,7 +52,12 @@ then writes <out>/payload.iss (the generated include: release, VP version and li
 runtime, the variants' accepted 32-bit DLLs, the payload's file list with SHA-256, the version table) and
 <out>/notice.txt (the welcome notice), and compiles tools/installer/patch64.iss with Inno Setup 6.2.2's ISCC.exe
 (pinned by SHA-256; another is refused; used as installed, nothing installed). Output: <out>/<name>.exe with <name> =
-VP64-Patch-<release>-for-VP<x.y.z>[-TEST], <out>/SHA256SUMS.txt and <out>/build-record.json.
+VP64-Patch-<release>-for-VP<x.y.z>[-TEST], <out>/SHA256SUMS.txt and <out>/build-record.json; then (ticket 5721)
+tools/release/package.py writes <out>/vp64-package.json and the two VP64-Package-*.zip and adds their lines to
+SHA256SUMS.txt after the .exe's (release-builds.md 37); a refusal there refuses the build (exit 4).
+Ticket 5722: each variant's staged server.exe also runs --write-options-live (the options' live groups and multiplayer
+rules for the package); a release build whose server lacks that verb is refused (exit 4) unless --no-live-fields "<why>"
+names the reason (epic 5672, MC #54422: a hotfix on a take older than 5722 only, never a beta-10 or later take).
 
 One-off 9081: the options page. After staging, each variant's STAGED VP64/server.exe runs as `server.exe
 --write-options <ini> --write-options-schema <tsv>` (60 s, no window, working folder <out>/options/<variant>/, where
@@ -86,7 +92,10 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 import notices  # noqa: E402
+import option_presets  # noqa: E402  (ticket 6121: the page's preset buttons, from the options menu's own definition)
+import rebuilt_proxy  # noqa: E402  (ticket 6054: a proxy built again after the journeys, bound to its hashes)
 import options_schema  # noqa: E402  (one-off 9081: the options page from the staged server.exe's own table)
+import vp_releases  # noqa: E402  (ticket 5775: blob_bytes, the checked bytes of a file in the Vox Populi clone)
 import vpui_check  # noqa: E402  (ticket 5096: Vox Populi's interface files, per release)
 
 ISCC = Path('C:/Program Files (x86)/Inno Setup 6/ISCC.exe')
@@ -111,7 +120,10 @@ CONFIGS = ('thin', 'i2', 'i3')            # the manifest's shell_config (i3: tic
 COMPOSITE_CONFIGS = ('i2', 'i3')          # the configurations that ship the compositor
 OPTION_SET = 'release-options.txt'        # ticket 0574: VP64\release-options.txt of an i3 payload (install.iss reads it)
 VP_FIX_TABLE = HERE / 'vp_lua_fixes.tsv'  # ticket 0638 (D225): Vox Populi's own Lua fixes, by release
-VP_CLONE = Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'   # the project's clone of upstream (0638)
+# Ticket 5625: the Community-Patch-DLL clone has NO default (it was a clone in the user's own GitHub folder, which beta 9's
+# take found behind the fix table, 5569 G1a #44504): --vp-clone, else the setting C5_VP_CLONE (the tier stages pass
+# --vp-clone, take_tier.py --vp-clone), else a build that places Vox Populi's own Lua fixes is refused
+VP_CLONE_SETTING = 'C5_VP_CLONE'
 VPFIX = 'vpfix'                           # the payload folder of the fixes (beside std/ and m43/)
 # Ticket 0767: a Vox Populi release that cannot load the saves of an earlier one. {the build's VP version: (the earlier
 # version whose refusal gets the sentence, the sentence)}. Upstream 0848d52cc (#13643, in Release-5.5) adds a field to
@@ -161,6 +173,11 @@ def _load(name, path):
 
 def release_pack():
     return _load('release_pack_2602', REPO / 'tools' / 'release' / 'pack.py')
+
+
+def release_package():
+    """tools/release/package.py (ticket 5721): vp64-package.json and the package zips, after the .exe."""
+    return _load('release_package_5721', REPO / 'tools' / 'release' / 'package.py')
 
 
 def shell_manifest():
@@ -398,11 +415,26 @@ def min_vc(works):
 
 # ------------------------------------------------------------------------------------------------- staging
 
-def stage_variant(work: Work, dst: Path, notice_bytes: bytes):
+def vp_reference(work: Work, rows):
+    """Ticket 5494: the lines vpproxy.ini gets after pack=1 for the proxy's run-time check of Vox Populi's data files
+    (proxy_report.cpp VpDataLine, 5493's rule): vp_release= the release of the first version-table row whose DLL the
+    variant accepts (the manifest's x86_dlls, the tag's first) and vp_modinfo= the sorted union of the .modinfo SHA-256s
+    of every such row. '' when no such row has hashes (a 5-column table, '-' rows, a DLL in no row) or no rows are given."""
+    if not rows:
+        return ''
+    accepted = work.x86_hashes()
+    hit = [r for h in accepted for r in rows if r['sha256'] == h and r['modinfo'] not in ('', '-')]
+    if not hit:
+        return ''
+    hashes = sorted({x for r in hit for x in r['modinfo'].split(',')})
+    return f"vp_release={hit[0]['release']}\r\nvp_modinfo={','.join(hashes)}\r\n"
+
+
+def stage_variant(work: Work, dst: Path, notice_bytes: bytes, rows=()):
     dst.mkdir(parents=True)
     shutil.copyfile(work.proxy, dst / PROXY)
     shutil.copyfile(work.helper, dst / HELPER)
-    (dst / 'vpproxy.ini').write_bytes(VPPROXY_INI.encode('ascii'))
+    (dst / 'vpproxy.ini').write_bytes((VPPROXY_INI + vp_reference(work, rows)).encode('ascii'))   # 5494: + the reference
     (dst / 'VP64-LICENSE.txt').write_bytes(notices.licence_bytes())
     (dst / 'VP64-NOTICE.txt').write_bytes(notice_bytes)
     (dst / 'VP64').mkdir()
@@ -455,11 +487,11 @@ def vp_fix_rows(works, table_path, own=True):
 
 
 def _git_show(clone: Path, rev: str, path: str) -> bytes:
-    r = subprocess.run(['git', '-C', str(clone), 'show', f'{rev}:{path}'], capture_output=True)
-    if r.returncode != 0:
-        raise Refused(f'the clone {clone} has no {rev}:{path} ({r.stderr.decode("utf-8", "replace").strip()}): '
+    b = vp_releases.blob_bytes(clone, rev, path)   # ticket 5775: a damaged object ends the build
+    if b is None:
+        raise Refused(f'the clone {clone} has no {rev}:{path}: '
                       '--vp-clone names a Community-Patch-DLL clone that holds the fix commits')
-    return r.stdout
+    return b
 
 
 _OWN_FIXES = []
@@ -626,6 +658,80 @@ def run_options_verbs(variant_dir: Path, run_dir: Path):
         raise Refused(f'{exe} --write-options exit 0 but its files are missing or not UTF-8 ({e})')
 
 
+LIVE_FILE = 'options-live.tsv'                     # ticket 5722: <out>/options/<variant>/, beside the schema
+LIVE_CHECK_FILE = 'options-schema.live-check.tsv'   # the schema the server writes beside it (compared, then deleted)
+
+
+def run_options_live(variant_dir: Path, run_dir: Path):
+    """Ticket 5722: the STAGED variant's server.exe --write-options-schema <check> --write-options-live <tsv> in run_dir
+    (after run_options_verbs). The new verb is always given beside the schema verb: a server.exe older than 5722 then
+    answers exit 2 ("the options verbs take no other argument") instead of starting the game server. Returns the live
+    text (UTF-8), or None for a server.exe without the verb; Refused on any other failure, or when the schema written
+    beside it is not the options-schema.tsv of run_options_verbs."""
+    exe = variant_dir / SERVER_EXE
+    if not exe.is_file():
+        exe = variant_dir / SERVER_EXE_OLD   # run_options_verbs has refused a pack with both or neither
+    live, check = run_dir / LIVE_FILE, run_dir / LIVE_CHECK_FILE
+    try:
+        r = subprocess.run([str(exe), '--write-options-schema', str(check), '--write-options-live', str(live)],
+                           cwd=str(run_dir), capture_output=True, timeout=SERVER_TIMEOUT_S, creationflags=CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        raise Refused(f'{exe} --write-options-live did not end within {SERVER_TIMEOUT_S} s')
+    except OSError as e:
+        raise Refused(f'{exe} --write-options-live could not be started ({e})')
+    said = (r.stdout + r.stderr).decode('utf-8', 'replace').strip().splitlines()
+    if r.returncode == 2 and any('take no other argument' in s for s in said):
+        for p in (live, check):
+            if p.exists():
+                p.unlink()
+        return None
+    if r.returncode != 0:
+        raise Refused(f'{exe} --write-options-schema --write-options-live exit {r.returncode}'
+                      + (f' ({said[-1]})' if said else ''))
+    try:
+        same = check.read_bytes() == (run_dir / 'options-schema.tsv').read_bytes()
+        text = live.read_bytes().decode('utf-8')
+    except (OSError, UnicodeDecodeError) as e:
+        raise Refused(f'{exe} --write-options-live exit 0 but its files are missing or not UTF-8 ({e})')
+    if not same:
+        raise Refused(f'{exe}: the schema written beside --write-options-live differs from {run_dir / "options-schema.tsv"}')
+    check.unlink()
+    return text
+
+
+def options_live(payload: Path, works, out: Path, test_build: bool, no_live_why: str | None = None):
+    """Ticket 5722: each variant's <out>/options/<variant>/options-live.tsv (run_options_live). A server.exe without the
+    verb: a --test-build goes on with one LOUD line (the package manifest's options then carry no live and multiplayer
+    fields), a release build is refused (exit 4) unless --no-live-fields names why (no_live_why; epic 5672, the MC's
+    #54422: a hotfix built on a take older than 5722, never a beta-10 or later take). The variants must give the same
+    file. Returns the build record's entry ({'sha256': ...} or None)."""
+    texts = {v: run_options_live(payload / v, out / 'options' / v) for v in works}
+    without = [v for v, t in texts.items() if t is None]
+    if without and len(without) != len(texts):
+        raise Refused(f'the staged server.exe of {", ".join(without)} has no --write-options-live, that of the other '
+                      'variant has: one build of the server per installer')
+    if no_live_why and not without:
+        raise Refused('--no-live-fields, but the staged server.exe has --write-options-live: leave the switch out')
+    if without:
+        if no_live_why:
+            print('build_installer: LOUD: --no-live-fields: the staged server.exe has no --write-options-live (older than '
+                  f'ticket 5722), so the package manifest\'s options carry no live and multiplayer fields: {no_live_why}',
+                  flush=True)
+            return None
+        if not test_build:
+            raise Refused('the staged server.exe has no --write-options-live (ticket 5722): a release\'s package '
+                          'manifest carries every option\'s live group and multiplayer rule (a hotfix on a take older '
+                          'than 5722: --no-live-fields "<why>")')
+        print('build_installer: LOUD: the staged server.exe has no --write-options-live (older than ticket 5722): the '
+              'package manifest\'s options carry no live and multiplayer fields (a test build goes on)', flush=True)
+        return None
+    first = next(iter(texts))
+    for v, t in texts.items():
+        if t != texts[first]:
+            raise Refused(f'the {v} variant\'s server.exe gives another {LIVE_FILE} than the {first} variant\'s')
+    return {'file': LIVE_FILE, 'sha256': hashlib.sha256(texts[first].encode('utf-8')).hexdigest()}
+
+
 def offer_keys(offers) -> dict:
     """Ticket 5388: the manifest's "option_offers" {section: {key: int}} as options_schema.build_page takes them,
     {(section, key) lower case: int} ({} for None)."""
@@ -652,14 +758,20 @@ def options_page(payload: Path, works, out: Path, config: str):
         page = options_schema.build_page(schema, ini, opt_set, config, offers)
     except options_schema.SchemaError as e:
         raise Refused(f'the options page cannot be made from the staged server.exe\'s option table: {e}')
+    try:   # ticket 6121
+        options_schema.set_presets(page, option_presets.presets())
+    except (OSError, ValueError) as e:   # SchemaError is a ValueError
+        raise Refused(f'the options page\'s preset buttons cannot be made from {option_presets.HEADER.name}: {e}')
     rec = {'server_exe_sha256': {v: t[2] for v, t in texts.items()},
            'schema_sha256': hashlib.sha256(schema.encode('utf-8')).hexdigest(),
            'default_file_sha256': hashlib.sha256(ini.encode('utf-8')).hexdigest(),
            'option_set': OPTION_SET if set_file.is_file() else None,
            **({'option_offers': {f'{o.section}.{o.key}': o.offer for o in page.opts if o.offer is not None}}
               if offers else {}),   # ticket 5388
+           'presets_header_sha256': sha256_file(option_presets.HEADER),   # ticket 6121
+           'presets': {name: len(values) for _id, name, _text, values in page.presets},
            'options': len(page.opts), 'tree': options_schema.summary(page)}
-    return options_schema.pascal(page), rec
+    return options_schema.pascal(page) + [''] + options_schema.pascal_presets(page), rec
 
 
 def pr_words(prs) -> str:
@@ -849,6 +961,11 @@ def build(a):
         raise Refused('--vp-fix-table is for test builds only (--test-build): a release uses tools/installer/vp_lua_fixes.tsv')
     if a.vpui_table and not a.test_build:   # ticket 5096
         raise Refused('--vpui-table is for test builds only (--test-build): a release uses tools/installer/vpui_styles.tsv')
+    if a.no_live_fields is not None:   # epic 5672 (MC #54422)
+        if a.test_build:
+            raise Refused('--no-live-fields is for release builds only: a --test-build goes on without the fields anyway')
+        if not a.no_live_fields.strip():
+            raise Refused('--no-live-fields needs the reason ("<why>")')
     install_inc = a.install_inc
     if not (HERE / install_inc).is_file():
         raise Refused(f'--install-inc {install_inc}: no such file in {HERE}')
@@ -897,6 +1014,10 @@ def build(a):
     if not NAME_RE.match(vp_version):
         raise Refused(f'the Vox Populi version {vp_version!r} cannot name a file')
     release = a.release_name or Path(std.layout).name
+    try:   # ticket 6054: None without --rebuilt-proxy; the D162 checks above and below stay on the build that was played
+        rebuilt = rebuilt_proxy.read(a.rebuilt_proxy, a.rebuilt_proxy_dll, release, {v: w.proxy for v, w in works.items()}, a.test_build)
+    except rebuilt_proxy.Refused as e:
+        raise Refused(str(e))
     base = f'VP64-Patch-{release}-for-VP{vp_version}' + ('-TEST' if a.test_build else '')
     mvc, mvc_src, mvc_grade = min_vc(list(works.values()))
     # ticket 5096: the reference for Vox Populi's interface files of this VP release (None: the installer does not check)
@@ -909,6 +1030,10 @@ def build(a):
     # ticket 0917: the fixes of the patch's own making only when vp_own_fixes.SHIPPED and not --no-own-vp-fixes
     own_on = own_fixes_shipped() and not a.no_own_vp_fixes
     fixes = vp_fix_rows(works, a.vp_fix_table or VP_FIX_TABLE, own=own_on)
+    if fixes and not a.vp_clone:   # ticket 5625: before anything is staged; never a fallback to the user's folders
+        raise Refused(f'--vp-clone is needed: this build places Vox Populi\'s own Lua fixes of {fixes[0]} and reads '
+                      f'them from a Community-Patch-DLL clone; name it with --vp-clone CLONE (or {VP_CLONE_SETTING}); '
+                      'there is no default (ticket 5625)')
     vp_fix_notice = None
     if fixes:
         fix_release, fix_dlls, fix_files, fix_left = fixes
@@ -933,11 +1058,12 @@ def build(a):
                                   shell_config=config, inno_licence=(Path(a.iscc).parent / 'license.txt').read_text(
                                       encoding='utf-8', errors='replace') if Path(a.iscc).parent.joinpath(
                                       'license.txt').is_file() else 'Inno Setup licence: https://jrsoftware.org/files/is/license.txt\n',
-                                  deps_dir=a.deps, test_build=a.test_build, vp_fixes=vp_fix_notice)
+                                  deps_dir=a.deps, test_build=a.test_build, vp_fixes=vp_fix_notice,
+                                  rebuilt=rebuilt['binding']['notice'] if rebuilt else None)
     out.mkdir(parents=True, exist_ok=True)
     payload = out / 'payload'
     for v, w in works.items():
-        stage_variant(w, payload / v, notice_bytes)
+        stage_variant(w, payload / v, notice_bytes, rows)
     if fixes:
         stage_vpfix(payload / VPFIX, Path(a.vp_clone), fix_release, fix_dlls, fix_files)
     if not a.test_build:
@@ -949,7 +1075,16 @@ def build(a):
             if rc != 0:
                 raise Refused(f'D162: the staged {payload / v} is not the build the journeys passed on (exit {rc}): '
                               + ' | '.join(lines[-3:]))
+    rebuilt_rec = None
+    if rebuilt:   # ticket 6054: only now, after the staged check has passed on the played build
+        try:
+            rebuilt_rec = rebuilt_proxy.exchange(rebuilt, payload, lambda p, c: shell_manifest().manifest_text(
+                p, c, 'installer build, issue 2602'))
+        except rebuilt_proxy.Refused as e:
+            raise Refused(str(e))
+        print(f'build_installer: LOUD: {rebuilt_rec["says"]}', flush=True)
     optdata, opt_rec = options_page(payload, works, out, config)   # one-off 9081
+    live_rec = options_live(payload, works, out, a.test_build, a.no_live_fields)     # ticket 5722; 5672's switch
     notice_file = out / 'notice.txt'
     notice_file.write_bytes(notice_bytes)
     fix_times(payload)
@@ -980,6 +1115,7 @@ def build(a):
                   for v, w in works.items()},
         'd162': art or 'not checked (--test-build)',
         **({'art_check_waivers': waivers} if waivers else {}),   # ticket 0574 (D199)
+        **({'rebuilt_proxy': rebuilt_rec} if rebuilt_rec else {}),   # ticket 6054; works' proxy_sha256 is the played one
         'payload': [{'variant': v, 'path': rel, 'sha256': h, 'size': n} for v, rel, h, n in files],
         'payload_iss_sha256': sha256_file(inc), 'notice_sha256': sha256_file(notice_file),
         'version_table': str(a.version_table or VERSION_TABLE), 'version_table_rows': len(rows),
@@ -999,6 +1135,8 @@ def build(a):
         'vpui_check': ({'table': str(vpui_table), **vpui} if vpui else None),
         'iscc': {'path': str(a.iscc), 'sha256': iscc_sha},
         'options_page': opt_rec,   # one-off 9081: server.exe's and the schema's SHA-256, the tree the page shows
+        'options_live': live_rec,  # ticket 5722: options/<variant>/options-live.tsv's SHA-256 (None: no such verb)
+        'no_live_fields': a.no_live_fields,   # epic 5672 (MC #54422): the reason a release build has no live fields
     }
     if a.stage_only:
         record['exe'] = None
@@ -1014,6 +1152,16 @@ def build(a):
     record['exe'] = {'file': exe.name, 'sha256': eh, 'size': exe.stat().st_size}
     (out / 'SHA256SUMS.txt').write_text(f'{eh}  {exe.name}\n', encoding='ascii', newline='\n')
     (out / 'build-record.json').write_text(json.dumps(record, indent=1) + '\n', encoding='utf-8')
+    # ticket 5721 (epic 5672, D426): vp64-package.json and the two package zips (release-builds.md 37), made from what
+    # is written above; the .exe, its SHA256SUMS.txt line and the payload stay as they are (the manifest's and the
+    # zips' lines are added after the .exe's). A refusal of the package refuses the build (exit 4).
+    pkg = release_package()
+    try:
+        pkg.write_package(out)
+    except pkg.Refused as e:
+        raise Refused(f'the package manifest (tools/release/package.py): {e}')
+    except pkg.Failed as e:
+        raise Failed(f'the package manifest (tools/release/package.py): {e}')
     print(f'build_installer: OK {exe} sha256 {eh} ({exe.stat().st_size} bytes; release {release}, VP {vp_version}, '
           f'{config}, variants {"+".join(works)}{", TEST BUILD" if a.test_build else ""})')
     return 0
@@ -1033,8 +1181,10 @@ def main(argv=None):
     ap.add_argument('--iscc', default=str(ISCC), help=argparse.SUPPRESS)
     ap.add_argument('--version-table', help='test builds only: a version table instead of tools/installer/vp_releases.tsv')
     ap.add_argument('--stage-only', action='store_true', help='stage the payload and the include, compile nothing')
-    ap.add_argument('--vp-clone', default=str(VP_CLONE),
-                    help='ticket 0638: the Community-Patch-DLL clone the fixed Lua files are taken from (read only)')
+    ap.add_argument('--vp-clone', default=os.environ.get(VP_CLONE_SETTING) or None,
+                    help='ticket 0638: the Community-Patch-DLL clone the fixed Lua files are taken from (read only); '
+                         f'ticket 5625: no default: --vp-clone, else the setting {VP_CLONE_SETTING}; a build that '
+                         'places the fixes refuses without one')
     ap.add_argument('--vp-fix-table', help='test builds only: a fix table instead of tools/installer/vp_lua_fixes.tsv')
     ap.add_argument('--vpui-table', help='ticket 5096, test builds only: a table instead of tools/installer/vpui_styles.tsv')
     ap.add_argument('--no-own-vp-fixes', action='store_true',
@@ -1050,10 +1200,19 @@ def main(argv=None):
                                          'commit, named instead of --source-commit (never both)')
     ap.add_argument('--source-dll-commit', help='D261: the commit named for the 64-bit DLL (default: --source-commit, '
                                                 'or with --source-tag the tag)')
+    ap.add_argument('--no-live-fields', metavar='WHY',
+                    help='epic 5672 (MC #54422): a release build whose staged server.exe predates ticket 5722 goes on '
+                         'without the live and multiplayer fields (LOUD; the reason goes into build-record.json and '
+                         'vp64-package.json); for a hotfix on an older take only, never a beta-10 or later take')
     ap.add_argument('--art-check-waiver', nargs=2, action='append', metavar=('VARIANT', 'REASON'),
                     help='ticket 0574 (D199): record a failing D162 art-check of VARIANT (m43 only) as waived; '
                          'REASON must name the decision (e.g. "D199: ..."); written into the build record; used only '
                          'on the MC\'s word')
+    ap.add_argument('--rebuilt-proxy', nargs=2, metavar=('BINDING', 'DECISION'),
+                    help='ticket 6054: after the D162 checks have passed on the played build, exchange the proxy for one built again, '
+                         'for the one pair of hashes the binding file names (rebuilt_proxy.py); used only on the MC\'s word')
+    ap.add_argument('--rebuilt-proxy-dll', nargs=2, action='append', metavar=('VARIANT', 'DLL'),
+                    help='with --rebuilt-proxy: the proxy built again, once for every variant of this build')
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:

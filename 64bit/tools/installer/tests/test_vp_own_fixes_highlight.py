@@ -7,8 +7,8 @@ in EUI's store), a later off is kept, and the tooltip loses its crash warning. O
     python -X utf8 tools/installer/tests/test_vp_own_fixes_highlight.py -v      (plain python: lupa is in the user site)
 
 Not `python -I`: lupa (the Lua 5.1 VM for Python) is in the user site; a missing lupa is a failure, not a skip. The
-release tests read Vox Populi's files from the Community-Patch-DLL clone (C5_VP_CLONE, default
-~/Documents/GitHub/Community-Patch-DLL), read only; a missing clone or tag is a failure too.
+release tests read Vox Populi's files from the Community-Patch-DLL clone (C5_VP_CLONE, no default
+since ticket 5625), read only; a missing clone or tag is a failure too.
 
 What the Lua tests prove: EUI's store (Modding.OpenUserData) is a stand-in: a table shared by both files, as the game
 shares the one database `ModUserData/Enhanced User Interface Options-1.db`; SetValue of a boolean stores 1 or 0 as the
@@ -35,9 +35,11 @@ sys.path.insert(0, str(INST))
 import vp_own_fixes  # noqa: E402
 import vp_lua_fixes  # noqa: E402
 
-CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'))
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 IDS = ('highlight-bonuses-cityview', 'highlight-bonuses-options', 'highlight-bonuses-text')
 FIX = {i: vp_own_fixes.by_id(i, 'Release-5.5.1') for i in IDS}
+# ticket 6022: the city view's change shares its file's row with upstream #13932's: the row's fix is the joined one
+ROW_IDS = ('highlight-bonuses-cityview+eui-courthouse',) + IDS[1:]
 KEY, MARK = 'HighlightBuildingBonuses', 'VP64HighlightBuildingBonusesOnce'
 
 (CV_OLD, CV_NEW), = FIX['highlight-bonuses-cityview']['edits']
@@ -175,11 +177,12 @@ class TestOnTheRelease(unittest.TestCase):
     def test_only_release_551_has_the_rows(self):
         for i in IDS:
             self.assertEqual([f['release'] for f in vp_own_fixes.OWN_FIXES if f['id'] == i], ['Release-5.5.1'], i)
+        for i in ROW_IDS:
             self.assertEqual([r['release'] for r in self.table if r.get('own') == i], ['Release-5.5.1'], i)
 
     def test_fixed_files_are_the_tables_and_only_the_edits_differ(self):
-        for i in IDS:
-            fix = FIX[i]
+        for i in ROW_IDS:
+            fix = vp_own_fixes.by_id(i, 'Release-5.5.1')
             with self.subTest(fix=i):
                 blob = git_show(fix['release'], fix['path'])
                 fixed = vp_own_fixes.apply(fix, blob)
@@ -196,16 +199,16 @@ class TestOnTheRelease(unittest.TestCase):
                 self.assertEqual(back, blob.decode())
 
     def test_the_rows_go_where_the_installer_places_them(self):
-        rows = {r['own']: r for r in self.table if r.get('own') in IDS}
-        self.assertEqual(rows['highlight-bonuses-cityview']['mod'], '(3a) VP - EUI Compatibility Files')
-        self.assertEqual(rows['highlight-bonuses-cityview']['ui'], 'CityView.lua')   # the modpack's UI copy too
+        rows = {r['own']: r for r in self.table if r.get('own') in ROW_IDS}
+        self.assertEqual(rows[ROW_IDS[0]]['mod'], '(3a) VP - EUI Compatibility Files')
+        self.assertEqual(rows[ROW_IDS[0]]['ui'], 'CityView.lua')   # the modpack's UI copy too
         self.assertIn(rows['highlight-bonuses-options']['mod'], vp_own_fixes.GAME_FOLDERS)
         self.assertEqual(rows['highlight-bonuses-text']['mod'], vp_own_fixes.MYGAMES_TEXT)
 
     def test_the_lua_files_compile(self):
         comp = lupa51.LuaRuntime().eval('function(s, n) local f, e = loadstring(s, "=" .. n); return f ~= nil, e end')
-        for i in IDS[:2]:
-            fix = FIX[i]
+        for i in ROW_IDS[:2]:
+            fix = vp_own_fixes.by_id(i, 'Release-5.5.1')
             ok, err = comp(vp_own_fixes.apply(fix, git_show(fix['release'], fix['path'])).decode('utf-8'), i)
             self.assertTrue(ok, f'{i}: the fixed file does not compile under Lua 5.1: {err}')
 

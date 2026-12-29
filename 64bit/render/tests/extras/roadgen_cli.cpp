@@ -11,7 +11,8 @@
 // --jitter N: style (c)'s pass-point offset, and in style line lineJitter (ticket 4940 part 1b; not given: 0 for line).
 // Ticket 0807: --conn-road-width S, --conn-rail-width S (1 .. 2), --conn-road-lanes, --conn-rail-lanes: the city
 // connections' look (LayoutOptions::connectionWidth / connectionLanes); --plain-connections: the connection plots drawn
-// in the plain bands (the comparison: no connection look).
+// in the plain bands (the comparison: no connection look). Ticket 5853: --conn-road-look N, --conn-rail-look N (0..7): a
+// RoadConnectionLook / RailConnectionLook value whole, as the server sets it (LayoutOptions::connectionLaneHalf / Centre too).
 // Ticket 0979: --albedo FILE.dds: the pillaged bands' rubble stamps masked by the silhouette of that route albedo's alpha
 // (LayoutOptions::rubble, as server.exe reads it from the install); without it the stamps have the keep-outs alone.
 // --rubble-cell N, --rubble-alpha A (given before --albedo): the silhouette's cell size and alpha threshold instead of
@@ -335,6 +336,17 @@ int main(int argc, char** argv)
         else if (a == "--conn-rail-width") o.connectionWidth[1] = static_cast<float>(std::atof(next().c_str()));
         else if (a == "--conn-road-lanes") o.connectionLanes[0] = true;
         else if (a == "--conn-rail-lanes") o.connectionLanes[1] = true;
+        else if (a == "--conn-road-look" || a == "--conn-rail-look") {
+            // ticket 5853: a RoadConnectionLook / RailConnectionLook value 0..7 whole (srvextras::ConnectionLookOf's table,
+            // the lanes' shape included: 7 two lanes as wide as 5's with 4's gap)
+            const int k = a == "--conn-road-look" ? 0 : 1, v = std::atoi(next().c_str());
+            static const float kW[8] = {1.0f, 1.25f, 1.5f, 1.75f, 1.0f, 1.5f, 1.75f, 1.4f};
+            if (v < 0 || v > 7) return std::fprintf(stderr, "usage: %s 0..7\n", a.c_str()), 2;
+            o.connectionWidth[k] = kW[v];
+            o.connectionLanes[k] = v >= 4;
+            o.connectionLaneHalf[k] = v == 7 ? 3.0f / 7.0f : kLaneHalf;
+            o.connectionLaneCentre[k] = v == 7 ? 4.0f / 7.0f : kLaneCentre;
+        }
         else if (a == "--plain-connections") plainConnections = true;
         else if (a == "--river-gap") o.riverGap = static_cast<float>(std::atof(next().c_str()));   // ticket 5241
         else if (a == "--clearance") clearancePath = next();   // ticket 4936
@@ -640,6 +652,10 @@ int main(int argc, char** argv)
         }
         if (!writeFile(linesOut, b)) return fail("cannot write " + linesOut);
     }
-    if (empty && o.connect == Connect::Tidy) return fail("the network has " + std::to_string(empty) + " empty faces");
+    // ticket 5759: under Tidy an edge the ring rule left out may be drawn again for a city connection (Network::reopened),
+    // and each can close a face: at most that many (ticket 5853: the huge table has 19 since 5759, which failed this check)
+    if (empty > net.reopened && o.connect == Connect::Tidy)
+        return fail("the network has " + std::to_string(empty) + " empty faces, more than its " + std::to_string(net.reopened) +
+                    " reopened edges");
     return 0;
 }

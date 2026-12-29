@@ -43,6 +43,7 @@
 // TestTornFree, ticket 0690).
 #include <windows.h>
 #include "cut_tap.h"
+#include "log_lines.h"   // ticket 5949: how many lines this module may write
 #include "shell_exe.h"
 #include <math.h>
 #include <stdarg.h>
@@ -94,7 +95,7 @@ static bool g_offPublished;        // render thread: OFF published with no worke
 
 // ---- the worker's state ------------------------------------------------------------------------------------------------
 static bool g_init, g_dead, g_checked, g_patternsOk;
-static uint32_t g_logs;
+static vplines::ModuleLog g_lines = { "cut_tap", 4000 };
 static char g_lastLoud[256]; static uint32_t g_loudRepeat;
 static wchar_t g_dir[MAX_PATH];
 static uint32_t g_pollMs = 500, g_settlePolls = 2;
@@ -124,7 +125,7 @@ static unsigned char* g_poolBuf; static uint32_t g_poolCap, g_poolBytes;
 static uint32_t g_samplesX, g_samplesY; static float g_ox, g_oy;
 static uint32_t g_pooled;
 
-#define CLOG(...) do { void (*lg_)(const char*, ...) = g_log; if (lg_ && g_logs < 4000) { g_logs++; lg_(__VA_ARGS__); } } while (0)
+#define CLOG(...) do { void (*lg_)(const char*, ...) = g_log; if (g_lines.Ordinary(lg_)) lg_(__VA_ARGS__); } while (0)
 
 static int64_t Qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
 
@@ -134,8 +135,7 @@ static void Loud(const char* fmt, ...)
 	va_list ap; va_start(ap, fmt); _vsnprintf_s(b, _TRUNCATE, fmt, ap); va_end(ap);
 	if (!strcmp(b, g_lastLoud) && (++g_loudRepeat % 1000) != 0) return;
 	if (strcmp(b, g_lastLoud)) { strncpy_s(g_lastLoud, b, _TRUNCATE); g_loudRepeat = 0; }
-	void (*lg)(const char*, ...) = g_log;
-	if (lg) lg("cut_tap: LOUD: %s", b);
+	if (!g_lines.Loud(g_log, (double)GetTickCount64(), "cut_tap: LOUD: %s", b)) g_lastLoud[0] = 0;   // left out by the bound: said again at its next occurrence
 }
 
 // ---- guarded reads (forest_tap.cpp: a loop under SEH, never memcpy on a wild address) -----------------------------------
@@ -417,6 +417,7 @@ static void Fail(uint32_t fail, const char* why, bool forGood)
 	}
 	else if (!g_img) g_state = VPCUT_FAILED;   // nothing published yet: the reader has no grid (a READY later replaces it)
 	Publish();
+	if (forGood) g_lines.OffForGood();
 	Loud("FAILED (%u): %s%s", fail, g_why, forGood ? " - DISABLED for the life of the process" : " (this image; the last one stays)");
 }
 
@@ -831,6 +832,7 @@ void CutTap_OnPresent(const CutTapEnv& env)
 
 void CutTap_Shutdown(const char* why)
 {
+	g_lines.End(g_log);
 	// Nothing of the tap depends on the device: the worker and the published image stay.
 	if (g_workerStarted) CLOG("cut_tap: composite resources released (%s): the worker goes on", why ? why : "?");
 }

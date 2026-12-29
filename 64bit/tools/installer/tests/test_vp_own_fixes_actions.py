@@ -6,8 +6,8 @@ the same buttons as the release's loop. Own code (GPL-3.0-or-later), impl-0918, 
     python -X utf8 tools/installer/tests/test_vp_own_fixes_actions.py -v     (plain python: lupa is in the user site)
 
 Not `python -I`: lupa (the Lua 5.1 VM for Python, a test dependency since issue 0146) is in the user site; a missing
-lupa is a failure, not a skip. The release's file is read from the Community-Patch-DLL clone (C5_VP_CLONE, default
-~/Documents/GitHub/Community-Patch-DLL, tag Release-5.5), read only; a missing clone or tag is a failure too.
+lupa is a failure, not a skip. The release's file is read from the Community-Patch-DLL clone (C5_VP_CLONE, no default
+since ticket 5625, tag Release-5.5), read only; a missing clone or tag is a failure too.
 
 What the Lua tests prove: the whole UpdateUnitActions function as the release has it and as the fix makes it (its text
 cut from the file, run under Lua 5.1 against stand-ins of the game and the UI) shows the same buttons in the same order,
@@ -36,7 +36,7 @@ sys.path.insert(0, str(INST))
 import vp_own_fixes  # noqa: E402
 import vp_lua_fixes  # noqa: E402
 
-CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'))
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 FIX = vp_own_fixes.by_id('unitpanel-actions')
 SORT = vp_own_fixes.by_id('unitpanel-sort')
 

@@ -128,7 +128,7 @@ struct FightEndScene
 	Target t;
 	c5r::heightfield::HeightGrid g;
 	UnitsCamera cam;
-	explicit FightEndScene(EnvOpener env) : h(std::move(env)), g(Grid())
+	explicit FightEndScene(EnvOpener env, const UnitsOptions& o = UnitsOptions()) : h(std::move(env), o), g(Grid())
 	{
 		h.port.players = {Player(0, 3, 5, 0), Player(1, 3, 5, 0)};
 		h.u->poll();
@@ -307,15 +307,21 @@ bool CaseFightEndDeadEntry()
 	EXPECT(fortified && defended);
 	// wait for 2001's figure 1 in its fidget (state 3), at most 10 minutes of frames: B's choreography asks combat ready of
 	// that figure (the others of its side run to meet the attackers: 3 -> 4, no dead entry)
+	// 5596 (CombatParams::striker_own_target, W357c 2026-12-15): the struck figure takes the death, so A's two deaths
+	// are figures it struck and the list of 2001's figures after A is another one. Which entry B asks combat ready, and
+	// which runs to meet the attackers (3 -> 4), comes from the choreography; with the fixed seed: entry 7 (in its fidget
+	// at wait frame 617; asked 1600 in B), not entry 8 (the first in its fidget, 475; it runs in B) nor 1 and 2 (never
+	// struck in A: their fortify loop, 22, never fidgets). Main's entry 1 (fidget at 3235) before 5596.
+	const size_t kFig = 7;
 	int waited = 0;
 	bool fidget = false;
 	for(; waited < 30 * 600 && !fidget; ++waited)
 	{
 		s.draw();
 		const std::vector<int32_t> st = FigureStates(*s.h.probe, 1, 2001);
-		fidget = st.size() > 1 && st[1] == 3;
+		fidget = st.size() > kFig && st[kFig] == 3;
 	}
-	printf("fightend_dead_entry: 2001's figure 1 in its fidget after %d frames: %d\n", waited, fidget ? 1 : 0);
+	printf("fightend_dead_entry: 2001's figure %zu in its fidget after %d frames: %d\n", kFig, waited, fidget ? 1 : 0);
 	EXPECT(fidget);
 	// B: 1001 attacks 2001 again, which retaliates and kills most of 1001's figures (90 damage) and loses none (20 stays):
 	// its figures are asked combat ready (1600) for their counter strikes, the one in its fidget among them
@@ -325,12 +331,12 @@ bool CaseFightEndDeadEntry()
 	          (uint16_t)((kFightFlags & ~SrvFeed::kCombatAttackerAdvances) | SrvFeed::kCombatDefenderRetaliates), 4502, 90, 20);
 	b.events.push_back(Ev(7, SrvFeed::kUnitSetDamage, 0, 1001, 90, 0));
 	s.h.u->feed(b);
-	bool entered8 = false;   // figure 1 in ENTER_COMBAT_READY (8) during B
+	bool entered8 = false;   // that figure in ENTER_COMBAT_READY (8) during B
 	for(frames = 0; frames < 30 * 20 && s.logLine("fight end (5117): seq 6 ").empty(); ++frames)
 	{
 		s.draw();
 		const std::vector<int32_t> st = FigureStates(*s.h.probe, 1, 2001);
-		entered8 = entered8 || (st.size() > 1 && st[1] == 8);
+		entered8 = entered8 || (st.size() > kFig && st[kFig] == 8);
 	}
 	EXPECT(entered8);
 	const size_t repairs = s.h.probe->animRunner() ? s.h.probe->animRunner()->deadEntryRepairs() : 0;

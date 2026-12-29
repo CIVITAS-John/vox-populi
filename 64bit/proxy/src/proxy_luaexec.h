@@ -14,9 +14,14 @@ struct lua_State;
 namespace ProxyLuaExec
 {
 // One poll of the channel. Called on the game-core thread at the top of every proxied ICvGame1::Update, BEFORE the
-// call is forwarded to the server (worker 2502 owns that hook). Cheap when idle: an enable check every 2 s until the
-// channel is on, then one WaitForSingleObject(0) per call.
+// call is forwarded to the server (worker 2502 owns that hook). Cheap when idle: an enable check every 2 s (ticket 5954:
+// not even that while the log's writer thread looks) until the channel is on, then one WaitForSingleObject(0) per call.
 void Poll();
+
+// Ticket 5954: EnabledLook makes one look at <cache>/luaexec.enabled for Poll, until it was found; one thread only (the
+// log's writer thread, every 0.5 s); no lock, no log line. LooksElsewhere(true): Poll makes no look of its own.
+void EnabledLook();
+void LooksElsewhere(bool on);
 
 // Creates the persistent engine Lua thread the channel runs chunks on, once per load of the proxy. Must be called
 // on the engine's MAIN thread at database load (the moment the DLL's MemoryDiagnostics::GetProbeLuaState() creates

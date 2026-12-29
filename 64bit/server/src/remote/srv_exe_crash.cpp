@@ -4,14 +4,18 @@
 // report.txt with the sections [failure] (stage exe-crash, code, details, server.log's last FAILED or LOUD line, issue
 // 0186), [patch], [hashes], [session], [exe], [mods], [system], [attachments], [server minidump], [left out]; the logs'
 // tails (*.tail.txt, 64 KB each) and small text files copied whole; every text scrubbed of the profile folder, the user
-// and computer names and SteamID64s. The scrub and the FAILED/LOUD line follow proxy_report.cpp's rules (same project,
+// and computer names and SteamID64s, then of e-mail and IP addresses and short Steam ids (ticket 6042: clean_text.h, the
+// proxy's own header). The scrub and the FAILED/LOUD line follow proxy_report.cpp's rules (same project,
 // GPL-3.0-or-later); the proxy's code is not linked here (x86 VC9 STL settings, the EXE-only mask reads).
 #include "srv_exe_crash.h"
 // ticket 4966: the build the report names; by path, so every test builder of this file finds it without a new /I
 #include "../../../exebuild/include/vp_exe_build.h"
+#include "../../../proxy/src/clean_text.h"   // ticket 6042: the bug report zip's cleaning, as the proxy's report (header only)
 #include "../../../shell/common/vp_overlays.h"   // ticket 0877: RTSS and the known overlays (header only, by path)
 #include "../../../shell/common/vp_adapters.h"   // ticket 0942: the DXGI adapters and each process's (header only, by path)
+#include "../../../shell/common/vp_release_name.h"   // ticket 5829: the VP64 release in VP64-NOTICE.txt (header only)
 #include "../../../shell/common/vp_build_origin.h"   // ticket 0953: "DLL build: official | local (...)" (header only)
+#include "../../../shell/common/vp_data_line.h"   // ticket 5938: the "Vox Populi data:" line, as the proxy's (header only)
 #include "../../../shell/common/vp_native_machine.h"   // ticket 5365: the native machine (IsWow64Process2; header only)
 #include <windows.h>
 #include <ctype.h>
@@ -19,6 +23,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -196,7 +201,7 @@ std::string Scrub(const std::string& text)
 		s = ReplaceAll(s, U8(v), subst[k], true);
 		s = ReplaceAll(s, ToCp(v, CP_ACP), subst[k], true);
 	}
-	return ScrubSteamIds(s);
+	return CleanText::CleanPersonal(ScrubSteamIds(s), false);   // ticket 6042
 }
 
 bool WordCharA(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
@@ -660,7 +665,8 @@ std::string SinceText(double t, double tEnd, const char* what, bool exeCrash)
 }
 
 // Writes the report folder; *dir = the folder (or "" when none could be made). Lines for server.log go to SrvLog.
-bool WriteReport(const Crash& c, std::wstring* dir)
+// Ticket 6042: it may throw (no memory); WriteReport below catches that. A file there is no memory for is left out by name.
+bool WriteReportFiles(const Crash& c, std::wstring* dir)
 {
 	dir->clear();
 	SYSTEMTIME t;
@@ -745,31 +751,38 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 	std::string serverLine;
 	for(size_t i = 0; i < tails.size(); ++i)
 	{
-		std::string text;
-		bool cut = false;
-		const bool serverLog = _wcsicmp(BaseOf(tails[i]).c_str(), L"server.log") == 0;
-		if(!ReadCapped(tails[i], kTailBytes, text, &cut, &err))
+		try
 		{
-			attached.push_back(Scrub(Fmt("(not attached: %s cannot be read, error %lu)", U8(tails[i]).c_str(), err)));
+			std::string text;
+			bool cut = false;
+			const bool serverLog = _wcsicmp(BaseOf(tails[i]).c_str(), L"server.log") == 0;
+			if(!ReadCapped(tails[i], kTailBytes, text, &cut, &err))
+			{
+				attached.push_back(Scrub(Fmt("(not attached: %s cannot be read, error %lu)", U8(tails[i]).c_str(), err)));
+				if(serverLog)
+					serverLine = Fmt("(server.log cannot be read, error %lu)", err);
+				continue;
+			}
+			const std::string scrubbed = Scrub(text);
 			if(serverLog)
-				serverLine = Fmt("(server.log cannot be read, error %lu)", err);
-			continue;
+			{
+				serverLine = LastFailureLine(scrubbed, kFailLineMax);
+				if(serverLine.empty())
+					serverLine = Fmt("(none in the last %u KB of server.log)", (unsigned)(kTailBytes / 1024));
+			}
+			std::wstring nm = (!composite.empty() && i == 0 ? std::wstring(L"shell_composite.log") : BaseOf(tails[i])) + L".tail.txt";
+			if(GetFileAttributesW((d + L"\\" + nm).c_str()) != INVALID_FILE_ATTRIBUTES)
+				nm = Acp(Fmt("%u-", (unsigned)i)) + nm;
+			if(WriteAll(d + L"\\" + nm, scrubbed, &err))
+				attached.push_back(Scrub(Fmt("%s: the last %u KB of %s", U8(nm).c_str(), (unsigned)(kTailBytes / 1024),
+				                             U8(tails[i]).c_str())));
+			else
+				SrvLog("%s: report: %s could not be written (error %lu)", tag, U8(nm).c_str(), err);
 		}
-		const std::string scrubbed = Scrub(text);
-		if(serverLog)
+		catch(const std::exception&)
 		{
-			serverLine = LastFailureLine(scrubbed, kFailLineMax);
-			if(serverLine.empty())
-				serverLine = Fmt("(none in the last %u KB of server.log)", (unsigned)(kTailBytes / 1024));
+			attached.push_back(Scrub(Fmt("(not attached: %s: not enough memory)", U8(tails[i]).c_str())));   // ticket 6042
 		}
-		std::wstring nm = (!composite.empty() && i == 0 ? std::wstring(L"shell_composite.log") : BaseOf(tails[i])) + L".tail.txt";
-		if(GetFileAttributesW((d + L"\\" + nm).c_str()) != INVALID_FILE_ATTRIBUTES)
-			nm = Acp(Fmt("%u-", (unsigned)i)) + nm;
-		if(WriteAll(d + L"\\" + nm, scrubbed, &err))
-			attached.push_back(Scrub(Fmt("%s: the last %u KB of %s", U8(nm).c_str(), (unsigned)(kTailBytes / 1024),
-			                             U8(tails[i]).c_str())));
-		else
-			SrvLog("%s: report: %s could not be written (error %lu)", tag, U8(nm).c_str(), err);
 	}
 
 	// small text files copied whole: vpproxy.ini, the pack's manifest, the options file, server.cfg, and the proxy's
@@ -790,22 +803,31 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 		copies.push_back(crashRecord);
 	for(size_t i = 0; i < copies.size(); ++i)
 	{
-		std::string text;
-		bool cut = false;
-		if(!ReadCapped(copies[i], kCopyMax, text, &cut, &err))
+		try
 		{
-			attached.push_back(Scrub(Fmt("(not attached: %s cannot be read, error %lu)", U8(copies[i]).c_str(), err)));
-			continue;
+			std::string text;
+			bool cut = false;
+			if(!ReadCapped(copies[i], kCopyMax, text, &cut, &err))
+			{
+				attached.push_back(Scrub(Fmt("(not attached: %s cannot be read, error %lu)", U8(copies[i]).c_str(), err)));
+				continue;
+			}
+			if(!cut)
+				CleanText::ToUtf8Bytes(&text, CleanText::Utf16Form(text));   // ticket 6042: the scrub does not see UTF-16
+			if(copies[i] == crashRecord)
+				crashRecordText = Scrub(text);
+			std::wstring nm = BaseOf(copies[i]);
+			if(GetFileAttributesW((d + L"\\" + nm).c_str()) != INVALID_FILE_ATTRIBUTES)
+				nm = Acp(Fmt("%u-", (unsigned)i)) + nm;
+			if(WriteAll(d + L"\\" + nm, Scrub(text), &err))
+				attached.push_back(Scrub(U8(nm) + ": a copy of " + U8(copies[i]) + (cut ? " (its last 256 KB)" : "")));
+			else
+				SrvLog("%s: report: a copy of %s could not be written (error %lu)", tag, U8(nm).c_str(), err);
 		}
-		if(copies[i] == crashRecord)
-			crashRecordText = Scrub(text);
-		std::wstring nm = BaseOf(copies[i]);
-		if(GetFileAttributesW((d + L"\\" + nm).c_str()) != INVALID_FILE_ATTRIBUTES)
-			nm = Acp(Fmt("%u-", (unsigned)i)) + nm;
-		if(WriteAll(d + L"\\" + nm, Scrub(text), &err))
-			attached.push_back(Scrub(U8(nm) + ": a copy of " + U8(copies[i]) + (cut ? " (its last 256 KB)" : "")));
-		else
-			SrvLog("%s: report: a copy of %s could not be written (error %lu)", tag, U8(nm).c_str(), err);
+		catch(const std::exception&)
+		{
+			attached.push_back(Scrub(Fmt("(not attached: %s: not enough memory)", U8(copies[i]).c_str())));   // ticket 6042
+		}
 	}
 
 	// *.dmp of the run folder: named, never copied (MC #577, issue 3523)
@@ -869,6 +891,7 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 		r += std::string("server: ") + id + "\n";
 	}
 	r += "proxy folder: " + U8(c.proxyDir) + " (" + c.proxyDirHow + ")\n";
+	r += VpReleaseName::FolderLine(c.proxyDir);   // ticket 5829: the VP64 release; no line without a notice to read
 	r += "\n[hashes] (SHA-256 found; expected: see manifest.json among the attachments)\n";
 	{
 		struct H
@@ -888,7 +911,17 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 		for(size_t i = 0; i < sizeof(hs) / sizeof(hs[0]); ++i)
 		{
 			r += std::string(hs[i].label) + ": " + U8(hs[i].path) + "\n";
-			r += "  found:    " + (hs[i].path.empty() ? std::string("(no path)") : Sha256File(hs[i].path)) + "\n";
+			std::string found = "(no path)";
+			try
+			{
+				if(!hs[i].path.empty())
+					found = Sha256File(hs[i].path);
+			}
+			catch(const std::exception&)
+			{
+				found = "(not enough memory)";   // ticket 6042: its read buffer is 1 MB
+			}
+			r += "  found:    " + found + "\n";
 		}
 	}
 	r += "\n[session]\n";
@@ -917,9 +950,23 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 		else
 			r += "the EXE was still running when this report was written; the proxy ends it when it sees the server gone\n";
 	}
-	r += c.exeCrash ? "\n[mods]\n(not read: the server writes this report after the EXE ended; Lua.log among the attachments "
+	r += "\n[mods]\n";
+	{
+		// ticket 5938: the line of every report of the proxy, from the same source; the reference is the installer's in vpproxy.ini
+		// (no file or no key: "not checked")
+		std::string ini, release, modinfo;
+		bool cut = false;
+		DWORD iniErr = 0;
+		if(ReadCapped(ProxyIni(c.proxyDir), kCopyMax, ini, &cut, &iniErr))
+		{
+			IniValue(ini, "vp_release", &release);
+			IniValue(ini, "vp_modinfo", &modinfo);
+		}
+		r += VpData::Line(c.proxyDir, release, modinfo) + "\n";
+	}
+	r += c.exeCrash ? "(not read: the server writes this report after the EXE ended; Lua.log among the attachments "
 	                  "names the mods the game loaded)\n"
-	                : "\n[mods]\n(not read: the server writes this report; Lua.log among the attachments names the mods the "
+	                : "(not read: the server writes this report; Lua.log among the attachments names the mods the "
 	                  "game loaded)\n";
 	// ticket 0953 (D338): the first line of [system], from the pack's manifest beside server.exe (attached above)
 	r += "\n[system]\n" + VpBuildOrigin::FileLine(ServerDir() + L"\\manifest.json") + SystemText();
@@ -944,8 +991,9 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 		               "(not in this folder; the same rules as above apply to that minidump).\n",
 		               U8(run).c_str()));
 	r += "\n[left out]\n"
-	     "Your Steam id, computer name and Windows user name (every path is written relative to %USERPROFILE%), your\n"
-	     "saves, any dump of the game's own process, and the server's minidump (named above, not copied).\n";
+	     "Your Steam id, computer name and Windows user name (every path is written relative to %USERPROFILE%), e-mail and\n"
+	     "IP addresses where the patch recognises them (one that looks like a version number may stay), your saves, any dump\n"
+	     "of the game's own process, and the server's minidump (named above, not copied). Steam names are not taken out.\n";
 	if(!WriteAll(d + L"\\report.txt", Crlf(Scrub(r)), &err))
 	{
 		SrvLog("%s", Scrub(Fmt("%s: report: FAILED: %s\\report.txt could not be written (error %lu)", tag, U8(d).c_str(),
@@ -955,6 +1003,33 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 	SrvLog("%s", Scrub(Fmt("%s: report: written to %s (report.txt and %u attachment line(s))", tag, U8(d).c_str(),
 	                       (unsigned)attached.size())).c_str());
 	return true;
+}
+
+// WriteReportFiles without its exceptions: the game has crashed, and the player's popup follows whatever happened here. When
+// there was no memory for report.txt, a short one is written: fixed words, the stage and the code, nothing to clean.
+bool WriteReport(const Crash& c, std::wstring* dir)
+{
+	try
+	{
+		return WriteReportFiles(c, dir);
+	}
+	catch(const std::exception&)
+	{
+	}
+	try
+	{
+		SrvLog("%s: report: LOUD: not enough memory for the whole report", c.exeCrash ? "exe-crash" : c.stage.c_str());
+		DWORD err = 0;
+		return !dir->empty() &&
+		       WriteAll(*dir + L"\\report.txt",
+		                Fmt("VP64 error report (Vox Populi 64-bit patch)\r\nwritten by the 64-bit server\r\n\r\n[failure]\r\nstage: %s\r\n"
+		                    "code: 0x%08X %s\r\n\r\nThere was not enough memory for the rest of this report.\r\n",
+		                    c.exeCrash ? "exe-crash" : c.stage.c_str(), c.code, c.name), &err);
+	}
+	catch(const std::exception&)
+	{
+		return false;
+	}
 }
 
 // vp64helper.exe popup --report "<dir>" --options "<vpproxy.ini>", detached, out of a job when the job allows it (as

@@ -628,10 +628,15 @@ void ForestScene::readTable(const char* why)
 		applyAll(why);
 }
 
+bool ForestScene::tableFitsField() const
+{
+	return m_grid && m_haveTable && c5h::gridFitsMap(*m_grid, m_w, m_h);
+}
+
 bool ForestScene::applyPlot(uint32_t idx)
 {
-	if(!m_haveTable || idx >= m_rec.size() || !m_w)
-		return false;
+	if(!m_haveTable || idx >= m_rec.size() || !m_w || !tableFitsField())
+		return false;   // 5837: a patch of a table held for its field waits for it as the snapshot does (applyAll)
 	const int32_t x = (int32_t)(idx % m_w), y = (int32_t)(idx / m_w);
 	const SrvFeed::PlotRecord& r = m_rec[idx];
 	c5f::PlotInput p;
@@ -676,6 +681,21 @@ void ForestScene::applyAll(const char* why)
 	dropAll();
 	if(!m_haveTable || !m_ids.resolved)
 		return;
+	if(!tableFitsField())
+	{   // Ticket 5837 (trees.md 12.7): a new load's plot table comes some seconds before its field. Its records on the last
+		// load's grid were plots outside that world (a bigger map: one LOUD line per plot, 192 on Tiny -> Huge) or plots
+		// under the wrong heights (any other), all made again at the field. So they wait for it: the last load's trees are
+		// gone (dropAll above, as before), none of the new map's is built, marked or made ahead until onField.
+		tablesHeld++;
+		if(!m_heldSaid || m_heldTableGen != m_tableGen || m_heldLoadSeq != m_loadSeq)
+			RNote("forest: the plot table (%ux%u, generation %u) is not of the field's map (grid %ux%u, wrap %d, load %u): a new load's "
+			      "table ahead of its field; its records wait for that field (ticket 5837)",
+			      m_w, m_h, m_tableGen, m_grid ? m_grid->mapW : 0u, m_grid ? m_grid->mapH : 0u, m_grid ? (int)m_grid->wrapX : 0, m_loadSeq);
+		m_heldSaid = true;
+		m_heldTableGen = m_tableGen;
+		m_heldLoadSeq = m_loadSeq;
+		return;
+	}
 	const int64_t a0 = recordsAdded;
 	for(uint32_t i = 0; i < (uint32_t)m_rec.size(); i++)
 		applyPlot(i);

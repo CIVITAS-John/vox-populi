@@ -40,6 +40,7 @@
 //                            at thousands of Presents a second, so a reader started later sees both sides of it)
 // The kill switch is shadow_tap=0 (Config of shell_composite.cpp, re-read when the ini changes).
 #include "shadow_tap.h"
+#include "log_lines.h"   // ticket 5949: how many lines this module may write
 #include "exe_camera.h"
 #include "unit_filter.h"   // ticket 4785: UnitFilter_UnitMaskDropLatched (the slot flag VPSHD_SLOT_UNIT_MASK_DROPPED)
 #include <dxgi1_2.h>
@@ -123,9 +124,9 @@ static uint32_t g_unresolved;
 static uint32_t g_lastGridSeq, g_loadSeq;
 static uint64_t g_copies;
 static double g_copyMs, g_copyMsMax, g_winMs, g_winMax; static uint32_t g_winN;
-static uint32_t g_missed, g_faults, g_descChanges, g_verifyCount, g_verifyDiffer, g_loudLogs;
+static uint32_t g_missed, g_faults, g_descChanges, g_verifyCount, g_verifyDiffer;
 static void (*g_log)(const char*, ...);
-static uint32_t g_logs;
+static vplines::ModuleLog g_lines = { "shadow_tap", 600 };
 static double g_qpcMs;
 static wchar_t g_dir[MAX_PATH];
 static uint32_t g_failFrames = 30, g_verifyEvery;
@@ -154,7 +155,8 @@ static const char* kTestNames[] = { "", "ok3", "ok2", "ok1", "ok0", "nullhandle"
 	"fault", "descchange", "descbad", "lost", "nanmatrix", "badstrength", "qchange0" };
 static const char* kFailNames[] = { "NONE", "PATTERN", "HANDLE", "DESC", "SHARED", "EXCEPTION", "VIEWS", "KILLED", "VERSION", "QUALITY" };
 
-#define SLOG(...) do { if (g_log && g_logs < 600) { g_logs++; g_log(__VA_ARGS__); } } while (0)
+#define SLOG(...) do { if (g_lines.Ordinary(g_log)) g_log(__VA_ARGS__); } while (0)
+#define SLOUD(...) g_lines.Loud(g_log, (double)GetTickCount64(), __VA_ARGS__)   // a fault: LOUD, FAILED, REFUSED
 
 // ---- guarded reads (as overlay_tap.cpp: a byte loop under SEH, no memcpy of a wild address) ----------------------------
 #if defined(__SANITIZE_ADDRESS__)
@@ -210,7 +212,7 @@ static ID3D11Texture2D* TextureOfView(uintptr_t obj, bool* fault)
 static double NowMs() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart * g_qpcMs; }
 
 // LOUD lines (D132): a text that differs from the last one is logged at once, the same text again only at every 1000th
-// repetition; 200 lines at most per process.
+// repetition; the bound: log_lines.h.
 static void Loud(const char* fmt, ...)
 {
 	char b[512];
@@ -219,9 +221,9 @@ static void Loud(const char* fmt, ...)
 	if (!strncmp(b, g_lastLoud, sizeof(g_lastLoud) - 1)) { if (++repeats % 1000) return; }
 	else repeats = 0;
 	strncpy_s(g_lastLoud, b, _TRUNCATE);
-	if (g_loudLogs++ < 200 && g_log)
-		g_log("shadow_tap: LOUD: %s (missed %u, faults %u, copies %llu)%s", b, g_missed, g_faults, (unsigned long long)g_copies,
+	const bool written = SLOUD("shadow_tap: LOUD: %s (missed %u, faults %u, copies %llu)%s", b, g_missed, g_faults, (unsigned long long)g_copies,
 			repeats ? " (repeated 1000 times)" : "");
+	if (!written) g_lastLoud[0] = 0;   // left out by the bound: said again at its next occurrence
 }
 
 static uint32_t BytesPerTexel(uint32_t fmt) { return fmt == FMT_RGBA16F ? 8u : fmt == FMT_R16_UNORM ? 2u : 4u; }
@@ -419,9 +421,9 @@ static bool OpenSection()
 {
 	if (g_sec) return true;
 	g_secH = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, VPSHELL_SHADOWTAP_SECTION_BYTES, g_secName);
-	if (!g_secH) { SLOG("shadow_tap: CreateFileMapping('%S', %u) failed: %lu", g_secName, VPSHELL_SHADOWTAP_SECTION_BYTES, GetLastError()); return false; }
+	if (!g_secH) { SLOUD("shadow_tap: CreateFileMapping('%S', %u) failed: %lu", g_secName, VPSHELL_SHADOWTAP_SECTION_BYTES, GetLastError()); return false; }
 	void* v = MapViewOfFile(g_secH, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, 0);
-	if (!v) { SLOG("shadow_tap: MapViewOfFile('%S') failed: %lu", g_secName, GetLastError()); CloseHandle(g_secH); g_secH = nullptr; return false; }
+	if (!v) { SLOUD("shadow_tap: MapViewOfFile('%S') failed: %lu", g_secName, GetLastError()); CloseHandle(g_secH); g_secH = nullptr; return false; }
 	g_sec = (uint8_t*)v;
 	memset(g_sec, 0, VPSHELL_SHADOWTAP_SECTION_BYTES);
 	VPShellShadowTap* t = Blk();
@@ -509,8 +511,9 @@ static void ReleaseAll()
 
 static void Fail(uint32_t reason, const char* why)
 {
+	if (g_mode != M_FAILED) g_lines.OffForGood();
 	if (g_mode != M_FAILED)
-		SLOG("shadow_tap: LOUD: FAILED %s at the install: %s - no shadow map for this process; the server ends the game "
+		SLOUD("shadow_tap: LOUD: FAILED %s at the install: %s - no shadow map for this process; the server ends the game "
 		     "through its failure route", kFailNames[reason], why);   // D125's route
 	g_mode = M_FAILED; g_fail = reason;
 	_snprintf_s(g_failText, _TRUNCATE, "%s: %s", kFailNames[reason], why);
@@ -530,16 +533,16 @@ static bool MakeSlots(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC& src)
 		n.Usage = D3D11_USAGE_DEFAULT; n.BindFlags = D3D11_BIND_SHADER_RESOURCE; n.CPUAccessFlags = 0;
 		n.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 		HRESULT hr = dev->CreateTexture2D(&n, nullptr, &s.tex);
-		if (FAILED(hr)) { SLOG("shadow_tap: slot %u: CreateTexture2D %ux%u fmt %u failed 0x%08X", i, n.Width, n.Height, n.Format, hr); s.tex = nullptr; ReleaseSlots(); return false; }
+		if (FAILED(hr)) { SLOUD("shadow_tap: slot %u: CreateTexture2D %ux%u fmt %u failed 0x%08X", i, n.Width, n.Height, n.Format, hr); s.tex = nullptr; ReleaseSlots(); return false; }
 		s.epoch = ++g_epoch;
 		wchar_t name[96];
 		_snwprintf_s(name, _TRUNCATE, VPSHELL_SHADOW_TEXTURE_FMT, GetCurrentProcessId(), i, s.epoch);
 		IDXGIResource1* r = nullptr;
 		hr = s.tex->QueryInterface(__uuidof(IDXGIResource1), (void**)&r);
 		if (SUCCEEDED(hr)) { hr = r->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, name, &s.nt); r->Release(); }
-		if (FAILED(hr)) { SLOG("shadow_tap: slot %u: CreateSharedHandle('%S') failed 0x%08X", i, name, hr); s.nt = nullptr; ReleaseSlots(); return false; }
+		if (FAILED(hr)) { SLOUD("shadow_tap: slot %u: CreateSharedHandle('%S') failed 0x%08X", i, name, hr); s.nt = nullptr; ReleaseSlots(); return false; }
 		D3D11_QUERY_DESC qd = { D3D11_QUERY_EVENT, 0 };
-		if (FAILED(dev->CreateQuery(&qd, &s.q))) { SLOG("shadow_tap: slot %u: CreateQuery failed", i); s.q = nullptr; ReleaseSlots(); return false; }
+		if (FAILED(dev->CreateQuery(&qd, &s.q))) { SLOUD("shadow_tap: slot %u: CreateQuery failed", i); s.q = nullptr; ReleaseSlots(); return false; }
 		VPShellShadowSlot* m = SecSlot(i);
 		InterlockedIncrement((volatile LONG*)&m->seq); MemoryBarrier();
 		m->valid = 0; m->texEpoch = s.epoch; m->ntHandle = (uint32_t)(uintptr_t)s.nt;
@@ -569,7 +572,7 @@ static bool CheckPatterns(int build, uint32_t base)
 	const int k = VPExeCheckSigs(build, base, kStSigs, (int)(sizeof(kStSigs) / sizeof(kStSigs[0])), StRead, &fault, why, sizeof(why));
 	if (k >= 0)
 	{
-		SLOG("shadow_tap: REFUSED: %s%s - the tap never reads this EXE", why, fault ? " (fault)" : "");
+		SLOUD("shadow_tap: REFUSED: %s%s - the tap never reads this EXE", why, fault ? " (fault)" : "");
 		_snprintf_s(g_failText, _TRUNCATE, "pattern at %s (%s) does not match", VpExeSymName(kStSigs[k].sym), kStSigs[k].name);
 		return false;
 	}
@@ -587,7 +590,7 @@ static bool CheckPatterns(int build, uint32_t base)
 		int32_t rel = 0;
 		const bool ok = at && want && SafeRead(at + 1, &rel, 4, &fault) && at + 5 + (intptr_t)rel == want;
 		if (ok) continue;
-		SLOG("shadow_tap: REFUSED: %s at %s goes to 0x%08X, not %s 0x%08X%s - the tap never reads this EXE", c.what,
+		SLOUD("shadow_tap: REFUSED: %s at %s goes to 0x%08X, not %s 0x%08X%s - the tap never reads this EXE", c.what,
 			VpExeSymName(c.site), (uint32_t)(at + 5 + (intptr_t)rel), VpExeSymName(c.target), (uint32_t)want, fault ? " (fault)" : "");
 		_snprintf_s(g_failText, _TRUNCATE, "pattern at %s (%s) does not match", VpExeSymName(c.site), c.what);
 		return false;
@@ -972,9 +975,9 @@ static void Work(const ShadowTapEnv& env)
 	g_lastQuality = f.quality;
 	g_copies++; g_copyMs += ms; if (ms > g_copyMsMax) g_copyMsMax = ms;
 	g_winMs += ms; g_winN++; if (ms > g_winMax) g_winMax = ms;
-	if (g_winN >= 1000)
+	if (g_winN >= 1000 && g_log && g_lines.Periodic(NowMs()))   // ticket 5949: once a minute
 	{
-		SLOG("shadow_tap: %llu copies; CPU in CopyResource + End over the last %u: mean %.4f ms, max %.3f ms (all: mean %.4f, max %.3f); missed %u, faults %u, description changes %u; "
+		g_log("shadow_tap: %llu copies; CPU in CopyResource + End over the last %u: mean %.4f ms, max %.3f ms (all: mean %.4f, max %.3f); missed %u, faults %u, description changes %u; "
 			"unread: %u episodes, %llu skipped, %llu probes",
 			(unsigned long long)g_copies, g_winN, g_winMs / g_winN, g_winMax, g_copyMs / (double)g_copies, g_copyMsMax, g_missed, g_faults, g_descChanges,
 			g_unreadEpisodes, (unsigned long long)g_skipped, (unsigned long long)g_probes);
@@ -999,7 +1002,7 @@ static void Start(const ShadowTapEnv& env)
 	}
 	else
 	{
-		if (!env.exeValidated) { SLOG("shadow_tap: REFUSED: the composite did not validate the EXE image - the tap never reads it"); Fail(VPSHDF_PATTERN, "EXE not validated by the composite"); return; }
+		if (!env.exeValidated) { SLOUD("shadow_tap: REFUSED: the composite did not validate the EXE image - the tap never reads it"); Fail(VPSHDF_PATTERN, "EXE not validated by the composite"); return; }
 		const int build = VPCamBuild();   // the build the composite validated (ticket 4964)
 		if (!env.exeBase || !CheckPatterns(build, env.exeBase))
 		{
@@ -1026,7 +1029,7 @@ void ShadowTap_OnPresent(const ShadowTapEnv& env)
 	if (!g_sec && !OpenSection())
 	{
 		// nowhere to publish (not even FAILED): the server sees no section (Absent) and its own rule decides (4308)
-		if (g_mode != M_FAILED) { SLOG("shadow_tap: LOUD: FAILED SHARED at the install: the shadow section could not be created"); g_mode = M_FAILED; g_fail = VPSHDF_SHARED; }
+		if (g_mode != M_FAILED) { g_lines.OffForGood(); SLOUD("shadow_tap: LOUD: FAILED SHARED at the install: the shadow section could not be created"); g_mode = M_FAILED; g_fail = VPSHDF_SHARED; }
 		return;
 	}
 	if (!env.enabled)
@@ -1070,6 +1073,7 @@ void ShadowTap_OnPresent(const ShadowTapEnv& env)
 
 void ShadowTap_Shutdown(const char* why)
 {
+	g_lines.End(g_log);
 	if (!g_slot[0].tex && !g_src && !g_tw) return;
 	SLOG("shadow_tap: released slots (%s)", why ? why : "");
 	bool failed = g_mode == M_FAILED;

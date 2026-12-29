@@ -498,6 +498,23 @@ public:
 
 	bool animating() const override { return !m_patrols.empty(); }
 
+	// ticket 5670: switched on live: an order given while off is on its ring (as a load's setup send gives it), a stop given
+	// while off is landed (no patrol)
+	void settle() override
+	{
+		for(std::map<int64_t, Patrol>::iterator it = m_patrols.begin(); it != m_patrols.end();)
+		{
+			if(it->second.mode == Mode::Landing)
+			{
+				it = m_patrols.erase(it);
+				continue;
+			}
+			it->second = Patrol();
+			++it;
+		}
+		CountPatrols();
+	}
+
 	bool takeNote(std::string& line) override
 	{
 		if(!m_lookNote.empty())   // the look line first, once after the first frame (4986)

@@ -21,11 +21,22 @@
 //     NONE is armed (each part is disarmed again, the Combat bit is left or set back as config.ini has it). The answer is
 //     published in the reader block for every generation the server asks (R9) and logged in ONE line that names each
 //     part's answer and the build.
-//   - Disarmed as one: the hold's watchdog (22 s from the server's start of a fight, or its outer bound from the take), a part
-//     that stops answering (no longer attached or active: a fault), or the server's NOT TAKEN (no answer at its first
+//   - Disarmed as one: the hold's watchdog (22 s from the server's start of a fight, on the clocks of proxy_fight_bounds.h since 5798; its outer bound from the take, or the
+//     stalled-queue bound; but see the next point), a part that stops answering (no longer attached or active: a fault), or the server's NOT TAKEN (no answer at its first
 //     fight) disarms all three for the rest of the EXE process: every held fight is released at once, the Combat bit is
 //     set back, the answer turns DISARMED (the server then sends no record). One LOUD line names the cause and the
-//     fights' event ids. A player never waits 22 s twice.
+//     fights' event ids.
+//   - One lost fight is not the session (ticket 5783; before it every drop by a bound disarmed: "a player never waits 22 s
+//     twice"). A drop by the started or the outer bound lets only that fight go: one LOUD line, no report, no box, the
+//     server's combat goes on. The next such drop disarms as one, with the report, unless BOTH a held fight was played to its
+//     end since the last one let go AND kLossWindowMs of running time have passed since. So a server whose combat is broken is
+//     disarmed at its second fight, however late that comes, and a player waits for a lost fight at most twice in any
+//     kLossWindowMs. Two fights lost in one frame are two losses: disarmed. The stalled-queue bound (the server's whole queue
+//     stands still) and every other cause disarm at once, as before. Running time = the gaps between two steps, each at most
+//     kRunStepMs (a standstill of the main thread does not count, as for the hold's bounds, 5778); kept over a load.
+//     The server is told which fight was let go (ticket 5794, vp_trigger.h R10): it ends that fight at once and draws its units
+//     as the game has them. A late start or end of the lost fight names no hold, so it cannot end or disturb a later one, also
+//     when the server never hears of it (an older one: it plays the fight to its own end). A disarm tells nothing.
 //   - D118: a refusal, a missed answer or a disarm on a supported build (VpExeBuildProductReady) is a fault: the D118
 //     report (stage "route-s", non-fatal, the helper's popup) is written ONCE per EXE process, never per fight. The
 //     parts' own reports are routed here (their reasons go into it). On a build the patch does not support the line is
@@ -85,6 +96,17 @@ enum State
 const DWORD kAnswerMs = 5000;
 const DWORD kStepGapMs = 250;   // a gap above this is a stall, not a frame: it counts as kStepGapMs
 const int kMaxIds = 8;          // event ids named in the watchdog's line
+// Ticket 5783, the rule for a lost fight (route-s-outer-bound.md 11.2 has the reasons in full):
+// the first kLossesFirst losses of an EXE process are let go without a condition: the faults seen lost ONE fight and the next
+// ones would have played, while a server that is broken shows it at its very next fight, 22 s later;
+const long kLossesFirst = 1;
+// a later one is let go only when at least kLossPlayedMin held fight was played to its end since the last loss (a server whose
+// combat is broken plays none, however much time passes);
+const long kLossPlayedMin = 1;
+// ... and this much running time has passed since: a fault that comes back does so in a later burst of fights, within a few
+// turns (late turns of big maps take some minutes), while the single losses seen so far were hours apart.
+const DWORD kLossWindowMs = 10 * 60 * 1000;
+const DWORD kRunStepMs = 1000;  // a gap between two steps counts at most this much (ProxyCombatHold::kStandstillMs's value)
 
 // What the module does to the parts and the EXE. Every function runs on the EXE's main thread (the frame hook).
 struct Parts
@@ -103,6 +125,13 @@ struct Parts
 	bool (*combatCheck)(void* ctx, char* text, size_t textCap);
 	// 5238: the hold's take gate (ProxyCombatHold::SetTakeGate): open only while engaged.
 	void (*takeGate)(void* ctx, bool open);
+	// 5783, both may be NULL (then 0, then nothing). fightsPlayed: the held fights the server played to their end so far
+	// (ProxyCombatHold::FightsPlayed). endFight: the two readers end what a fight that is let go still sounds and shows.
+	long (*fightsPlayed)(void* ctx);
+	void (*endFight)(void* ctx, uint32_t eventId);
+	// 5794, may be NULL (then nothing): the server is told that this fight, held for its generation gen, was let go
+	// (vp_trigger.h R10: the glue's VPTrigGiveUp).
+	void (*tellServer)(void* ctx, uint32_t gen, uint32_t eventId);
 };
 
 typedef void (*LogFn)(const char* line, bool loud);
@@ -158,11 +187,40 @@ bool CombatKeepOff(ULONG_PTR field);
 bool CombatClearedByUs();
 
 State CurrentState();
+// Ticket 5834: why route S is off for the rest of this EXE process (kNotArmed, kDisarmed); kNotGivenUp in every other state.
+// For the options menu (proxy_live_sinks.cpp); the lines in the log say it in full. Any thread.
+enum GiveUp
+{
+	kNotGivenUp = 0,
+	kGivenPartRefused = 1,  // a part, or the Combat bit, cannot work on this game
+	kGivenNoAnswer = 2,     // a part did not answer in time
+	kGivenNotTaken = 3,     // the server did not take route S
+	kGivenFightsLost = 4,   // the hold's watchdog
+	kGivenPartStopped = 5   // a part stopped answering, or the server's process ended
+};
+GiveUp GivenUp();
+// Ticket 5869: what the report of `check` names as the part of the patch that stopped, in the player's words
+// (ProxyReport::Input::stoppedPart). serverRuns: the 64-bit server was seen running just now. "" when it was not, or when
+// the check is the server's own end: then it is not one part.
+const char* StoppedPart(const char* check, bool serverRuns);
+// Ticket 5928: the 64-bit server as route S's report thread finds it right before the writing.
+enum ServerAt
+{
+	kServerRuns = 0,     // seen running (ServerRuns in the glue)
+	kServerEnded = 1,    // its trigger section was open once and now it does not run: a call failed, the proxy shuts down,
+	                     // the section was stopped, or its process ended; the game is about to end or is ending
+	kServerNotSeen = 2   // the trigger section was never open (a part armed alone by its TEST switch): nothing known
+};
+// Ticket 5928: whether the report of `check` opens a box of its own (vp64helper popup). Not when the check is the server's
+// own end (route-s-server-died) and not when the server has ended: the box of that end (server-death, dll-fatal,
+// exe-crash) is the true one and follows, or the game is closing on purpose. report.txt is written either way.
+bool OwnBox(const char* check, ServerAt server);
 // The answer for the reader block: VPTRIG_ROUTES_* (vp_trigger.h) and the parts' bits (VPTRIG_PART_*, answered << 8).
 uint32_t AnswerState();
 uint32_t AnswerParts();
 uint32_t SteamBuild();
-// "route S: state armed, asks N, generations N, watchdogs N, part faults N, server not taken N, reports N, combat bit cleared"
+// "route S: state armed, asks N, generations N, watchdogs N (fights let go N), part faults N, server not taken N, reports N,
+// combat bit cleared"
 void CountersLine(char* out, size_t cap);
 
 #ifndef VP_ROUTE_S_OFFLINE

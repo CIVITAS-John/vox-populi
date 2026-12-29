@@ -152,14 +152,14 @@ def render_sources():
     return srcs
 
 
-def render_compile_args(config, out):
+def render_compile_args(config, out, standalone=False):
     """clang-cl flags of the render units: the server's own flags (C++14, /MD, /W3 /WX) without the DLL fork's include
     path and without the DLL's predefines."""
     r = ['-m64', '-msse3', '/c', '/MD', '/GS', '/EHsc', '/fp:precise', '/Zc:wchar_t', '/Zi', '/FS', '/std:c++14',
          '-fdiagnostics-absolute-paths', '/W3', '/WX', '/D_CRT_SECURE_NO_WARNINGS']
     r += ['/O2', '/DNDEBUG'] if config == 'release' else ['/Od', '/Oy-']
     r += x64build.repro_cl_args((REPO, 'VPREPO'), (out, 'VPOUT'))   # issue 0115
-    return r + [f'/I{p}' for p in RENDER_INCLUDES] + exebuild_includes(out)
+    return r + [f'/I{p}' for p in RENDER_INCLUDES] + exebuild_includes(out, standalone)
 
 
 def render_args_see_dll(nargs, src) -> bool:
@@ -181,7 +181,9 @@ def render_args_see_dll(nargs, src) -> bool:
 EXEBUILD_INCLUDE = REPO / 'exebuild' / 'include'
 
 
-def exebuild_includes(out):
+def exebuild_includes(out, standalone=False):
+    if standalone:
+        return [f'/I{EXEBUILD_INCLUDE}', '/DVP_STANDALONE_ONLY']
     # ticket 4966: VP_REQUIRE_EXE_TABLES makes a missing generated header a compile error in the product (test builders
     # of server/src/render without it get a build that refuses every EXE: srv_liveterrain_exefield.cpp)
     return [f'/I{EXEBUILD_INCLUDE}', f'/I{Path(out) / "gen-exebuild"}', '/DVP_REQUIRE_EXE_TABLES']
@@ -196,11 +198,13 @@ def emit_exe_tables(out, say):
         fail(f'the EXE address header (tools/exebuild/emit_header.py): {(cp.stdout + cp.stderr).strip()}')
 
 
-def build_c5render(out, say):
+def build_c5render(out, say, standalone=False):
     """render/'s static library c5render (render/build.py --target c5render, Release, its own launch gate) into
     <out>/render; returns the .lib path. Same toolchain as the server (clang-cl, C++14, /MD)."""
     rdir = out / 'render'
     cmd = [sys.executable, '-I', str(REPO / 'render' / 'build.py'), '--build-dir', str(rdir), '--target', 'c5render']
+    if standalone:
+        cmd.append('--standalone-only')
     say('build_server: ' + ' '.join(cmd))
     cp = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=str(REPO))
     say((cp.stdout + cp.stderr).rstrip()[-3000:], echo=cp.returncode != 0)
@@ -313,6 +317,8 @@ def main():
     ap.add_argument('--zlib-tarball', type=Path, help='explicit zlib-1.2.3.tar.gz (checked against deps/third-party.lock)')
     ap.add_argument('--civ5save-only', action='store_true',
                     help='build only zlib and <out>/bin/civ5save.exe (no --src, no DLL)')
+    ap.add_argument('--standalone-only', action='store_true',
+                    help='omit the proxy and live EXE tables; the server will refuse --remote')
     ap.add_argument('--no-proxy', action='store_true', help='do not build the x86 proxy (proxy/build_proxy.py)')
     ap.add_argument('--no-render-events', action='store_true',
                     help='ticket 4932: the DLL without VP64_RENDER_EVENTS (build_all.py --no-render-events; the '
@@ -442,7 +448,8 @@ def main():
     say((cp.stdout + cp.stderr).rstrip())
     if cp.returncode != 0:
         fail('proxy/gen/gen_runtime.py failed')
-    emit_exe_tables(out, say)   # ticket 4960: the EXE address header (local tables, D202)
+    if not a.standalone_only:
+        emit_exe_tables(out, say)   # ticket 4960: the EXE address header (local tables, D202)
     env = x64build.repro_env(x64build.load_vcvars_env(say, sdir / 'vcvars-env.json'))   # issue 0115
     try:
         zsrc = unpack_zlib(out, a.zlib_tarball, True if a.offline else None)
@@ -450,7 +457,7 @@ def main():
         fail(str(e))
     zobjs = build_zlib(out, a.config, env, say, zsrc)
     tool = build_civ5save_tool(sdir, a.config, env, say, zsrc, zobjs)
-    c5render = build_c5render(out, say)   # issue 3301: the terrain renderer's static library (render/build.py, gated)
+    c5render = build_c5render(out, say, a.standalone_only)   # issue 3301: the terrain renderer's static library (render/build.py, gated)
     args = ['-m64', '-msse3', '/c', '/MD', '/GS', '/EHsc', '/fp:precise', '/Zc:wchar_t', '/Zi', '/FS', '/std:c++14',
             '-fdiagnostics-absolute-paths', '/W3', '/WX']
     args += ['/O2'] if a.config == 'release' else ['/Od', '/Oy-']
@@ -463,7 +470,7 @@ def main():
     args += ['/external:W0'] + [f'/external:I{a.src / d}' for d in x64build.INCLUDE_DIRS]
     args += [f'/I{HERE / "src"}', f'/I{sdir / "gen"}', f'/I{zsrc}']
     args += [f'/I{REPO / "options" / "include"}']  # one-off 9042: the options file (src/srv_options.cpp)
-    args += exebuild_includes(out)                 # ticket 4960: the EXE build table
+    args += exebuild_includes(out, a.standalone_only)                 # ticket 4960: the EXE build table
     # issue 2704: the build id (repo commit, dirty, DLL pin) for src/srv_buildid.cpp; server.exe's SHA-256 at run time
     bpath, bvals = build_info.write_header(sdir / 'gen', srcinfo, a.config)
     bvals = _apply_repo_identity(bpath, bvals, REPO, a.repo_commit, say)  # issue 2801: archive copies
@@ -488,7 +495,7 @@ def main():
     # epic 3300, issue 3301: the renderer inside server.exe (src/render/, the ring sink of shell/frame/). Compiled WITHOUT
     # the DLL fork's include path and without the DLL's predefines (render_compile_args): the render thread cannot name a
     # DLL type; an include of a DLL-facing header (srv_common.h, srv_remote.h, a fork header) fails to compile.
-    nargs = render_compile_args(a.config, out)
+    nargs = render_compile_args(a.config, out, a.standalone_only)
     if render_args_see_dll(nargs, a.src):
         fail('internal: the render units would see the DLL fork source')
     (sdir / 'render-compile-args.json').write_text(json.dumps(nargs, indent=1), encoding='utf-8')   # for the tests
@@ -567,7 +574,7 @@ def main():
     if a.test_dialog:
         say(f'build_server: TEST build (VP_SERVER_TEST_DIALOG) OK in {time.perf_counter() - t0:.0f} s: {bin_}')
         return
-    build_proxy_step(REPO / 'proxy' / 'build_proxy.py', a.no_proxy, out, a.src, gdir, a.config, say, a.repo_commit,
+    build_proxy_step(REPO / 'proxy' / 'build_proxy.py', a.no_proxy or a.standalone_only, out, a.src, gdir, a.config, say, a.repo_commit,
                      unlocked=a.unlocked)
     say(f'build_server: OK in {time.perf_counter() - t0:.0f} s: {bin_}')
 

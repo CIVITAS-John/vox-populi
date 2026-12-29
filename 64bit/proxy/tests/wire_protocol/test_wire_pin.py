@@ -28,7 +28,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 PIN = HERE / 'wire_pin.json'
 WIRE_FILES = ['proxy/include/vp_wire.h', 'proxy/include/vp_stream_push.h', 'proxy/include/vp_luaraise.h',
-              'proxy/include/vp_dbfp.h', 'proxy/gen/gen_runtime.py']
+              'proxy/include/vp_dbfp.h', 'proxy/gen/gen_runtime.py',
+              'proxy/include/vp_lualean.h']  # ticket 5605: the lean Lua crossing's record
 VERSION_RE = re.compile(r'^const uint32_t kWireProtocol = (\d+)u;', re.M)
 
 

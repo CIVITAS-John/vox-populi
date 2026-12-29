@@ -7,7 +7,7 @@ a silent run's log, the same paragraph on the finished page; the file is only re
     python -I perf/quietlock/quietlock.py run --who <id> --what "installer tests" -- ^
         python -I -X utf8 tools/installer/tests/test_vpui.py [-v] [-k PATTERN]
 
-    C5_VP_CLONE        the Community-Patch-DLL clone (default: build_installer.py's --vp-clone default); the cases with
+    C5_VP_CLONE        the Community-Patch-DLL clone (no default since ticket 5625); the cases with
                        Vox Populi's real Highlights.xml (read at test time with `git show Release-<v>:VPUI/Core/
                        Highlights.xml`, never copied into the repository) skip without a clone holding both tags
     C5_KEEP_SCRATCH=1  keep the scratch folder (its path is printed)
@@ -38,7 +38,7 @@ import test_installer as ti  # noqa: E402
 sys.path.insert(0, str(INST))
 import vpui_check  # noqa: E402
 
-CLONE = Path(os.environ.get('C5_VP_CLONE') or vpui_check.VP_CLONE)
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 OLD, NEW = '5.4.8', '5.5'
 CP, DLL, q = ti.CP, ti.DLL, ti.q
 VP55 = ti.pe(0x14C, b'fixture: the Vox Populi 5.5 DLL of the 5096 tests')

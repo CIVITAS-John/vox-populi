@@ -6,7 +6,8 @@ The game's own Lua is 5.1.4: `lua51_Win32.dll` in the install carries the string
 The tarball is never committed and never stored in the repository. It is found (and only if missing,
 downloaded) by `tools/x64-dll/thirdparty.py` from the `[lua]` entry of `deps/third-party.lock`, which holds
 the URL and the SHA-256 (the one lua.org publishes): an explicit `--lua-tarball` path first, then the cache
-root `$CV64_DEPS_CACHE` (default %LOCALAPPDATA%\\Temp\\claude\\cv64-deps, outside the tree),
+root `$CV64_DEPS_CACHE` (default C:/c5-64bit-work/cv64-deps, or %LOCALAPPDATA%/c5-64bit-patch/cv64-deps on a
+machine without C:/c5-64bit-work; outside the tree and outside %TEMP%, ticket 5907),
 then a download unless `$CV64_OFFLINE=1`. The verified tarball is unpacked under the caller's output
 directory (`<out>/lua-5.1.4/`), never next to this script.
 

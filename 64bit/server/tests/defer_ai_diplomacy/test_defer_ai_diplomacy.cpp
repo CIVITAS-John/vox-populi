@@ -133,6 +133,10 @@ int main()
 	line = Apply(NULL, true);
 	CHECK(g_reports == 1 && g_stage == "defer-ai-diplomacy" && Has(g_failure, "LOUD") && Has(line, "report: X:\\reports\\da") &&
 	      Has(line, "DeferAIDiplomacy: in effect (DeferAIDiplomacy = 1 from the file; EnableGameplayChanges = 1 from the file)"));
+	// ticket 5870: the report's first [failure] line names the part that stopped; the log line follows as before
+	const std::string logged = line.substr(0, line.find("; report: "));
+	CHECK(g_failure == "stopped part: its holding of AI diplomacy until your turn\n" + logged + "\n");
+	CHECK(!Has(line, "stopped part"));
 	g_reportOn = false;
 	line = Apply(NULL, true);
 	CHECK(g_reports == 2 && Has(line, "the report is off"));
@@ -141,6 +145,11 @@ int main()
 	CHECK(g_reports == 2 && Has(line, "LOUD"));
 	// no export called yet: no counters line
 	CHECK(Summary().empty());
+	// ticket 5670 (live): without the export found at the start, on cannot be applied, off has nothing to tell
+	std::string what;
+	CHECK(ApplyLive(1, "DeferAIDiplomacy: in effect", &what) == 1 && Has(what, "no export VP64DeferAIDiplomacyControl") &&
+	      Has(what, "DeferAIDiplomacy: in effect"));
+	CHECK(ApplyLive(0, "DeferAIDiplomacy: off", &what) == 0 && Has(what, "nothing to tell"));
 
 	// Apply with the export (this EXE's fake): called with 0 when the extra is off (the export wins over the DLL's
 	// environment variable), with 1 when it is on; never a report
@@ -163,6 +172,13 @@ int main()
 	s = Summary();
 	CHECK(Has(s, "LOUD: the DLL filled 64 bytes of its counters, this server reads 72"));
 	g_fakeFill = -1;
+	// ticket 5670 (live): the export called again with each value; the line names the switch read back and the queue
+	g_fakeSets = 0;
+	CHECK(ApplyLive(0, "DeferAIDiplomacy: off", &what) == 0 && g_fakeSets == 1 && g_fakeLastSet == 0 &&
+	      Has(what, "told the DLL off (it reads off)") && Has(what, "queued so far 12, shown 9, withdrawn 3") &&
+	      Has(what, "the drain runs whatever the switch"));
+	CHECK(ApplyLive(1, "DeferAIDiplomacy: in effect", &what) == 0 && g_fakeSets == 2 && g_fakeLastSet == 1 &&
+	      Has(what, "told the DLL on (it reads on; in effect in this game: yes)"));
 	// the export at another version: not called, LOUD with the extra on
 	g_fakeVersion = 2;
 	g_fakeSets = 0;

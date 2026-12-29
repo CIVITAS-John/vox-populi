@@ -201,7 +201,8 @@ address and is not needed while the body-prefix search finds the file.
 ## 7. Ticket 5252: the read-ahead as built (F1)
 
 Ticket 5252, 2026-12-05, account B (impl-5252), branch `task-5252-save-readahead`. F1 of section 5 in code, behind the
-D255 key `[Performance] SaveStreamReadAhead` (default 1: the owner's decision D385, 2026-12-06; option 58). Every options hunk
+D255 key `[Performance] SaveStreamReadAhead` (default 1: the owner's decision D385, 2026-12-06; option 58). Since ticket 5739
+(2026-12-23) a change of the key in a running game acts at the next load; a load that has begun keeps its value `[C]`. Every options hunk
 (the key, its row, docs and schema test) is ONE commit at the branch's tip (MC-B #31630; the options files are shared
 with 5247 and 5260), so the branch without it touches no options file; it takes the next free id at the merge (58 on the
 branch). Without that commit the proxy sends the flag 0 (the product reads exactly as 0.1b7); the server's TEST ONLY

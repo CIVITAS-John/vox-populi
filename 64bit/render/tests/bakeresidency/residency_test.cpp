@@ -333,13 +333,36 @@ C5R_TEST(raise_and_plots_changed_rebake) {
     CHECK(f.res.tileBaked(5, 5));
     CHECK_EQ(f.res.stats().rebakes, 1);
     CHECK_EQ(f.res.stats().latencyN, 1);
-    // plot (8, 4) -> tile (8, 6) and the rectangle 5 x 7 around it; an index past the map is ignored
-    const uint32_t plots[2] = {4 * TX + 8, 9999999};
+    // plot (6, 4) -> tile (8, 6) and the rectangle 5 x 7 around it; an index past the map is ignored. Ticket 5850: this
+    // field does not wrap, so its grid has 2 margin columns each side and the map is TX - 4 plots wide (was: plot (8, 4)
+    // of a TX-wide map, a grid the EXE never makes)
+    const uint32_t plots[2] = {4 * (TX - 4) + 6, 9999999};
     f.res.onPlotsChanged(plots, 2);
     CHECK_EQ(f.res.stats().plotsChanged, 1);
     CHECK_EQ(f.res.stats().raises, 1 + 35);
     for (int i = 0; i < 20; ++i) f.res.idle(f.d.ctx, 50);
     CHECK_EQ(f.res.stats().rebakes, 1 + 35);
+}
+
+// Ticket 5850: on a map that does not wrap the DLL's plot x is the grid's column x + 2 (fog-of-war.md 15.2). The map's last
+// plot column (TX - 5) raises the tiles up to the grid's last column; before the fix the index was read against a
+// TX-wide map (another plot, 2 columns and a row off) and the tiles right of the changed plot stayed baked.
+C5R_TEST(plots_changed_on_a_map_that_does_not_wrap_5850) {
+    Fixture f(fast());
+    f.idleUntilAhead();
+    CHECK(f.res.tileBaked(TX - 1, 9));
+    CHECK(f.res.tileBaked(8, 2));
+    const uint32_t plot = 4 * (TX - 4) + (TX - 5);   // plot (11, 4) -> tile (13, 6): tiles 11..15 x 3..9
+    f.res.onPlotsChanged(&plot, 1);
+    CHECK_EQ(f.res.stats().plotsChanged, 1);
+    CHECK(!f.res.tileBaked(TX - 1, 9));   // (15, 9): raised (dx + 2, dy + 3)
+    CHECK(!f.res.tileBaked(11, 3));
+    CHECK(f.res.tileBaked(8, 2));        // negative: outside the rectangle
+    CHECK(f.res.tileBaked(10, 6));       // negative: left of it
+    // an index of the margin's width past the map is ignored (the map has (TX - 4) x (TY - 4) plots)
+    const uint32_t past = (TX - 4) * (TY - 4);
+    f.res.onPlotsChanged(&past, 1);
+    CHECK_EQ(f.res.stats().plotsChanged, 1);
 }
 
 // issue 0365: a tile baked earlier (around view A) and raised while tiles near the new view B have no bake yet: with
@@ -2049,6 +2072,123 @@ C5R_TEST(draw_laps_split_the_call) {
     Residency none;
     none.beforeDraw(f.d.ctx, f.r, view(8, 6), 5000);
     CHECK_EQ(none.lastDrawLaps().calls, int64_t(0));
+    // ticket 5680: near pairs off, the up-res pass does not run, so its three parts are 0
+    CHECK_EQ(a.upresLod, 0.0);
+    CHECK_EQ(a.upresNear, 0.0);
+    CHECK_EQ(a.upresBake, 0.0);
+    CHECK_EQ(c.upresLod + c.upresNear + c.upresBake, 0.0);
+}
+
+// Ticket 5680 (5537's cut 3): the up-res pass's lap split in three (DrawLaps::upresLod, upresNear, upresBake): the
+// EXE's visible list, the near machine's frame, the up-res bakes. With near pairs on each part runs and the three add up
+// to upres within the laps' rounding, on a settled frame (two up-res bakes), a moving frame (one) and a move.
+C5R_TEST(draw_laps_split_the_upres_pass) {
+    ResidencyOptions o = fast();
+    FakeNearBaker nb;
+    o.nearCaches = true;
+    o.nearBaker = &nb;
+    Fixture f(o);
+    nb.dev = f.d.dev;
+    f.res.beforeDraw(f.d.ctx, f.r, view(8, 6), 5000);   // bakes the visible tiles (BC1)
+    f.idleUntilAhead();
+    // each part >= 0 (a part can be under the QPC tick, 100 ns); the three add up to upres
+    auto partsOk = [](const DrawLaps& a) {
+        const double d = a.upresLod + a.upresNear + a.upresBake - a.upres;
+        return a.upresLod >= 0 && a.upresNear >= 0 && a.upresBake >= 0 && d < 1e-6 && d > -1e-6;
+    };
+    auto sumOf = [](const DrawLaps& a) {
+        return a.cull + a.rings + a.upres + a.scan + a.bake + a.copies + a.caches + a.count;
+    };
+    ResidencyView v = view(8, 6);
+    int calls = nb.calls;
+    f.res.beforeDraw(f.d.ctx, f.r, v, 5000);   // settled: two up-res bakes
+    const DrawLaps a = f.res.lastDrawLaps();
+    CHECK_EQ(nb.calls, calls + 2);
+    CHECK(a.upres > 0);
+    CHECK(partsOk(a));
+    CHECK(a.upresBake > 0);   // two bakes (a D3D clear each) are well over a tick
+    const double t1 = sumOf(a) - a.total;
+    CHECK(t1 < 1e-6 && t1 > -1e-6);   // and the call's own split still adds up
+    v.moving = true;
+    calls = nb.calls;
+    f.res.beforeDraw(f.d.ctx, f.r, v, 5000);   // moving: one
+    const DrawLaps b = f.res.lastDrawLaps();
+    CHECK_EQ(nb.calls, calls + 1);
+    CHECK(partsOk(b));
+    CHECK(b.upresBake > 0);
+    f.res.beforeDraw(f.d.ctx, f.r, view(12, 8), 5000);   // a move: the set changes
+    const DrawLaps c = f.res.lastDrawLaps();
+    CHECK(c.changed);
+    CHECK(partsOk(c));
+    const double t3 = sumOf(c) - c.total;
+    CHECK(t3 < 1e-6 && t3 > -1e-6);
+}
+
+// Ticket 5884 (part B): each near up-res is counted by what the frame before it named (ResidencyStats::nearUpresHinted,
+// nearUpresListed, nearUpresFresh; log only). The first near frame of a field takes nothing (no tile baked yet) and hints
+// nothing; the next settled frame's up-res were listed, not hinted; a moving frame takes the frame before's first hint; a
+// settled frame with a cap above kNearNext takes the hints first, then listed tiles; a jump to another part of the map bakes
+// fresh tiles. The three add up to nearUpres after every frame; with near pairs off all stay 0.
+C5R_TEST(near_upres_counted_by_hint) {
+    ResidencyOptions o = fast();
+    FakeNearBaker nb;
+    o.nearCaches = true;
+    o.nearBaker = &nb;
+    o.nearOptions.upresSettled = 6;   // a settled frame may take more than the 4 hints of the frame before it
+    Fixture f(o);
+    nb.dev = f.d.dev;
+    struct C { int64_t h, l, n, all; };
+    auto now = [&]() {
+        const ResidencyStats& s = f.res.stats();
+        return C{s.nearUpresHinted, s.nearUpresListed, s.nearUpresFresh, s.nearUpres};
+    };
+    auto sumOk = [](const C& c) { return c.h + c.l + c.n == c.all; };
+    ResidencyView v = view(4, 4);
+    f.res.beforeDraw(f.d.ctx, f.r, v, 50);   // the visible tiles' BC1 bakes; no tile can take a pair yet
+    f.idleUntilAhead();
+    C a = now();
+    CHECK(sumOk(a));
+    CHECK_EQ(a.all, int64_t(0));
+    // settled: up to 6 up-res, all in the frame before's list, none hinted (that frame had no candidate)
+    f.res.beforeDraw(f.d.ctx, f.r, v, 50);
+    C b = now();
+    CHECK(sumOk(b));
+    CHECK(b.all - a.all >= 2);
+    CHECK_EQ(b.l - a.l, b.all - a.all);
+    CHECK_EQ(b.h, int64_t(0));
+    CHECK_EQ(b.n, int64_t(0));
+    // moving: one up-res, the frame before's first hint
+    v.moving = true;
+    f.res.beforeDraw(f.d.ctx, f.r, v, 50);
+    C c = now();
+    CHECK(sumOk(c));
+    const int64_t b3 = c.all - b.all;
+    CHECK(b3 <= 1);
+    CHECK_EQ(c.h - b.h, b3);
+    CHECK_EQ(c.n, b.n);
+    // settled again: the moving frame's hints first (at most kNearNext), the rest listed, nothing fresh
+    v.moving = false;
+    f.res.beforeDraw(f.d.ctx, f.r, v, 50);
+    C d = now();
+    CHECK(sumOk(d));
+    const int64_t b4 = d.all - c.all, h4 = d.h - c.h;
+    CHECK(h4 <= int64_t(NearFrameResult::kNearNext));
+    if (b4 > 0) CHECK(h4 >= 1);
+    CHECK_EQ(d.l - c.l, b4 - h4);
+    CHECK_EQ(d.n, c.n);
+    // a jump to the other side of the map (radius -1: the bake-ahead baked every tile, so the new view's tiles can take
+    // pairs in the jump's own frame): what it takes there was in no list of the frame before
+    f.res.beforeDraw(f.d.ctx, f.r, view(12, 9), 50);
+    C e = now();
+    CHECK(sumOk(e));
+    CHECK(e.n - d.n >= 1);
+    CHECK_EQ(e.h, d.h);
+    // near pairs off: all stay 0
+    Fixture z(fast());
+    z.idleUntilAhead();
+    for (int i = 0; i < 3; ++i) z.res.beforeDraw(z.d.ctx, z.r, view(8, 6), 50);
+    const ResidencyStats& s = z.res.stats();
+    CHECK(s.nearUpres == 0 && s.nearUpresHinted == 0 && s.nearUpresListed == 0 && s.nearUpresFresh == 0);
 }
 
 // Ticket 5586: the rings and the bake order of today's rule, written here from it (terrain-bake-residency.md 11): a
@@ -2323,6 +2463,472 @@ C5R_TEST(rings_deferred_readers_rebuild_only_when_a_bake_needs_the_order) {
     uint32_t bad = 0;
     for (uint32_t i = 0; i < TX * TY; ++i) bad += e.res.tileRing(i % TX, i / TX) != dist[i];
     CHECK_EQ(bad, 0u);
+}
+
+// Ticket 5643 (epic 5628 C11, row R8; the order adapted from OberjarlMagnus's "VP64 Multithreaded AI" v0.1.0-beta):
+// ResidencyOptions::freshFirst and balancedBake. View B's visible land tiles are all baked by the first draw's catch-up,
+// then one of them, V = (12, 9), is raised (a stale bake; staleBeforeDraw off, as the server runs). The bakes are then
+// made one at a time (idle with a budget that admits one). arm 0 (off, the default): V first (ring 0 after the raise's
+// cursor reset), the order of every release before. arm 2 (fresh first alone): the tiles without a bake first, V only
+// once every land tile has one. arm 1 (fresh first + balanced, the author's default): V in the pass's 8th admitted slot.
+// arm 3: arm 1's switches at radius 3: not in force (the order is arm 0's). Every arm: nextBakes names the next bakes in
+// the order idle makes them, and the bake-ahead ends with every land tile baked at its generation and the same bakes.
+namespace {
+const uint32_t kVx = 12, kVy = 9;
+struct FreshRun {
+    int vStep = -1, coverStep = -1, steps = 0;
+    int hintMismatches = 0;     // hints whose tile was not baked at exactly its step
+    size_t hints = 0;
+    bool firstHintV = false, eighthHintV = false;
+    ResidencyStats end;
+    uint32_t unbakedLand = 0;   // land tiles (in the radius) not baked at their generation at the end
+    bool inForceLogged = false, notInForceLogged = false, coverLogged = false, anyFreshLine = false;
+};
+FreshRun freshRun(int arm) {
+    FreshRun r;
+    ResidencyOptions o = fast();
+    o.radius = arm == 3 ? 3 : -1;
+    o.staleBeforeDraw = false;
+    o.freshFirst = arm != 0;
+    o.balancedBake = arm == 1 || arm == 3;
+    Fixture f(o);
+    const ResidencyView b = view(kVx, kVy);
+    f.res.beforeDraw(f.d.ctx, f.r, b, 50);   // catch-up: every visible land tile of B (and the view's edge) baked
+    CHECK(f.res.tileBaked(kVx, kVy));
+    const int64_t bakes0 = f.res.stats().bakes;
+    CHECK(f.res.raiseTile(kVx, kVy));
+    f.res.beforeDraw(f.d.ctx, f.r, b, 50);   // V draws its older bake: no bake before the draw (staleBeforeDraw off)
+    CHECK(f.res.tileHasBake(kVx, kVy) && !f.res.tileBaked(kVx, kVy));
+    CHECK_EQ(f.res.stats().bakes, bakes0);
+    std::vector<Residency::Hint> nearH, ahead;
+    f.res.nextBakes(nearH, ahead, 10);
+    r.hints = ahead.size();
+    r.firstHintV = !ahead.empty() && ahead[0].tile.x == kVx && ahead[0].tile.y == kVy;
+    r.eighthHintV = ahead.size() >= 8 && ahead[7].tile.x == kVx && ahead[7].tile.y == kVy;
+    std::vector<int> bakedAt(ahead.size(), -1);
+    f.res.idle(f.d.ctx, 0.0001);   // the first call starts the token clock
+    for (int step = 1; step <= 4000 && !f.res.stats().aheadDone; ++step) {
+        if (step % 32 == 1) Sleep(2);   // 64 tokens (the burst) for the next 32 single bakes
+        const int64_t before = f.res.stats().bakes;
+        f.res.idle(f.d.ctx, 0.0001);
+        CHECK(f.res.stats().bakes <= before + 1);
+        r.steps = step;
+        if (r.vStep < 0 && f.res.tileBaked(kVx, kVy)) r.vStep = step;
+        if (r.coverStep < 0 && f.res.stats().coverMs >= 0) r.coverStep = step;
+        for (size_t k = 0; k < ahead.size(); ++k)
+            if (bakedAt[k] < 0 && f.res.tileBaked(ahead[k].tile.x, ahead[k].tile.y)) bakedAt[k] = step;
+    }
+    for (size_t k = 0; k < ahead.size(); ++k) r.hintMismatches += bakedAt[k] != static_cast<int>(k) + 1;
+    r.end = f.res.stats();
+    for (uint32_t y = 0; y < TY; ++y)
+        for (uint32_t x = 0; x < TX; ++x)
+            if (f.res.tileClass(x, y) >= 2 && f.res.tileHasBake(x, y) != f.res.tileBaked(x, y)) r.unbakedLand++;
+    if (arm != 3)
+        for (uint32_t y = 0; y < TY; ++y)
+            for (uint32_t x = 0; x < TX; ++x)
+                if (f.res.tileClass(x, y) >= 2 && !f.res.tileBaked(x, y)) r.unbakedLand++;
+    r.inForceLogged = f.logged("fresh first (ticket 5643) requested 1, in force 1");
+    r.notInForceLogged = f.logged("fresh first (ticket 5643) requested 1, in force 0");
+    r.coverLogged = f.logged("residency: every land tile has a bake:");
+    r.anyFreshLine = f.logged("fresh first (ticket 5643)");
+    return r;
+}
+}  // namespace
+
+C5R_TEST(fresh_first_off_by_default_and_the_ring_order) {
+    CHECK(!ResidencyOptions().freshFirst);
+    CHECK(!ResidencyOptions().balancedBake);
+    const FreshRun r = freshRun(0);
+    CHECK_EQ(r.vStep, 1);                    // ring 0 first after the raise
+    CHECK(r.coverStep > 1);
+    CHECK(r.firstHintV);
+    CHECK_EQ(r.hints, size_t(10));
+    CHECK_EQ(r.hintMismatches, 0);
+    CHECK(r.end.aheadDone);
+    CHECK_EQ(r.unbakedLand, 0u);
+    CHECK_EQ(r.end.rebakes, int64_t(1));
+    CHECK_EQ(r.end.freshFirstBakes, int64_t(0));
+    CHECK_EQ(r.end.balancedRebakes, int64_t(0));
+    CHECK(r.coverLogged);
+    CHECK(!r.anyFreshLine);                  // no line of 5643's switches while they are off
+}
+
+C5R_TEST(fresh_first_bakes_every_tile_without_a_bake_before_a_rebake) {
+    const FreshRun off = freshRun(0);
+    const FreshRun r = freshRun(2);
+    CHECK(r.inForceLogged);
+    CHECK(r.coverStep > 1);
+    CHECK_EQ(r.vStep, r.coverStep + 1);      // V waits for every land tile to hold a bake, then goes first
+    CHECK(!r.firstHintV);                    // the hints leave the visible stale tile out while the pass runs
+    CHECK_EQ(r.hints, size_t(10));
+    CHECK_EQ(r.hintMismatches, 0);
+    CHECK_EQ(r.end.balancedRebakes, int64_t(0));
+    CHECK_EQ(r.end.freshFirstBakes, int64_t(r.coverStep));   // every bake before the cover came from the pass
+    CHECK_EQ(r.end.coverRebakes, int64_t(0));
+    CHECK_EQ(off.end.coverRebakes, int64_t(1));              // the default re-baked V on the way
+    // the same end: every land tile baked at its generation, the same bakes and re-bakes, the same resident set
+    CHECK(r.end.aheadDone);
+    CHECK_EQ(r.unbakedLand, 0u);
+    CHECK_EQ(r.end.bakes, off.end.bakes);
+    CHECK_EQ(r.end.rebakes, off.end.rebakes);
+    CHECK_EQ(r.end.resident, off.end.resident);
+    CHECK_EQ(r.end.cacheBytes, off.end.cacheBytes);
+    CHECK_EQ(r.end.slicesUsed, off.end.slicesUsed);
+    CHECK_EQ(r.steps, off.steps);
+    CHECK(r.coverStep < off.coverStep);      // every land tile has a bake one bake sooner (V's re-bake moved after it)
+}
+
+C5R_TEST(fresh_first_balanced_rebakes_a_visible_tile_in_every_eighth_slot) {
+    const FreshRun off = freshRun(0);
+    const FreshRun r = freshRun(1);
+    CHECK(r.inForceLogged);
+    CHECK_EQ(r.vStep, 8);
+    CHECK(r.eighthHintV);
+    CHECK(!r.firstHintV);
+    CHECK_EQ(r.hintMismatches, 0);
+    CHECK_EQ(r.end.balancedRebakes, int64_t(1));
+    CHECK_EQ(r.end.freshFirstBakes, int64_t(r.coverStep - 1));
+    CHECK(r.end.aheadDone);
+    CHECK_EQ(r.unbakedLand, 0u);
+    CHECK_EQ(r.end.bakes, off.end.bakes);
+    CHECK_EQ(r.end.rebakes, off.end.rebakes);
+    CHECK_EQ(r.end.resident, off.end.resident);
+}
+
+C5R_TEST(fresh_first_not_in_force_with_a_radius) {
+    const FreshRun r = freshRun(3);
+    CHECK(r.notInForceLogged);
+    CHECK_EQ(r.vStep, 1);                    // the ring order, as with the switches off
+    CHECK(r.firstHintV);
+    CHECK_EQ(r.hintMismatches, 0);
+    CHECK_EQ(r.end.freshFirstBakes, int64_t(0));
+    CHECK_EQ(r.end.balancedRebakes, int64_t(0));
+    CHECK(r.end.aheadDone);
+    CHECK_EQ(r.unbakedLand, 0u);
+}
+
+// Ticket 5643: a tile whose first bake failed is tried again in the fresh pass once it is raised (its generation rises),
+// though the pass's cursor had passed it.
+C5R_TEST(fresh_first_retries_a_failed_first_bake_after_a_raise) {
+    StandinFaults fl;
+    fl.failX = 12;
+    fl.failY = 9;
+    ResidencyOptions o = fast();
+    o.staleBeforeDraw = false;
+    o.freshFirst = true;
+    o.catchUpVisible = false;
+    o.burst = 0;          // no bake before the draw; idle's bucket holds one token
+    o.rate = 1e8;         // ... refilled by every call (a microsecond is 100 tokens)
+    Fixture f(o, fl);
+    f.res.beforeDraw(f.d.ctx, f.r, view(kVx, kVy), 50);   // the rings from B: the failing tile is in ring 0
+    f.res.idle(f.d.ctx, 0.0001);
+    for (int step = 0; step < 400 && f.res.stats().failures == 0; ++step) f.res.idle(f.d.ctx, 0.0001);
+    CHECK_EQ(f.res.stats().failures, int64_t(1));
+    CHECK(!f.res.stats().aheadDone);
+    const int64_t bakes1 = f.res.stats().bakes;
+    for (int step = 0; step < 4; ++step) f.res.idle(f.d.ctx, 0.0001);   // the pass goes on past it
+    CHECK(f.res.stats().bakes > bakes1);
+    CHECK_EQ(f.res.stats().failures, int64_t(1));
+    CHECK(f.res.raiseTile(kVx, kVy));
+    f.res.idle(f.d.ctx, 0.0001);   // the next bake is the raised tile again (it fails again: the fault stays)
+    CHECK_EQ(f.res.stats().failures, int64_t(2));
+}
+
+// ---------------------------------------------------------------- ticket 5612: the walks over the listed tiles only
+
+namespace {
+// Two residencies fed the same calls: `cut` walks its list, `full` every tile (setFullWalk, the walk before 5612). Every
+// frame compares what the walks did (traceWalks: the draw copies made and given back with their draw ids, every tile
+// handed with its draw ids or near entries, near key and generation, in order) and the counters they feed.
+struct WalkPair {
+    Dev d;
+    heightfield::HeightGrid g;
+    terrain::Renderer rc, rf;
+    StandinBaker bc{StandinFaults()}, bf{StandinFaults()};
+    FakeNearBaker nc, nf;
+    std::vector<WalkEvent> ec, ef;   // before the residencies: their destructors still trace (draw copies given back)
+    Residency cut, full;
+    bool nearOn = false;
+    int cutFrames = 0;   // frames checked to walk fewer tiles than the map
+    WalkPair(const ResidencyOptions& o, bool wrap) : g(field()) {
+        g.wrapX = wrap;
+        nearOn = o.nearCaches;
+        const std::string exe = c5r::test::exePath();   // skips when C5R_EXE is not set
+        for (terrain::Renderer* r : {&rc, &rf}) {
+            CHECK_OK(r->init(d.dev, std::wstring(exe.begin(), exe.end()), L""));
+            CHECK_OK(r->setHeightField(g, 1));
+        }
+        CHECK_OK(bc.init(d.dev, d.ctx));
+        CHECK_OK(bf.init(d.dev, d.ctx));
+        nc.dev = nf.dev = d.dev;
+        ResidencyOptions oc = o, of = o;
+        if (o.nearCaches) {
+            oc.nearBaker = &nc;
+            of.nearBaker = &nf;
+        }
+        CHECK_OK(cut.init(&bc, oc));
+        CHECK_OK(full.init(&bf, of));
+        full.setFullWalk(true);
+        cut.traceWalks(&ec);
+        full.traceWalks(&ef);
+        CHECK_OK(cut.onField(d.dev, g, 1, 1));
+        CHECK_OK(full.onField(d.dev, g, 1, 1));
+    }
+    // the events since the last check are the same, in the same order (the first difference printed)
+    void sameEvents(const char* what) {
+        if (ec != ef) {
+            size_t k = 0;
+            while (k < ec.size() && k < ef.size() && ec[k] == ef[k]) k++;
+            std::printf("  %s: walk events differ at %zu of %zu / %zu", what, k, ec.size(), ef.size());
+            if (k < ec.size()) std::printf("; cut tile %u what %u a %d b %d key %u gen %u", ec[k].tile, ec[k].what, ec[k].a,
+                                           ec[k].b, ec[k].key, ec[k].generation);
+            if (k < ef.size()) std::printf("; full tile %u what %u a %d b %d key %u gen %u", ef[k].tile, ef[k].what, ef[k].a,
+                                           ef[k].b, ef[k].key, ef[k].generation);
+            std::printf("\n");
+        }
+        CHECK(ec == ef);
+        ec.clear();
+        ef.clear();
+    }
+    void sameStats() {
+        const ResidencyStats a = cut.stats(), b = full.stats();
+        CHECK_EQ(a.drawCopies, b.drawCopies);
+        CHECK_EQ(a.drawInUse, b.drawInUse);
+        CHECK_EQ(a.drawTextures, b.drawTextures);
+        CHECK_EQ(a.bakes, b.bakes);
+        CHECK_EQ(a.rebakes, b.rebakes);
+        CHECK_EQ(a.evicted, b.evicted);
+        CHECK_EQ(a.resident, b.resident);
+        CHECK_EQ(a.oomEvents, b.oomEvents);
+        CHECK_EQ(a.radiusInForce, b.radiusInForce);
+        CHECK_EQ(a.sinkErrors, b.sinkErrors);
+        CHECK_EQ(a.nearUpres, b.nearUpres);
+        CHECK_EQ(a.nearBakeFailures, b.nearBakeFailures);
+        CHECK_EQ(a.nearDrawn256, b.nearDrawn256);
+        CHECK_EQ(a.nearDrawn512, b.nearDrawn512);
+        CHECK_EQ(a.nearHeld256, b.nearHeld256);
+        CHECK_EQ(a.nearHeld512, b.nearHeld512);
+        CHECK_EQ(cut.lastDrawLaps().handed, full.lastDrawLaps().handed);
+        CHECK_EQ(cut.lastDrawLaps().drawCopies, full.lastDrawLaps().drawCopies);
+        CHECK_EQ(cut.lastDrawLaps().changed, full.lastDrawLaps().changed);
+    }
+    // Tiles of rings 0 and 1 (tileRing answers for them also while the rings are deferred).
+    uint32_t ring01() const {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < TX * TY; ++i) {
+            const int r = cut.tileRing(i % TX, i / TX);
+            n += r == 0 || r == 1;
+        }
+        return n;
+    }
+    // One frame on both (no time budget: the same bakes in both). listed: the cut must walk fewer tiles than the map (a
+    // frame after a field or a restore walks every tile, as do frames after a whole-map bake-ahead); exact: nothing was
+    // marked since the last frame and the near pairs are off, so the cut walks rings 0 and 1 exactly.
+    // allocFails: a draw-copy allocation fails in this frame (failDrawCopiesAfter): the audit then counts the tile left
+    // without its copy, the same on both.
+    void frame(const ResidencyView& v, bool listed, bool exact = false, bool allocFails = false) {
+        cut.beforeDraw(d.ctx, rc, v, 1e6);
+        full.beforeDraw(d.ctx, rf, v, 1e6);
+        sameEvents("frame");
+        sameStats();
+        // the audit: nothing left that a walk over every tile would still do (dirty, a changed near key, draw copies
+        // outside rings 0-1, a tile within ring 1 without its copy)
+        CHECK_EQ(cut.walkAudit(), full.walkAudit());
+        if (!allocFails) CHECK_EQ(cut.walkAudit(), 0u);
+        CHECK_EQ(full.lastDrawLaps().walked, TX * TY);
+        if (listed) {
+            CHECK(cut.lastDrawLaps().walked < TX * TY);
+            cutFrames++;
+        }
+        if (exact) CHECK_EQ(cut.lastDrawLaps().walked, ring01());
+    }
+    // idle() on each until its bake-ahead is done and no tile needs a bake (the same bakes in the same order on both),
+    // then the events compared
+    void idleBoth() {
+        for (Residency* r : {&cut, &full})
+            for (int i = 0; i < 4000 && (!r->stats().aheadDone || r->stats().pending > 0) && !r->stats().stopped; ++i) {
+                Sleep(1);
+                r->idle(d.ctx, 50);
+            }
+        sameEvents("idle");
+        CHECK_EQ(cut.stats().bakes, full.stats().bakes);
+    }
+};
+
+// The first visible land tile of the cut's set (TX * TY when none).
+uint32_t firstVisibleLand(const Residency& r) {
+    std::vector<uint32_t> vis;
+    r.visibleTiles(vis);
+    for (uint32_t i : vis)
+        if (r.tileClass(i % TX, i / TX) >= 2) return i;
+    return TX * TY;
+}
+}  // namespace
+
+// Ticket 5612 (epic 0686): the draw copies' walk and the hand-over walk visit only rings 0 and 1, the visible set and the
+// tiles marked since the last walk, and do exactly what the walk over every tile does: the same draw copies (draw ids
+// from the same free list), the same tiles handed with the same views, near keys and generations, in the same order.
+// Over state-5 near pairs, a near switch (a close camera: 512 pairs for held 256 ones), a failed near bake, a bake
+// before the draw (a raise of a visible tile) and in idle() (a raise beyond ring 1), visible-set changes moving and still,
+// an eviction under a radius (radius 1, with wrap: ring 1 over the seam), out of memory (radius -1 -> 5, then a far
+// view evicts), the BC1 path without arrays, and still frames, where with the near pairs off the walk is rings 0 and 1
+// exactly.
+C5R_TEST(walks_visit_only_the_listed_tiles_and_match_the_full_walk) {
+    struct Case {
+        const char* name;
+        bool arrays, nearCaches, wrap;
+        int radius;
+        bool oom;
+    };
+    const Case cases[] = {{"near, whole map", true, true, false, -1, false},
+                          {"near, radius 1, wrap", true, true, true, 1, false},
+                          {"no near, out of memory", true, false, false, -1, true},
+                          {"no near, whole map, wrap", true, false, true, -1, false},
+                          {"near, no arrays", false, true, false, -1, false}};
+    for (const Case& c : cases) {
+        std::printf("  case: %s\n", c.name);
+        ResidencyOptions o = fast();
+        o.arrays = c.arrays;
+        o.radius = c.radius;
+        o.nearCaches = c.nearCaches;
+        if (c.oom) {
+            o.arrayChunk = 4;
+            o.memoryLimitMb = 60 * 2 * cacheBytes(256) / 1048576.0;   // 60 tiles
+        }
+        WalkPair w(o, c.wrap);
+        const bool exact = !c.nearCaches;
+        // the field's first draw walks every tile; then still frames (near: two up-res a settled frame, state 5)
+        w.frame(view(8, 6), false);
+        for (int i = 0; i < 4; ++i) w.frame(view(8, 6), true, exact && i > 0);
+        // the bake-ahead: every land tile in the radius marked by its bake (or out of memory), then still frames
+        w.idleBoth();
+        w.frame(view(8, 6), false);
+        w.frame(view(8, 6), true, exact);
+        // a near switch: a close camera wants 512 pairs (a held 256 pair asks for a new size while the pool has two)
+        ResidencyView close = view(8, 6, 35.0f, 20.0f);
+        for (int i = 0; i < 6; ++i) w.frame(close, true);
+        if (c.nearCaches) CHECK(w.cut.stats().nearHeld512 > 0);
+        // visible-set changes while moving (one up-res a frame), then a still frame
+        const uint32_t path[][2] = {{9, 6}, {10, 7}, {12, 8}, {13, 9}, {0, 6}, {1, 6}};
+        for (const auto& p : path) {
+            ResidencyView v = view(p[0], p[1]);
+            v.moving = true;
+            w.frame(v, true);
+        }
+        w.frame(view(1, 6), true);
+        w.frame(view(1, 6), true, exact && !c.oom);
+        // a draw-copy allocation out of memory in the middle of the walk (the third of a new view's ring 0-1 copies):
+        // the radius drops (-1 -> 5, 1 -> 0, 5 -> 4) and evictOutside drops tiles before and after it, inside the walk
+        if (c.arrays) {
+            const int64_t oom0 = w.cut.stats().oomEvents;
+            w.cut.failDrawCopiesAfter(2);
+            w.full.failDrawCopiesAfter(2);
+            w.frame(view(7, 4), false, false, true);
+            CHECK(w.cut.stats().oomEvents > oom0);
+            w.frame(view(7, 4), true);   // the tile left without its copy gets it now, on both
+        }
+        // a bake before the draw: a raised visible tile (near: its held pair asks for a new one)
+        const uint32_t vt = firstVisibleLand(w.cut);
+        CHECK(vt < TX * TY);
+        if (vt < TX * TY) {
+            CHECK(w.cut.raiseTile(vt % TX, vt / TX));
+            CHECK(w.full.raiseTile(vt % TX, vt / TX));
+        }
+        w.frame(view(1, 6), true);
+        // a bake in idle(): a raised tile far from the view, baked outside beforeDraw; the next frame hands it over
+        CHECK(w.cut.raiseTile(12, 9) == w.full.raiseTile(12, 9));
+        w.idleBoth();
+        w.frame(view(1, 6), true);
+        // a failed near bake leaves the tile on its BC1 pair
+        w.nc.fail = w.nf.fail = true;
+        for (int i = 0; i < 2; ++i) w.frame(view(5, 4), true);
+        w.nc.fail = w.nf.fail = false;
+        // back over the map: the far side (radius 1 / out of memory: evictions), then a settle
+        for (const auto& p : path) {
+            ResidencyView v = view(15 - p[0], 11 - p[1]);
+            v.moving = true;
+            w.frame(v, true);
+        }
+        for (int i = 0; i < 4; ++i) w.frame(view(3, 2), true, exact && !c.oom && i > 0);
+        if (c.oom) CHECK(w.cut.stats().oomEvents >= 1);
+        if (c.radius >= 0 || c.oom) CHECK(w.cut.stats().evicted > 0);
+        if (c.nearCaches) {
+            CHECK(w.cut.stats().nearUpres > 0);
+            CHECK(w.cut.stats().nearBakeFailures > 0);
+        }
+        CHECK(w.cutFrames > 20);
+    }
+}
+
+// Ticket 5612: the events that make the next draw walk every tile, and what follows them, against the full walk: a
+// restored near state (restoreNear: pairs on tiles that have no BC1 bake at all, as the offline player's settle can
+// leave them), a live edit that turns such a tile to water (onFieldRegion -> scanTile -> dropTile: the pair goes back in
+// onEvict before dropTile's early return for a tile without a bake, so its key changes with no dirty mark), a release
+// (releaseAll, the near textures with it) and the field again. Between them, still frames walk the list only.
+C5R_TEST(walks_match_the_full_walk_after_restore_edit_and_release) {
+    // the state to restore: a residency with BC1 bakes and near pairs at view (8, 6)
+    std::vector<uint8_t> state;
+    {
+        ResidencyOptions o = fast();
+        FakeNearBaker nb;
+        o.nearCaches = true;
+        o.nearBaker = &nb;
+        Fixture f(o);
+        nb.dev = f.d.dev;
+        for (int i = 0; i < 8; ++i) f.res.beforeDraw(f.d.ctx, f.r, view(8, 6), 1e6);
+        CHECK(f.res.stats().nearHeld256 + f.res.stats().nearHeld512 >= 8u);
+        CHECK(f.res.nearState(state));
+    }
+    // the pair under test: no BC1 bake before the draw (burst 0, no catch-up) and no idle, so the restored pairs sit on
+    // tiles without a bake
+    ResidencyOptions o = fast();
+    o.burst = 0;
+    o.catchUpVisible = false;
+    o.nearCaches = true;
+    WalkPair w(o, false);
+    w.frame(view(8, 6), false);
+    w.frame(view(8, 6), true);
+    uint32_t pc = 0, pf = 0;
+    CHECK_OK(w.cut.restoreNear(w.d.ctx, state.data(), state.size(), &pc));
+    CHECK_OK(w.full.restoreNear(w.d.ctx, state.data(), state.size(), &pf));
+    CHECK(pc >= 8u);
+    CHECK_EQ(pc, pf);
+    w.frame(view(8, 6), false);   // after a restore: every tile
+    w.frame(view(8, 6), true);
+    // a tile with a pair and no bake
+    uint32_t pt = TX * TY;
+    for (uint32_t i = 0; i < TX * TY && pt == TX * TY; ++i)
+        if (w.cut.nearPair(i % TX, i / TX, nullptr, nullptr, nullptr) && !w.cut.tileHasBake(i % TX, i / TX)) pt = i;
+    CHECK(pt < TX * TY);
+    if (pt >= TX * TY) return;
+    // the edit: that tile's read window (64 + 2 x 4 samples) to 0 (class 1, water)
+    heightfield::HeightGrid g2 = w.g;
+    const uint32_t x0 = (pt % TX) * 64, y0 = (pt / TX) * 64;
+    terrain::SampleRect rect;
+    rect.x0 = x0 >= 4 ? x0 - 4 : 0;
+    rect.y0 = y0 >= 4 ? y0 - 4 : 0;
+    rect.x1 = std::min(x0 + 68, g2.samplesX);
+    rect.y1 = std::min(y0 + 68, g2.samplesY);
+    for (uint32_t y = rect.y0; y < rect.y1; ++y)
+        for (uint32_t x = rect.x0; x < rect.x1; ++x) g2.h[g2.index(x, y)] = 0;
+    const std::vector<terrain::SampleRect> rects(1, rect);
+    CHECK_OK(w.cut.onFieldRegion(w.d.dev, g2, rects));
+    CHECK_OK(w.full.onFieldRegion(w.d.dev, g2, rects));
+    CHECK_EQ(w.cut.tileClass(pt % TX, pt / TX), 1);
+    CHECK(!w.cut.nearPair(pt % TX, pt / TX, nullptr, nullptr, nullptr));
+    w.frame(view(8, 6), false);   // after an edit: every tile; the tile's pair is gone, handed as such
+    w.frame(view(8, 6), true);
+    w.frame(view(9, 6), true);
+    // a release (device lost) and the field again: every tile, then the list
+    w.cut.release();
+    w.full.release();
+    w.sameEvents("release");
+    CHECK_OK(w.cut.onField(w.d.dev, w.g, 1, 2));
+    CHECK_OK(w.full.onField(w.d.dev, w.g, 1, 2));
+    w.frame(view(9, 6), false);
+    w.frame(view(9, 6), true);
+    w.frame(view(10, 7), true);
+    CHECK(w.cutFrames >= 6);
 }
 
 C5R_TEST_MAIN

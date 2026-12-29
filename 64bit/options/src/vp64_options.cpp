@@ -19,6 +19,9 @@ namespace
 // 9081: RoadLayout, the only one, became a plain visual addition, the owner 2026-11-23). A
 // reserved row (an empty key) leaves the trailing fields out on purpose (zero: kCatNone, no needsKey, no title, no
 // valueCategory); clang's -Wextra (clang-cl /W4) would call that a missing initializer.
+// Ticket 5667 (D426 step 2): every row with a key ends with its live-change group and its multiplayer field (LiveGroup,
+// Multiplayer; vp64_options.h), each set from where the code takes the value: the option-by-option reading, with the file
+// and function, is research/06-tooling-and-workflows/live-options.md section 2. A new option sorts itself there too.
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -34,7 +37,7 @@ const Def kDefs[kCount] = {
 	 "  0 to 128 = only the tiles within that many rings (hexes) of the screen. Uses less video\n"
 	 "      memory; tiles further away are baked when the camera comes near them.\n"
 	 "      5 is a good value when video memory is short.",
-	 kCatNone, NULL, "How much of the map's terrain stays baked"},
+	 kCatNone, NULL, "How much of the map's terrain stays baked", NULL, 0, kLiveRedraw, kMpPictureOnly},
 	{"Renderer", "ServerRenderer", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the map's terrain (experimental).\n"
 	 "Not a choice on this page: the installer switches it on with the patch, and the patch's\n"
@@ -43,7 +46,7 @@ const Def kDefs[kCount] = {
 	 "  1 = on: the server draws the terrain and the patch's compositor puts it into the\n"
 	 "      game's picture. Needs shell_composite.dll and shell_composite.sha256 beside the\n"
 	 "      patch's VP64 folder; if they are missing or do not match, the game draws the map.",
-	 kCatNone, NULL, "Server draws the map's terrain"},
+	 kCatNone, NULL, "Server draws the map's terrain", NULL, 0, kLiveNextStart, kMpUnknown},
 	{"Renderer", "WhiteFogMask", kTypeInt, 1, 0, 1,
 	 "Whether the patch gives the game's buildings, wonders, improvements, resources and trees\n"
 	 "their textures when the game's own fog-of-war drawing is switched off.\n"
@@ -52,7 +55,7 @@ const Def kDefs[kCount] = {
 	 "      uses it as the fog mask of those models. Works only with this exact game build;\n"
 	 "      otherwise the patch does nothing and says why in vpproxy.log.\n"
 	 "  0 = off: nothing changes; with the game's fog-of-war drawing off, those models draw dark red.",
-	 kCatNone, NULL, "Textures for models when fog drawing is off"},
+	 kCatNone, NULL, "Textures for models when fog drawing is off", NULL, 0, kLiveNextStart, kMpPictureOnly},
 	// id 3: was [Renderer] UiDrawListGrowth (ticket 0487, default 1). The owner, in person, one-off 9081, 2026-11-22:
 	// no longer an option; the proxy always grows the EXE's UI draw buffers (proxy_uidraw.cpp keeps its own build and
 	// byte checks).
@@ -66,30 +69,32 @@ const Def kDefs[kCount] = {
 	 "  0 = off: the game draws the units itself.\n"
 	 "  1 = on (default): the server draws the units, and with ServerCombat = 1 (its\n"
 	 "      default) it also plays the fights. Does nothing while ServerRenderer is 0.",
-	 kCatNone, NULL, "Server draws the units"},
+	 kCatNone, NULL, "Server draws the units", NULL, 0, kLiveHandOver, kMpUnknown},
 	{"Renderer", "ServerArc", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the red arc of an aimed ranged attack\n"
 	 "(experimental; needs ServerRenderer = 1).\n"
 	 "You see the same kind of arc either way, with no known gain in speed or memory. The\n"
 	 "server's arc is a test of the patch's renderer: it has not been checked against the game's\n"
-	 "picture for a release, and nothing takes over if it fails.\n"
+	 "picture for a release. If the server cannot draw it, the game draws the arc itself and the\n"
+	 "patch's log says so.\n"
 	 "Recommended: off (the default and the installer's setting).\n"
 	 "  0 = off (default): the game draws the arc itself.\n"
 	 "  1 = on: the server draws the arc and the game's own is switched off.\n"
 	 "      Does nothing while ServerRenderer is 0.",
-	 kCatNone, NULL, "Server draws the ranged-attack arc"},
+	 kCatNone, NULL, "Server draws the ranged-attack arc", NULL, 0, kLiveHandOver, kMpPictureOnly},
 	{"Renderer", "ServerPath", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the markers of a unit's planned move (the turn\n"
 	 "discs, the chevrons between them and the ring on the destination; experimental; needs\n"
 	 "ServerRenderer = 1).\n"
 	 "You see the same markers either way, with no known gain in speed or memory. The server's\n"
 	 "markers are a test of the patch's renderer: they have not been checked against the game's\n"
-	 "picture for a release, and nothing takes over if they fail.\n"
+	 "picture for a release. If the server cannot draw them, the game draws the markers itself\n"
+	 "and the patch's log says so.\n"
 	 "Recommended: off (the default and the installer's setting).\n"
 	 "  0 = off (default): the game draws the markers itself.\n"
 	 "  1 = on: the server draws them and the game's own are switched off.\n"
 	 "      Does nothing while ServerRenderer is 0.",
-	 kCatNone, NULL, "Server draws the planned-move markers"},
+	 kCatNone, NULL, "Server draws the planned-move markers", NULL, 0, kLiveHandOver, kMpPictureOnly},
 	{"Renderer", "ServerFarmFields", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server lays out and draws the farm fields and the tracks\n"
 	 "between them (experimental; needs ServerRenderer = 1).\n"
@@ -100,7 +105,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): the game lays out the farm fields itself.\n"
 	 "  1 = on: the server draws them, the same fields on every load of a save, and the game's\n"
 	 "      own farm-field layout is no longer run. Does nothing while ServerRenderer is 0.",
-	 kCatNone, NULL, "Server lays out and draws the farm fields"},
+	 kCatNone, NULL, "Server lays out and draws the farm fields", NULL, 0, kLiveNextLoad, kMpPictureOnly},
 	// ticket 0566 (D191): default 0 (was -1, stock pacing, until 2026-11-19)
 	{"Performance", "AiUpdateTickMs", kTypeInt, 0, -1, 100,
 	 "How often the game asks for the next AI player's moves during the AI turns.\n"
@@ -112,7 +117,7 @@ const Def kDefs[kCount] = {
 	 "  -1 = as the game does it: every 100 ms at most. The patch changes nothing.\n"
 	 "      Your own turn is not changed. Works only with this exact game build;\n"
 	 "      otherwise the patch writes an error report and the game keeps its own pacing.",
-	 kCatNone, NULL, "How often the AI's next moves are asked for"},
+	 kCatNone, NULL, "How often the AI's next moves are asked for", NULL, 0, kLiveAtOnce, kMpUnknown},
 	{"Performance", "AiSkipVisualDrain", kTypeInt, 0, 0, 2,
 	 "Whether the next AI player may start before the previous one's moves have been shown\n"
 	 "(experimental).\n"
@@ -125,7 +130,7 @@ const Def kDefs[kCount] = {
 	 "      they are shown (prototype; best with AiDrainUnordered = 1).\n"
 	 "      Your own turn is not changed. Works only with this exact game build;\n"
 	 "      otherwise the patch writes an error report and the game keeps its own pacing.",
-	 kCatNone, NULL, "AI players' turns end before last moves shown"},
+	 kCatNone, NULL, "AI players' turns end before last moves shown", NULL, 0, kLiveAtOnce, kMpMustMatch},
 	{"Performance", "AiDrainUnordered", kTypeInt, 0, 0, 1,
 	 "Whether the AI's moves that are still to be shown at the end of the AI turns are shown\n"
 	 "all at once instead of one step per frame (experimental; needs AiSkipVisualDrain = 1 or 2).\n"
@@ -135,14 +140,14 @@ const Def kDefs[kCount] = {
 	 "  1 = on: the end of the AI turns is shorter; the AI's last moves appear together.\n"
 	 "      Only with Quick Combat and Quick Movement on. Works only with this exact game\n"
 	 "      build; otherwise the patch writes an error report and the game keeps its own pacing.",
-	 kCatNone, NULL, "Show the AI's last moves all at once"},
+	 kCatNone, NULL, "Show the AI's last moves all at once", NULL, 0, kLiveAtOnce, kMpMustMatch},
 	{"Performance", "GameEventsOneCrossing", kTypeInt, 0, 0, 1,
 	 "Whether a Lua game event the game raises crosses from the 64-bit server to the game once\n"
 	 "instead of once per argument (experimental speed-up; the game plays the same).\n"
 	 "The installer leaves it off.\n"
 	 "  0 = off (default): every event crosses as before.\n"
 	 "  1 = on: the server keeps the event's arguments and sends them with the event.",
-	 kCatNone, NULL, "Lua events cross to the game once (speedup)"},
+	 kCatNone, NULL, "Lua events cross to the game once (speedup)", NULL, 0, kLiveAtOnce, kMpMustMatch},
 	{"Renderer", "ServerCities", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the cities: their buildings, walls, wonders and\n"
 	 "ruins (experimental; needs ServerRenderer = 1).\n"
@@ -151,7 +156,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): the game draws the cities itself.\n"
 	 "  1 = on: the server draws every city model it has; a model it lacks (a mod's) is still\n"
 	 "      drawn by the game. Does nothing while ServerRenderer is 0.",
-	 kCatNone, NULL, "Server draws the cities"},
+	 kCatNone, NULL, "Server draws the cities", NULL, 0, kLiveHandOver, kMpPictureOnly},
 	{"Renderer", "ServerLandmarks", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the improvements, resources, natural wonders\n"
 	 "and pontoon bridges (experimental; needs ServerRenderer = 1).\n"
@@ -160,7 +165,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): the game draws them itself.\n"
 	 "  1 = on: the server draws every such model it has; a model it lacks (a mod's) is still\n"
 	 "      drawn by the game. Does nothing while ServerRenderer is 0.",
-	 kCatNone, NULL, "Server draws improvements and resources"},
+	 kCatNone, NULL, "Server draws improvements and resources", NULL, 0, kLiveHandOver, kMpPictureOnly},
 	// id 14 (ticket 0613, reserved for 0465's [Extras] flag under K4; MC #13471): a bugfix, default 1 (D169), the owner's
 	// word at the merge. An [Extras] row here, among the ids below the switches: written in the [Extras] block all the same
 	{"Extras", "FixUnknownWonderBase", kTypeInt, 1, 0, 1,
@@ -172,7 +177,7 @@ const Def kDefs[kCount] = {
 	 "  1 = on (the default; also needs EnableBugfixes = 1).\n"
 	 "  0 = off: as the game draws it, on the ground of Mount Fuji.",
 	 kCatBugfix, NULL,
-	 "Unknown natural wonders on their own ground"},
+	 "Unknown natural wonders on their own ground", NULL, 0, kLiveNextLoad, kMpPictureOnly},
 	{"Performance", "HiddenEmbarks", kTypeInt, 0, 0, 1,
 	 "Whether the game skips showing the AI's units boarding and leaving boats where no human\n"
 	 "player can see them, and shows each such unit as it is when it comes into view.\n"
@@ -182,7 +187,7 @@ const Def kDefs[kCount] = {
 	 "  1 = on: the AI turns are shorter; out of sight nothing changes, and a unit that comes\n"
 	 "      into view shows its right model. Needs the patch's own game DLL; otherwise the\n"
 	 "      patch writes an error report and the game shows every embark as before.",
-	 kCatNone, NULL, "Skip AI embarks no one can see"},
+	 kCatNone, NULL, "Skip AI embarks no one can see", NULL, 0, kLiveAtOnce, kMpMustMatch},
 	// ---- [Extras] (ticket 4931; docs/extras/flags-and-messages-design.md 1.2). Written last in the default file, as one
 	// block (DefaultFileText): the switches, then the bugfixes, then the visual additions. A feature row comes with its
 	// feature (E12): it fills one of the reserved rows below with its key, help, category and needsKey, default 0 until
@@ -194,7 +199,7 @@ const Def kDefs[kCount] = {
 	 "  1 = on (default): every fix below that is switched on is used.\n"
 	 "  0 = off: every fix below is off, whatever its own line says; the game draws as it always did.",
 	 kCatSwitch, NULL,
-	 "Bugfixes"},
+	 "Bugfixes", NULL, 0, kLiveRedraw, kMpUnknown},
 	{"Extras", "EnableVisualAdditions", kTypeInt, 0, 0, 1,
 	 "New visual polish that the game does not have.\n"
 	 "Only the picture changes; the game's rules and saves do not. Some shorten\n"
@@ -202,7 +207,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): no addition is used, whatever its own line says.\n"
 	 "  1 = on: every addition below that is switched on is used. The installer asks you about this.",
 	 kCatSwitch, NULL,
-	 "Visual additions"},
+	 "Visual additions", NULL, 0, kLiveRedraw, kMpUnknown},
 	// id 18 (ticket 4934, MC #7273, D212; ticket 4940, D215, MC #8261 and #10673): RoadLayout (was FixRoadLayout 0-1, never
 	// shipped); default 0 until the maintainer changes it (E4, D212). A visual addition with every value (the owner, 2026-11-23,
 	// in person to one-off 9081: the road options sit with the visual additions; was a category per value, 1 a bugfix and
@@ -217,7 +222,7 @@ const Def kDefs[kCount] = {
 	 "  2 = all connections: every two neighbouring plots with a road are joined, as in\n"
 	 "      Civilization III, laid out as 1. RoadJunction and RoadJitter shape it.",
 	 kCatVisual, NULL,
-	 "Road and railroad layout"},
+	 "Road and railroad layout", NULL, 0, kLiveRedraw, kMpPictureOnly},
 	// ids 19 and 21: reserved (MC #7273, K4) for FixRoadBridges and ExperimentSharperTerrain; each feature's own ticket
 	// fills its row. An empty key is never matched, written or documented, and is no extra.
 	{"Extras", "", kTypeInt, 0, 0, 0, ""},
@@ -232,7 +237,7 @@ const Def kDefs[kCount] = {
 	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default). 1 = on.",
 	 kCatVisual, NULL,
-	 "Roads keep clear of improvements"},
+	 "Roads keep clear of improvements", NULL, 0, kLiveRedraw, kMpPictureOnly},
 	{"Extras", "", kTypeInt, 0, 0, 0, ""},
 	// id 22 (ticket 4938, MC #7345): the contribution guide's worked example, a visual addition; default 0 (E4)
 	{"Extras", "VisibleAreaOutline", kTypeInt, 0, 0, 1,
@@ -240,7 +245,7 @@ const Def kDefs[kCount] = {
 	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
-	 "Outline of the area you see"},
+	 "Outline of the area you see", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// ids 23-27 (epic 0455, MC #7491; 26 FixAirBases, a bugfix, by MC #7901; 27 AirInterceptPatrol by MC #8114): the
 	// unit extras; each needs ServerUnits = 1 (its consumer says so, one line);
 	// default 0 until the maintainer accepts (E4; ShipsMoored off by default by D207)
@@ -251,7 +256,7 @@ const Def kDefs[kCount] = {
 	 "Recommended: on (the installer's setting).\n"
 	 "  0 = off (default for now). 1 = on (also needs EnableBugfixes = 1).",
 	 kCatBugfix, NULL,
-	 "Units kept out of mountain and hill rock"},
+	 "Units kept out of mountain and hill rock", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// id 24: a test value since D243 (ticket 4983, MC #11877: looks a-c are not offered to players; PerimeterGarrisons,
 	// id 32, is): read and logged, not in the default file or on the installer's page (Def::testOnly)
 	{"Extras", "GarrisonVisible", kTypeInt, 0, 0, 1,
@@ -259,7 +264,7 @@ const Def kDefs[kCount] = {
 	 "Needs ServerUnits = 1.\n"
 	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
-	 "City garrison shown at the city", NULL, 1},
+	 "City garrison shown at the city", NULL, 1, kLiveAtOnce, kMpPictureOnly},
 	// D250 (the owner, 2026-11-24) and D381 (2026-12-05, ticket 5247): 1 = look (a), the bow to the city at the ship's own
 	// size (was look (d), 0.8 of it), 2 = look (b); looks (c) and (d) are not offered (tickets 4984, 5247)
 	{"Extras", "ShipsMoored", kTypeInt, 0, 0, 2,
@@ -267,10 +272,10 @@ const Def kDefs[kCount] = {
 	 "Needs ServerUnits = 1.\n"
 	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default).\n"
-	 "  1 = bow to the city, at the ship's own size; several ships side by side.\n"
-	 "  2 = alongside the shore; several ships end to end.",
+	 "  1 = bow to the city, at the ship's own size; each ship at its own corner of the city's tile.\n"
+	 "  2 = alongside the shore; each ship at its own edge of the city's tile.",
 	 kCatVisual, NULL,
-	 "Ships moored in cities"},
+	 "Ships moored in cities", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	{"Extras", "FixAirBases", kTypeInt, 1, 0, 1,
 	 "Draws your aircraft at their city or carrier also after a rebase, a carrier's move or a fight,\n"
 	 "as the game draws them after a load. Needs ServerUnits = 1.\n"
@@ -278,7 +283,7 @@ const Def kDefs[kCount] = {
 	 "Recommended: on (the default).\n"
 	 "  0 = off. 1 = on (the default; also needs EnableBugfixes = 1).",
 	 kCatBugfix, NULL,
-	 "Aircraft shown at their base after a move"},
+	 "Aircraft shown at their base after a move", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// ticket 4986 (MC #29821, the D250 pattern): the value is the look, 1-4 = looks (a)-(d); default 0 until the owner
 	// picks (D169)
 	{"Extras", "AirInterceptPatrol", kTypeInt, 0, 0, 4,
@@ -292,7 +297,7 @@ const Def kDefs[kCount] = {
 	 "  3 = a ring at half the intercept range, flown low over the base.\n"
 	 "  4 = a small ring of one and a half tiles close to the base.",
 	 kCatVisual, NULL,
-	 "Intercepting aircraft fly a patrol loop"},
+	 "Intercepting aircraft fly a patrol loop", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// id 28 (ticket 4783, MC #8627): route S's switch; default 1 (the MC's: the beta's fights are the server's), a
 	// troubleshooting switch a tester can be asked to set to 0
 	{"Renderer", "ServerCombat", kTypeInt, 1, 0, 1,
@@ -304,7 +309,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off: the game times the fights and plays their sounds and effects itself; the units\n"
 	 "      are still drawn by the server. Switch this off if fights look or sound wrong.\n"
 	 "      Does nothing while ServerUnits is 0.",
-	 kCatNone, NULL, "Server plays the fights"},
+	 kCatNone, NULL, "Server plays the fights", NULL, 0, kLiveHandOver, kMpUnknown},
 	// id 29 (ticket 0635, MC #9004, #9011; D224): read only by the proxy's BootOff (the patch switched off); default 1
 	{"Proxy", "GuardsWhenOff", kTypeInt, 1, 0, 1,
 	 "Whether the patch keeps its guards against the game's own crashes while the patch is\n"
@@ -315,7 +320,7 @@ const Def kDefs[kCount] = {
 	 "  1 = on (default): the UI message queue guard and the farm builder guard run then too\n"
 	 "      (a farm field or road curve may be missing until the plot is redrawn).\n"
 	 "  0 = off: the patch adds nothing while it is switched off (for diagnosis only).",
-	 kCatNone, NULL, "Crash guards while the patch is off"},
+	 kCatNone, NULL, "Crash guards while the patch is off", NULL, 0, kLiveNextStart, kMpPictureOnly},
 	// ids 30-31 (ticket 4940, MC #10673): the shape of RoadLayout = 2 (all connections); visual additions, default 0 until
 	// the maintainer picks from the sheets (E4). No needsKey: the installer's page puts an extra under the extra it needs
 	// only when that one is a checkbox, and RoadLayout has three values; the consumer reads them only while RoadLayout = 2
@@ -330,7 +335,7 @@ const Def kDefs[kCount] = {
 	 "  2 = ring: a small roundabout in the centre, every road ending on it.\n"
 	 "  3 = rosette: each two neighbouring roads joined by a short curve round the centre.",
 	 kCatVisual, NULL,
-	 "Road crossings with all connections"},
+	 "Road crossings with all connections", NULL, 0, kLiveRedraw, kMpPictureOnly},
 	{"Extras", "RoadJitter", kTypeInt, 0, 0, 7,
 	 "How much the roads wobble from plot to plot when every connection is drawn, so that they\n"
 	 "run tile to tile but not ruler-straight.\n"
@@ -339,7 +344,7 @@ const Def kDefs[kCount] = {
 	 "  0 = none (default): straight from plot centre to plot centre.\n"
 	 "  1 to 7 = each plot's crossing point moved a fixed small amount: 1 a little, 7 the most.",
 	 kCatVisual, NULL,
-	 "Road wobble with all connections"},
+	 "Road wobble with all connections", NULL, 0, kLiveRedraw, kMpPictureOnly},
 	// id 32 (ticket 4983, D243, MC #11877): the owner's "Perimeter Garrisons", GarrisonVisible's look (d) as the players'
 	// option; a visual addition, default 0 (D243)
 	{"Extras", "PerimeterGarrisons", kTypeInt, 0, 0, 1,
@@ -348,7 +353,7 @@ const Def kDefs[kCount] = {
 	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
-	 "Perimeter Garrisons"},
+	 "Perimeter Garrisons", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// id 33 (ticket 0727, 0552's route R1): a bugfix of the EXE's own minimap, default 1 (D169; the ticket's default)
 	{"Extras", "FixMinimapUnexplored", kTypeInt, 1, 0, 1,
 	 "Clears tiles from the minimap when the game hides them again (a mod or a script that sets\n"
@@ -359,7 +364,7 @@ const Def kDefs[kCount] = {
 	 "  1 = on (the default; also needs EnableBugfixes = 1).\n"
 	 "  0 = off: as the game does it.",
 	 kCatBugfix, NULL,
-	 "Minimap forgets tiles hidden again"},
+	 "Minimap forgets tiles hidden again", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// ids 34-36 (ticket 0745, D255: 0739's audit gaps G2-G4, research/07 options-file.md section 10): features that shipped
 	// without a key. Each default is the behaviour of main before the key existed.
 	{"Proxy", "KeyboardHookThread", kTypeInt, 1, 0, 1,
@@ -370,7 +375,7 @@ const Def kDefs[kCount] = {
 	 "      only while the game's window is in front, and Windows shows no \"Not Responding\"\n"
 	 "      ghost window for a busy game.\n"
 	 "  0 = off: as the game does it: the hook runs on the game's main thread (for diagnosis only).",
-	 kCatNone, NULL, "Keyboard hook off the game's main thread"},
+	 kCatNone, NULL, "Keyboard hook off the game's main thread", NULL, 0, kLiveNextStart, kMpPictureOnly},
 	{"Proxy", "LeaderScenes", kTypeInt, 0, 0, 2,
 	 "Whether the 3D leader scenes of the civilizations in slots 22 to 42 are loaded (the\n"
 	 "43-civ variant only; the game itself loads them only for the first 22). Each scene costs\n"
@@ -379,7 +384,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): as the game does it: those leaders talk without their 3D scene.\n"
 	 "  1 = on demand: a leader's scene is loaded when its diplomacy screen first opens.\n"
 	 "  2 = all at load: every such AI leader's scene is loaded when the game loads.",
-	 kCatNone, NULL, "3D leader scenes for civilizations 22-42"},
+	 kCatNone, NULL, "3D leader scenes for civilizations 22-42", NULL, 0, kLiveNextStart, kMpPictureOnly},
 	{"Performance", "RenderFrameJobs", kTypeInt, -1, -1, 8,
 	 "How many helper threads the patch's 64-bit server uses to prepare each picture of the map\n"
 	 "(needs ServerRenderer = 1).\n"
@@ -388,7 +393,7 @@ const Def kDefs[kCount] = {
 	 "  -1 = automatic (default): 2 on a processor with more than 2 threads, else none.\n"
 	 "  0 = none: the server prepares each picture on its drawing thread alone.\n"
 	 "  1 to 8 = that many helper threads.",
-	 kCatNone, NULL, "Helper threads for the server's pictures"},
+	 kCatNone, NULL, "Helper threads for the server's pictures", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// id 37 (ticket 0755, D255; research/02 camera-and-picking.md 11.4): a bugfix of the EXE's wheel handling, default 1
 	// as proposed in the ticket (D169: a bugfix is on by default); the owner confirms it at the merge
 	{"Extras", "FixSmoothWheel", kTypeInt, 1, 0, 1,
@@ -401,7 +406,7 @@ const Def kDefs[kCount] = {
 	 "      whole notches, and each notch is one step.\n"
 	 "  0 = off: as the game does it.",
 	 kCatBugfix, NULL,
-	 "Trackpad and smooth wheel zoom per notch"},
+	 "Trackpad and smooth wheel zoom per notch", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// id 38 (ticket 0747, D255 G5/G5b; research/07 options-file.md 10.4): the disk the patch's logs keep; default 10, the
 	// proxy's keep_runs before the key (proxy/src/proxy_rt.cpp EffectiveKeepRuns), now also the compositor's kept logs
 	{"Logs", "KeepRuns", kTypeInt, 10, 1, 100,
@@ -411,7 +416,7 @@ const Def kDefs[kCount] = {
 	 "hour). The oldest go first; saves, this file and error reports are never deleted.\n"
 	 "More logs help when you report a problem; fewer save disk space. Play is not affected.\n"
 	 "  1 to 100 = keep that many of each (default 10); the newest is always kept.",
-	 kCatNone, NULL, "How many diagnostic logs are kept"},
+	 kCatNone, NULL, "How many diagnostic logs are kept", NULL, 0, kLiveNextStart, kMpPictureOnly},
 	// id 39: was [Renderer] HideTreadEffect (ticket 0784, D268, default 1). The owner, D316, 2026-11-28 (ticket 0896): a bug
 	// fix, no option; the landship's tread effect is always hidden while the server draws the units (proxy_shell.cpp sets
 	// VPSHELL_TREAD_FILTER=1 whenever ServerUnits = 1; the compositor's farm guard keeps its own byte checks and LOUD line).
@@ -429,7 +434,7 @@ const Def kDefs[kCount] = {
 	 "  1 = on (default): a model stays drawn until the game shows it is gone; some tens of\n"
 	 "      megabytes of the server's memory on the largest maps.\n"
 	 "  0 = off: only the models of the last few seconds are remembered (the patch before).",
-	 kCatNone, NULL, "Server keeps every model it has drawn"},
+	 kCatNone, NULL, "Server keeps every model it has drawn", NULL, 0, kLiveRedraw, kMpPictureOnly},
 	// id 41 (ticket 0787, D255; research/07 deferred-ai-deals-spec.md 3, 7.7): the first gameplay change, default 0 (D170,
 	// E4: 0 = stock until approved). The server hands its state to the DLL (server/src/srv_defer_ai_diplomacy.cpp)
 	{"Extras", "DeferAIDiplomacy", kTypeInt, 0, 0, 1,
@@ -450,7 +455,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): the AI's leader screens open during its turn, as in the game.\n"
 	 "  1 = on (also needs EnableGameplayChanges = 1): the AI's contacts wait for your turn.",
 	 kCatGameplay, NULL,
-	 "AI diplomacy waits for your turn"},
+	 "AI diplomacy waits for your turn", NULL, 0, kLiveAtOnce, kMpMustMatch},
 	// id 42 (ticket 0797, D270, D255; research/05 quick-combat-extra.md 6, 11): the owner's V2 as the one value; a visual
 	// addition, default 0 (D169, D255). Works under ServerUnits = 1 and ServerCombat = 1, which are no extras (no needsKey):
 	// the consumer asks QuickCombatAnimationsState()
@@ -466,7 +471,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): every fight at its full length.\n"
 	 "  1 = on (also needs EnableVisualAdditions = 1): every fight shown briefly.",
 	 kCatVisual, NULL,
-	 "Quick combat animations"},
+	 "Quick combat animations", NULL, 0, kLiveAtOnce, kMpUnknown},
 	// id 43 (ticket 0787; the MC 2026-11-27, #19070/#19072, spec O1): the switch of the third category, default 0 (an
 	// extra's default is the owner's approval, D170/D173); the same rule as EnableVisualAdditions
 	{"Extras", "EnableGameplayChanges", kTypeInt, 0, 0, 1,
@@ -475,13 +480,13 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): no gameplay change is used, whatever its own line says.\n"
 	 "  1 = on: every gameplay change below that is switched on is used.",
 	 kCatSwitch, NULL,
-	 "Gameplay changes"},
+	 "Gameplay changes", NULL, 0, kLiveAtOnce, kMpMustMatch},
 	// ids 44-45 (ticket 0807, D255, MC #19459: one key per kind, a value per variant, as RoadLayout): the look of a city
 	// connection (the roads and railroads the game counts as connecting a city to the capital; stock draws them in a band
 	// of their own, wider than a plain road); visual additions, default 0 (stock's look) until the owner picks per kind
 	// (D170). No needsKey (RoadLayout has three values, as for 30-31); the server reads them only while RoadLayout is 1 or
-	// 2 in effect (srv_render_host.cpp)
-	{"Extras", "RoadConnectionLook", kTypeInt, 0, 0, 6,
+	// 2 in effect (srv_render_host.cpp). Ticket 5853 (fork #119): value 7, two lanes as wide as 5's with 4's gap
+	{"Extras", "RoadConnectionLook", kTypeInt, 0, 0, 7,
 	 "How a road is drawn where it is part of a city connection (the road the game counts as\n"
 	 "joining a city to your capital; the game already draws it a little wider than a plain\n"
 	 "road). Used only with RoadLayout = 1 or 2 (also needs EnableVisualAdditions = 1).\n"
@@ -489,10 +494,11 @@ const Def kDefs[kCount] = {
 	 "  0 = as the game draws a connection (default).\n"
 	 "  1 = 1.25 times as wide. 2 = 1.5 times. 3 = 1.75 times.\n"
 	 "  4 = two lanes with a gap between them, as wide as 0. 5 = two lanes, 1.5 times.\n"
-	 "  6 = two lanes, 1.75 times.",
+	 "  6 = two lanes, 1.75 times.\n"
+	 "  7 = two lanes as wide as in 5, with the narrower gap of 4 (1.4 times in all).",
 	 kCatVisual, NULL,
-	 "City connection roads"},
-	{"Extras", "RailConnectionLook", kTypeInt, 0, 0, 6,
+	 "City connection roads", NULL, 0, kLiveRedraw, kMpPictureOnly},
+	{"Extras", "RailConnectionLook", kTypeInt, 0, 0, 7,
 	 "How a railroad is drawn where it is part of a city connection (the game already draws it\n"
 	 "wider than a plain railroad).\n"
 	 "Used only with RoadLayout = 1 or 2 (also needs EnableVisualAdditions = 1).\n"
@@ -500,9 +506,11 @@ const Def kDefs[kCount] = {
 	 "  0 = as the game draws a connection (default).\n"
 	 "  1 = 1.25 times as wide. 2 = 1.5 times. 3 = 1.75 times.\n"
 	 "  4 = a double track, as wide as 0. 5 = a double track, 1.5 times.\n"
-	 "  6 = a double track, 1.75 times.",
+	 "  6 = a double track, 1.75 times.\n"
+	 "  7 = a double track, each track as wide as in 5, with the narrower gap of 4\n"
+	 "      (1.4 times in all).",
 	 kCatVisual, NULL,
-	 "City connection railroads"},
+	 "City connection railroads", NULL, 0, kLiveRedraw, kMpPictureOnly},
 	// ticket 0891 (MC #22209, D255): the pillaged look at once; default 1 by D328 (the owner, 2026-11-29, MC #22228);
 	// 0 = as the game (the look of the last load)
 	{"Extras", "FixPillageAtOnce", kTypeInt, 1, 0, 1,
@@ -517,7 +525,7 @@ const Def kDefs[kCount] = {
 	 "With RoadLayout = 1 or 2 it does the same for pillaged roads and railroads. With RoadLayout = 0\n"
 	 "(the default) it changes no road: the game's own roads already show a pillage at once.",
 	 kCatBugfix, NULL,
-	 "Pillaged farm fields at once"},
+	 "Pillaged farm fields at once", NULL, 0, kLiveRedraw, kMpPictureOnly},
 	// id 47 (ticket 4987, epic 0455 X6c; the ticket's "next free id, default 0, visual addition"): the rebase flight
 	{"Extras", "AirRebaseFlight", kTypeInt, 0, 0, 1,
 	 "Shows your and your team's aircraft flying from their old base to the new one when you rebase\n"
@@ -525,7 +533,7 @@ const Def kDefs[kCount] = {
 	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
-	 "Rebased aircraft fly to their new base"},
+	 "Rebased aircraft fly to their new base", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// id 48 (ticket 0925, D255; research/08-performance/frame-rate-phase2.md 4.5): no CPU read of driver memory in the
 	// compositor's model capture; default 1 since beta 6 (D340, ticket 0980; 0 before)
 	{"Performance", "ModelCaptureStaging", kTypeInt, 1, 0, 1,
@@ -538,7 +546,7 @@ const Def kDefs[kCount] = {
 	 "      then passes on to the graphics driver. Parts of a buffer the game did not fill this\n"
 	 "      time keep their older contents instead of whatever the driver held there.\n"
 	 "  0 = off: the copy reads that memory as before.",
-	 kCatNone, NULL, "Model copy without graphics-memory reads"},
+	 kCatNone, NULL, "Model copy without graphics-memory reads", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// id 49 (ticket 0959, fork #21; research/08-performance/idle-frame-rate.md section 5): a frame-rate cap in the
 	// compositor's Present hook; default 0 (no cap, D169: a default is the owner's)
 	{"Performance", "MaxFrameRate", kTypeInt, 0, 0, 1000,
@@ -550,7 +558,7 @@ const Def kDefs[kCount] = {
 	 "30 used 79 % less. The game's results do not change.\n"
 	 "  0 = no limit (default): as the game.\n"
 	 "  1 to 1000 = at most this many pictures a second, for example 60 or 30.",
-	 kCatNone, NULL, "Frame rate limit (pictures a second)"},
+	 kCatNone, NULL, "Frame rate limit (pictures a second)", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// id 50 (ticket 4988, epic 0455 X7; the ticket's "next free id, 0 = stock length, default the owner's"): a visual
 	// addition, default 0 (D170: a default is the owner's approval); the consumer asks AirAnimationMaxSecondsState()
 	{"Extras", "AirAnimationMaxSeconds", kTypeInt, 0, 0, 20,
@@ -564,7 +572,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): every air fight at its full length.\n"
 	 "  1 to 20 = at most this many seconds (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
-	 "Air fights at most (seconds)"},
+	 "Air fights at most (seconds)", NULL, 0, kLiveAtOnce, kMpUnknown},
 	// id 51 (ticket 5203, epic 0377, D255): the server's minimap; default 0 (a default of 1 is the MC's and the owner's
 	// call after the D112 pictures, epic brief 4.6)
 	{"Renderer", "ServerMinimap", kTypeInt, 0, 0, 1,
@@ -577,7 +585,7 @@ const Def kDefs[kCount] = {
 	 "      drawing is switched off except for one frame whenever the explored area grows, so\n"
 	 "      clicks on the minimap move the camera as before. Does nothing while ServerRenderer\n"
 	 "      is 0; if the server's picture stops, the game draws its own again.",
-	 kCatNone, NULL, "Server draws the minimap"},
+	 kCatNone, NULL, "Server draws the minimap", NULL, 0, kLiveHandOver, kMpPictureOnly},
 	// id 52 (ticket 5146, D255, D169/D170: a visual addition, default 0; research/05 extras.md X3.16): the connection look
 	// on the plots of a connection that the game draws plain (nobody's plot, another player's). No needsKey (RoadLayout
 	// has three values, as for 44-45); the server's feed reads it (srv_options.cpp SrvRoadConnectionAnyOwner), the road
@@ -593,7 +601,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): as the game draws it.\n"
 	 "  1 = on: the connection look wherever a connection runs.",
 	 kCatVisual, NULL,
-	 "City connection look on unowned land"},
+	 "City connection look on unowned land", NULL, 0, kLiveRedraw, kMpPictureOnly},
 	// id 53 (ticket 5159, D255, D169/D170: a bugfix, default 1; research/05 unit-combat-server.md 18.79): a city attack
 	// whose animation has no hit moment (the Mobile SAM's) lands, as 5121 made it; 0 = stock's 12 s hold. No needsKey;
 	// the render host reads it (render_units_hitless_city_strike, CombatParams::hitless_city_strike_lands)
@@ -607,7 +615,7 @@ const Def kDefs[kCount] = {
 	 "Recommended: on (the default).\n"
 	 "Used only while the server draws the fights (ServerCombat = 1).",
 	 kCatBugfix, NULL,
-	 "City attacks without a hit moment end"},
+	 "City attacks without a hit moment end", NULL, 0, kLiveAtOnce, kMpUnknown},
 	// id 54 (ticket 5175, fork #45, D255, D169: a bugfix, default 1; research/05 extras.md X3.20): farm fields at or above
 	// the routes' priority (VP's rice paddies, Crops_Asia 0.8) drawn at 0.65, under the roads; 0 = stock VP's look. No
 	// needsKey; the render host reads it (render_farm_fields_under_routes, srvrender::CapFieldPriorities)
@@ -621,7 +629,7 @@ const Def kDefs[kCount] = {
 	 "Recommended: on (the default).\n"
 	 "Used only while the patch's server draws the world (ServerRenderer = 1).",
 	 kCatBugfix, NULL,
-	 "Roads over rice farm fields"},
+	 "Roads over rice farm fields", NULL, 0, kLiveRedraw, kMpPictureOnly},
 	// id 55 (ticket 5213, epic 0455 X9, D169/D170: a visual addition, default 0; research/05 extras-units.md 4991, 5213):
 	// the proxy caps the DLL's GetMoveRate answer to the EXE (proxy_brief_movement.cpp) so a walk lasts at most 0.5 s;
 	// air units keep the game's rate. No needsKey: the EXE's own walk is shortened, whoever draws the units
@@ -634,7 +642,7 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default): every walk at the game's pace.\n"
 	 "  1 = on (also needs EnableVisualAdditions = 1): walks of at most half a second.",
 	 kCatVisual, NULL,
-	 "Brief unit walks (at most half a second)"},
+	 "Brief unit walks (at most half a second)", NULL, 0, kLiveAtOnce, kMpUnknown},
 	// id 56 (ticket 5260, K60, fork #53, D255; research/06 known-crash-causes.md K60): under Wine the proxy gives
 	// server.exe DXVK_CONFIG "dxvk.enableDescriptorHeap = False" unless the player's DXVK_CONFIG names that option
 	// (ProxyLogic::ServerDxvkEnv). Default 1 proposed (the owner's call at the merge): it acts only under Wine/Proton, and
@@ -650,7 +658,7 @@ const Def kDefs[kCount] = {
 	 "  1 = on (default): the server gets dxvk.enableDescriptorHeap = False.\n"
 	 "  2 = only with an NVIDIA graphics card: AMD and Intel cards keep DXVK's own choice.\n"
 	 "  0 = off: the server uses DXVK's own choice.",
-	 kCatNone, NULL, "Proton: descriptor heap off for the server"},
+	 kCatNone, NULL, "Proton: descriptor heap off for the server", NULL, 0, kLiveNextStart, kMpPictureOnly},
 	// id 57 (ticket 5242, fork #18, D255; research/08 yield-icons-scroll.md 9-11): one crossing for a plot's yields
 	// asked by the interface's yield icons (proxy_lua.cpp, SweptCall; kRt_LuaSweep). Default 0 until the owner's word
 	// at the merge (MC #31943)
@@ -661,7 +669,7 @@ const Def kDefs[kCount] = {
 	 "less processor time; a smoother scroll was not measured.\n"
 	 "  1 = on: one request for all of a tile's yields.\n"
 	 "  0 = off (default): every yield is asked from the server on its own, as in earlier versions.",
-	 kCatNone, NULL, "Tile yields fetched in one go (speedup)"},
+	 kCatNone, NULL, "Tile yields fetched in one go (speedup)", NULL, 0, kLiveAtOnce, kMpMustMatch},
 	// id 58 (ticket 5252, D255; F1 of ticket 5209, the idea from YANYVDU's fork, fork #47; research/03 save-load-time.md
 	// 5-6): a save load's engine stream read in blocks bounded by the save file's body; default 1
 	// (the owner's decision D385; D255: each default is the owner's call)
@@ -672,7 +680,7 @@ const Def kDefs[kCount] = {
 	 "Recommended: on (the default): faster loads, the same game.\n"
 	 "  1 = on (default).\n"
 	 "  0 = off: the save is read in small pieces, as before.",
-	 kCatNone, NULL, "Faster save loading (read in blocks)"},
+	 kCatNone, NULL, "Faster save loading (read in blocks)", NULL, 0, kLiveNextLoad, kMpPictureOnly},
 	// id 59 (ticket 5297, upstream #13810 part one by the VP64 route, D255; research/03 upstream-13810-terrain-memory.md
 	// 6 and 8): the proxy frees the EXE's start-up terrain pool reserve before each game (proxy_terrainpool.h). Default 0
 	// until the owner's word on the live numbers (D255: each default is the owner's call)
@@ -685,7 +693,7 @@ const Def kDefs[kCount] = {
 	 "Recommended: on (the installer's setting), for the memory it frees.\n"
 	 "  1 = on.\n"
 	 "  0 = off (default): the game keeps the memory it set aside, as before.",
-	 kCatNone, NULL, "Free unused terrain memory (more headroom)"},
+	 kCatNone, NULL, "Free unused terrain memory (more headroom)", NULL, 0, kLiveNextLoad, kMpPictureOnly},
 	// id 60 (ticket 4989, epic 0455 X8; the ticket's "one [Extras] key, default 0, a visual addition under
 	// EnableVisualAdditions"): a damaged aircraft trails smoke while it flies (srv_unit_damage_smoke.h)
 	{"Extras", "AircraftDamageSmoke", kTypeInt, 0, 0, 1,
@@ -696,7 +704,7 @@ const Def kDefs[kCount] = {
 	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
-	 "Damaged aircraft trail smoke"},
+	 "Damaged aircraft trail smoke", NULL, 0, kLiveAtOnce, kMpPictureOnly},
 	// id 61 (ticket 5512, fork #78; the ticket's "visual addition, default 0"): a wonder the game put over water moves to a
 	// land corner of its class (srv_wonder_place.h)
 	{"Extras", "WonderPlacement", kTypeInt, 0, 0, 1,
@@ -708,7 +716,169 @@ const Def kDefs[kCount] = {
 	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
-	 "Move wonders off the water"},
+	 "Move wonders off the water", NULL, 0, kLiveRedraw, kMpPictureOnly},
+	// id 62 (ticket 5548, fork #83's idea; the ticket's "kCatVisual, default 0 until the owner decides"): the war playlist
+	// without the songs the peace playlist shares (proxy/src/proxy_music_state.h, exe-audio.md 15.8)
+	{"Extras", "WarSongsOnly", kTypeInt, 0, 0, 1,
+	 "While you are at war, plays only songs that belong to war: the game's war playlist\n"
+	 "for your civilization also holds songs that its peace playlist plays (for Indonesia\n"
+	 "18 of 44), and these are left out of the war playlist for the game. A civilization\n"
+	 "with fewer than 4 war-only songs keeps its whole war playlist. The peace playlist and\n"
+	 "the leader screens' music do not change.\n"
+	 "Only the music changes; the game's rules and saves do not.\n"
+	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
+	 kCatVisual, NULL,
+	 "War songs only while at war", NULL, 0, kLiveAtOnce, kMpPictureOnly},
+	// id 63 (ticket 5780, upstream #13810 part two by the VP64 route, D255; research/03 upstream-13810-terrain-memory.md
+	// 9): the proxy packs the terrain blocks of one value after each map build (proxy_terrainpack.h). Default 0 until a
+	// release decision of the owner
+	{"Memory", "PackTerrain", kTypeInt, 0, 0, 1,
+	 "Stores flat land and open sea more tightly in the game's memory after the map is built, so\n"
+	 "that the game's 32-bit process has more room on long games and large maps.\n"
+	 "The map and the game are the same either way. A change counts from the next game or load.\n"
+	 "  0 = off (default): every piece of terrain keeps its own memory, as before.\n"
+	 "  1 = on.",
+	 kCatNone, NULL, "Pack flat terrain in memory (more headroom)", NULL, 0, kLiveNextLoad, kMpPictureOnly},
+	// id 64 (ticket 5822, the find of 5807, fork #114, D255; research/04 ownership-and-ceiling.md 9.6 and 9.7): the number
+	// of leaders' scenes the EXE keeps (proxy_scenes_kept.h). 0 = automatic, so that one default serves both systems: 1
+	// under Wine/Proton, the EXE's own number on Windows until a slow disk has been measured
+	{"Memory", "LeaderScenesKept", kTypeInt, 0, -1, 42,
+	 "How many AI leaders' 3D scenes the game keeps in memory. With every game it loads the\n"
+	 "scenes of up to 21 leaders and keeps them all, about 150 MB, also those of leaders you\n"
+	 "never meet. With a smaller number it keeps only the ones you saw last and reads another\n"
+	 "one from the disk when that leader's screen opens: about 0.15 seconds on a fast disk,\n"
+	 "longer on a slow one. The leaders look the same.\n"
+	 "If you have set MaxResidentScenes in the game's own GraphicsSettingsDX11.ini, yours is used.\n"
+	 "Recommended: 0 (the default). With memory trouble in long games on Windows, try 1.\n"
+	 "  0 = automatic (default): 1 on Linux and Mac (Wine, Proton), all of them on Windows.\n"
+	 "  -1 = all of them, as the game does it.\n"
+	 "  1 to 42 = at most this many, for example 1 or 4.",
+	 kCatNone, NULL, "Leader scenes kept in memory", NULL, 0, kLiveNextLoad, kMpPictureOnly},
+	// id 65 (ticket 5549, fork #83's idea; the ticket's "kCatVisual, default 0 until the owner decides"): the active
+	// leader's war theme once when a war begins (proxy/src/proxy_music_state.h, exe-audio.md 15.8.4). A live change is
+	// taken at the music's next poll (ticket 5924; group E before)
+	{"Extras", "LeaderWarThemeAtWar", kTypeInt, 0, 0, 1,
+	 "When a war begins, plays your leader's war theme once, then the war songs as usual.\n"
+	 "The game plays your own leader's theme only as the first track after you start or\n"
+	 "load a game, so a war that begins later switches straight to the war songs. With this\n"
+	 "on, the switch to war starts with your leader's war theme. A later peace and a new war\n"
+	 "play it again. The leader screens' music does not change.\n"
+	 "Only the music changes; the game's rules and saves do not.\n"
+	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
+	 kCatVisual, NULL,
+	 "Leader's war theme when a war begins", NULL, 0, kLiveAtOnce, kMpPictureOnly},
+	// id 66 (ticket 5872, K89, D255; research/02 renderer-handle-pools.md 6): a bugfix; default 1 since D432 (the owner,
+	// 2026-12-21, ticket 5899; 0 before). The proxy reads it at each end of a game (proxy_wall_release_hook.cpp)
+	{"Extras", "FixWallBuffers", kTypeInt, 1, 0, 1,
+	 "Gives back the memory of the city walls when a game ends. The game forgets to, so each\n"
+	 "load of another save leaves the walls of the old one behind. After many loads of large\n"
+	 "maps without starting the game again (about 16 with 250 walled cities) it runs out, and\n"
+	 "city walls and other things are missing or drawn wrong.\n"
+	 "  1 = on (the default): the walls are given back at the end of each game\n"
+	 "      (also needs EnableBugfixes = 1).\n"
+	 "  0 = off: as the game.\n"
+	 "The game's rules and saves do not change. A change counts from the next load.",
+	 kCatBugfix, NULL,
+	 "City walls' memory back after each game", NULL, 0, kLiveNextLoad, kMpPictureOnly},
+	// id 67 (ticket 5874, D255; research/02 exe-audio.md 15.8.9): a bugfix; default 1 since D433 (the owner, 2026-12-21,
+	// ticket 5905; 0 before). The proxy takes a live change at the music's next poll (ticket 5924; group E before)
+	{"Extras", "FixMusicKeptSound", kTypeInt, 1, 0, 1,
+	 "Ends the music's silences after a war is declared in a leader's screen. The game can then\n"
+	 "keep the name of a song it has already let go, and a later song may end itself at once:\n"
+	 "20 seconds without music, often more than once.\n"
+	 "  1 = on (the default): the music forgets the song it let go\n"
+	 "      (also needs EnableBugfixes = 1).\n"
+	 "  0 = off: as the game.\n"
+	 "The game's rules and saves do not change. A change counts at once.",
+	 kCatBugfix, NULL,
+	 "Music without silences after a war screen", NULL, 0, kLiveAtOnce, kMpPictureOnly},
+	// id 68 (ticket 5701, follows 5677 and VP64 fork issue #102, CIVITAS-John's idea; D255: off until the owner's word;
+	// research/05 terrain-surface.md 16): c5r::terrain::Options::factor2Grid. The server's ParseHostConfig reads it
+	// (srv_render_host.cpp g_factor2Grid); a live change acts from the next frame, after one warm-up draw (group A)
+	{"Renderer", "TerrainFactor2Grid", kTypeInt, 0, 0, 1,
+	 "How the patch's 64-bit server draws the terrain's surface at the usual detail (needs\n"
+	 "ServerRenderer = 1). The game draws it with the graphics card's tessellation stages; at\n"
+	 "the usual tessellation factor 2 the server can draw the same points as one plain grid of\n"
+	 "triangles instead. The picture is the same (checked pixel for pixel); the terrain takes\n"
+	 "less time on the graphics card (1 to 30 % less on the three cards measured so far), and may\n"
+	 "gain more where tessellation is slow (Wine on a Mac).\n"
+	 "  0 = off (default): the tessellation stages, as the game.\n"
+	 "  1 = on: the plain grid at factor 2; other factors and the overlay pass as before.",
+	 kCatNone, NULL, "Terrain without tessellation stages", NULL, 0, kLiveAtOnce, kMpPictureOnly},
+	// id 69 (ticket 5605, fork #90; research/03 ipc-design-and-measurements.md 8.7): a DLL Lua call of the lean shape
+	// crosses as one fixed record (kRt_LuaCallLean, proxy_lua.cpp). Default 0 until the grade A series, the same map
+	// twice, D24 and local_verify pass (MC #44183); then the MC sets the release default
+	{"Performance", "LeanLuaCrossing", kTypeInt, 0, 0, 1,
+	 "Whether the game's scripts (the interface, mods and map scripts) call the 64-bit server in a\n"
+	 "shorter form when a call carries only numbers, true/false values or game objects such as a\n"
+	 "plot or a unit. The answers are the same; each such call takes less processor time.\n"
+	 "  1 = on: the shorter form where a call fits it.\n"
+	 "  0 = off (default): every call in the general form, as in earlier versions.",
+	 kCatNone, NULL, "Shorter script calls to the server (speedup)", NULL, 0, kLiveNextStart, kMpMustMatch},
+	// ids 70-74 (ticket 5645, epic 5628, D420): the working parts of the port of OberjarlMagnus's build "VP64 Multithreaded
+	// AI"; each default 0 until the owner's word (D255)
+	{"Performance", "SaveWriteBlocks", kTypeInt, 0, 0, 1,
+	 "Experimental. The game writes its saves in larger pieces instead of value by value. The\n"
+	 "save files are the same. Writing a save takes about 5 % less time (measured on a huge map\n"
+	 "without a game window); turns are not shorter. Acts in single player only. Adapted from\n"
+	 "OberjarlMagnus's build \"VP64 Multithreaded AI\".\n"
+	 "  0 = off (default): saves are written as before.\n"
+	 "  1 = on.",
+	 kCatNone, NULL, "Write saves in blocks (experimental)", NULL, 0, kLiveNextStart, kMpPictureOnly},
+	{"Performance", "BackgroundAutosave", kTypeInt, 0, 0, 1,
+	 "Experimental. The autosave after each turn is first written uncompressed, and compressed in\n"
+	 "the background while the game goes on. The finished file is the one the game writes. With\n"
+	 "AutosaveBufferReuse also on, that autosave holds the game up 0.26 s less (measured on one\n"
+	 "PC, a large map at turn 200). Acts in single player only.\n"
+	 "If your drive writes a save more slowly than this option saves time, the patch notices it\n"
+	 "after one autosave, goes back to the game's normal way until you restart, and says so in\n"
+	 "its log.\n"
+	 "Adapted from OberjarlMagnus's build \"VP64 Multithreaded AI\".\n"
+	 "  0 = off (default): the game waits while the autosave is compressed, as before.\n"
+	 "  1 = on.",
+	 kCatNone, NULL, "Background autosave (experimental)", NULL, 0, kLiveNextStart, kMpPictureOnly},
+	{"Performance", "AutosaveBufferReuse", kTypeInt, 0, 0, 1,
+	 "Experimental. The 64-bit server keeps one piece of memory (at most 64 MB) for the autosave\n"
+	 "after each turn instead of asking for new memory for every part of it. The save files are the\n"
+	 "same. Its time was measured only together with BackgroundAutosave. Acts in single player\n"
+	 "only. Adapted from OberjarlMagnus's build \"VP64 Multithreaded AI\".\n"
+	 "  0 = off (default): new memory for every part, as before.\n"
+	 "  1 = on.",
+	 kCatNone, NULL, "Keep the autosave's memory (experimental)", NULL, 0, kLiveNextStart, kMpPictureOnly},
+	{"Performance", "EndTurnQuickTick", kTypeInt, 0, 0, 1,
+	 "Experimental. After you press End Turn the game asks at once whether the turn can end,\n"
+	 "instead of waiting for its next tenth of a second. The wait between End Turn and the other\n"
+	 "players' moves is 0.14 to 0.17 s shorter (measured on one PC, a huge map). In that short time\n"
+	 "your units' moves may look faster. Acts in single player only, and not with\n"
+	 "AiUpdateTickMs at -1.\n"
+	 "Adapted from OberjarlMagnus's build \"VP64 Multithreaded AI\".\n"
+	 "  0 = off (default): the game's own pace after End Turn.\n"
+	 "  1 = on.",
+	 kCatNone, NULL, "Shorter wait after End Turn (experimental)", NULL, 0, kLiveAtOnce, kMpPictureOnly},
+	{"Performance", "BakeFreshFirst", kTypeInt, 0, 0, 1,
+	 "Experimental. After a load the patch's 64-bit server first paints the land that has no\n"
+	 "picture yet, and renews land it has already painted afterwards. The last piece of land got its\n"
+	 "first picture 9.5 s sooner (measured on one PC, a huge map); the work as a whole is not\n"
+	 "shorter, and land in view may show an older picture a little longer. The animals on a pasture\n"
+	 "may stand differently. Needs ServerRenderer = 1, and acts only while the whole map is kept\n"
+	 "painted (BakedTileCameraRadius = -1).\n"
+	 "Adapted from OberjarlMagnus's build \"VP64 Multithreaded AI\".\n"
+	 "  0 = off (default): the order as before.\n"
+	 "  1 = on.",
+	 kCatNone, NULL, "Paint new land first (experimental)", NULL, 0, kLiveNextStart, kMpPictureOnly},
+	// id 75 (ticket 6046, epic 5393): the sync checks of 5438 to 5440 and the peer check in front of them, one key. The one
+	// row of [Multiplayer]. Default 0 until the owner's word
+	{"Multiplayer", "SyncCheck", kTypeInt, 0, 0, 1,
+	 "For testing in multiplayer games. Switches on Vox Populi's own checks for whether the games of\n"
+	 "all players still agree. When a check finds a difference, a chat line tells everyone, and the\n"
+	 "values in question are taken from the player they belong to. After such a repair the games may\n"
+	 "still differ in other values. The checks do not cover everything; gold, for example, is not\n"
+	 "among the values they compare.\n"
+	 "Every player needs the same VP64 build and this option on; otherwise the game runs without\n"
+	 "the checks, as before. Does nothing in single player.\n"
+	 "  0 = off (default): no checks, as before.\n"
+	 "  1 = on.",
+	 kCatNone, NULL, "Check that all games agree (multiplayer)", NULL, 0, kLiveNextStart, kMpMustMatch},
 };
 #if defined(__clang__)
 #pragma clang diagnostic pop
@@ -726,7 +896,7 @@ const TextDef kTextDefs[kTextCount] = {
 	 "  \"\" = the game's own title, unchanged. At most 64 characters.",
 	 // ticket 0745 (G1): the installer's options page shows this row as a checkbox with this title (ticked = the
 	 // default text, unticked = ""); was "Window title prefix" until 2026-11-25
-	 "Show [VP64] in the window title"},
+	 "Show [VP64] in the window title", kLiveAtOnce, kMpPictureOnly},
 };
 
 const char kExtrasSection[] = "Extras";
@@ -845,6 +1015,18 @@ unsigned char CategoryOf(const Def& d, int v)
 {
 	if (!d.valueCategory || v == 0 || v < d.minValue || v > d.maxValue) return d.category;
 	return d.valueCategory[v - d.minValue];
+}
+
+const char* LiveGroupLetter(unsigned char group)
+{
+	static const char* const kLetters[] = {"?", "A", "B", "C", "D", "E"};
+	return group <= kLiveNextStart ? kLetters[group] : "?";
+}
+
+const char* MultiplayerName(unsigned char mp)
+{
+	static const char* const kNames[] = {"?", "must match", "picture only", "unknown"};
+	return mp <= kMpUnknown ? kNames[mp] : "?";
 }
 
 Id FindKey(const char* key, size_t len)

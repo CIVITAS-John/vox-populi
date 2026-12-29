@@ -283,7 +283,7 @@ scripts in `C:/c5-64bit-work/0300/ghidra/`, never committed, D83), described in 
 | 5. The record | server, `Scene::pathFeed` | kind 8 assembles the path (by its update number), kind 4 sets the shown flag, `kLoadBegin` clears both; the instance list is rebuilt at the next draw when either changed (stock rebuilds on each show; VP raises a show after every update) |
 | 6. Placement | `Scene::pathDraw` | `nodePositions` (plot centre, height field, floor 10.116731 [C], unexplored per the fog scene's plot states, a plot outside the grid = missing) and `placePath` with the tests' flags |
 | 7. The draw | `Scene::pathDraw` | at the **end of the world pass**, after the cloud planes (stock: FluidFOW 0x602B10 runs before 0x519B90, `fog-of-war.md` 3.5), into the scene's colour and depth; each instance with the first of view 0 / view 1 (`numViews`, at most 2) that holds it on screen; cb1 per view; the clip clock = the sum of the frames' dt (clamped to 0.25 s per frame); the scene stays dirty while a path with a SelectedAni is shown (the ring turns) |
-| 8. The EXE's path off | proxy, `proxy_shell.cpp` | with `ServerPath = 1` and the composite loaded, the view rule clears **MovementPath 0x800000** (config.ini keeps the key on, so the system is started: the same safe direction as Arrows in 0199) |
+| 8. The EXE's path off | proxy, `proxy_shell.cpp` | **since 5803 (2026-12-20) the bit stays set and the game's 18 marker models have no draw groups while the server draws (7.10)**; before, and still where that is refused: with `ServerPath = 1` and the composite loaded, the view rule clears **MovementPath 0x800000** (config.ini keeps the key on, so the system is started: the same safe direction as Arrows in 0199) |
 
 The option: `VP64Options.ini [Renderer] ServerPath` = 0 (default) or 1, id 6 (the next free one after ServerArc 5),
 read by the proxy; with 1 and the server's render lines written, server.cfg gets `render_path=1`, the bridge its path
@@ -317,7 +317,8 @@ calls; the parity pair of 7.5 checks it].
   `CanDisembarkOnto` only when it is water: the EXE asks both in turn, but each of its tests is false on the other
   branch (the IsWater condition), so the answers are the same [C reasoning from 7.1].
 - **Shell** (`proxy_shell.cpp`): `PathLines` (as `ArcLines`), `MOVEMENTPATH_BIT` 0x800000 in `ClearBits` while
-  `g_bPath` (the composite loaded and `render_path=1` written), the active line names it.
+  `g_bPath` (the composite loaded and `render_path=1` written), the active line names it. *(Since 5803 only where the markers
+  cannot be emptied: 7.10.)*
 - **Server** (`srv_render_host.cpp`: `render_path` parse, the scene option, `render_config`, `pathFeed` after `arcFeed`;
   `srv_render_scene.{h,cpp}`: `pathInit` (the 18 models once, kept across a device rebuild; `PathRenderer` per device),
   `pathFeed` (assembly by update number, a broken sequence dropped and LOUD), `pathDraw` (7.2 steps 6-7; floor
@@ -462,6 +463,8 @@ bit stops the EXE's own path models (the system stays started: config.ini keeps 
 are the server's. On the strong mask the x arm is far from stock where the markers are opaque (p1 p95 109 against the
 ON arm's 58, floor 66-87; pi 83 against 56) (`C:/c5-64bit-work/0300/cmp-x.md`).
 
+*(2026-12-20, 5803: the same bit switches the column of light over the selected unit, which was therefore missing here too: 7.10.)*
+
 ### 7.9 The default, and what is not verified (2026-11-18 02:4x)
 
 **`[Renderer] ServerPath` stays 0 by default** (the ticket's rule, as ServerArc in 0199): the live checks of 7.6-7.8
@@ -488,3 +491,10 @@ Not verified:
 - **The huge save**, fogged path nodes (Tiny is fully revealed: the floor for unexplored plots was not exercised live),
   and the white fog mask over a path on fogged plots.
 - **A bundle recorded live with ServerPath = 1 and replayed**: not made (the player draws no path).
+
+### 7.10 The game's markers off, its column of light on (ticket 5803, impl-5803, 2026-12-20) [C code, tests]
+
+View bit 0x800000 switches two things, the markers and the column of light over the selected unit (`arrows-and-movement-path.md` 2.5).
+With it cleared (7.2 step 8) every game at `ServerPath = 1` lacked the column. Now the bit stays set and the proxy writes 0 over the
+number of draw groups of each of the 18 marker models; the server's draw is unchanged. How it is held, what makes it refuse and what was
+seen live: `research/06-tooling-and-workflows/live-options.md` 6.17.

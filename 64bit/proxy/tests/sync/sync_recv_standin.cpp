@@ -465,6 +465,18 @@ int RunCase(const std::string& c)
 		Compare(city, city.payload, "back", true);
 		return 0;
 	}
+	if (c == "passover" || c == "refused")
+	{
+		// tickets 5440, 6046: the server passes the check over (or refuses its sender): variable 0 differs, and then the
+		// first index is of a longer list
+		std::vector<char> p = city.payload;
+		p[8] ^= 0x5A;
+		Compare(city, p, c.c_str(), true);
+		const uint32_t bad = n + 5u;
+		memcpy(&p[4], &bad, 4);
+		Compare(city, p, "longer", true);
+		return c == "passover" ? 0 : 7;
+	}
 	if (c == "past" || c == "later")
 	{
 		// the first entry's index (bytes 4..7) or the second's (12..15: after variable 0's 4 bytes) past N

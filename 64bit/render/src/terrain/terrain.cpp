@@ -30,6 +30,11 @@
 // HeightTexelScale (1/1024, -1/1024), TileOffset.zw = minus the page window's first sample (64 - px * 896 for page px):
 // the VS then reads exactly the texels the EXE's reads, at every mip. The per-tile R16G16B16A16 textures of the text above
 // are gone. LodMip / LodStep / the tile's patch count / TessFactor come from the EXE's LOD rule (terrain.h, kLodExe).
+// Ticket 5677 (VP64 fork issue #102, CIVITAS-John's idea): with Options::factor2Grid at TessFactor 2 the main passes
+// draw the shared grid of factor2grid.cpp through the module's own VS instead of the EXE's VS, HS and DS
+// (terrain-surface.md 16); the EXE's pixel shaders and everything they read stay.
+// Ticket 5676 (VP64 fork issue #101, CIVITAS-John): tessSubdivFromIni reads the player's BicubicTerrainTessSubdiv for
+// Options::lodSubdiv (terrain-surface.md 17).
 #include "c5r/terrain/terrain.h"
 
 #include <windows.h>
@@ -46,6 +51,7 @@
 #include "c5r/gamefs/dds.h"
 #include "c5r/gamefs/gamefiles.h"
 #include "c5r/shaders/shadersection.h"
+#include "c5r/terrain/factor2grid.h"
 #include "c5r/terrainsets/terrainsets.h"
 
 namespace c5r { namespace terrain {
@@ -348,6 +354,11 @@ struct Renderer::Impl {
     ID3D11BlendState* bs = nullptr;
     ID3D11Buffer* ib[kMaxLodLevel + 1] = {};    // issue 0191: one patch list per level
     uint32_t ibPatches[kMaxLodLevel + 1] = {};
+    // ticket 5677: the factor-2 grid's VS (compiled at its first use) and triangle list per level (made at its first use
+    // after setHeightField), so a draw without Options::factor2Grid does exactly what it did before
+    ID3D11VertexShader* gridVs = nullptr;
+    ID3D11Buffer* gridIb[kMaxLodLevel + 1] = {};
+    uint32_t gridIndices[kMaxLodLevel + 1] = {};
     LodState lod;                                // issue 0191: TR+0x2424..+0x2430 of the kLodExe draws
     ID3D11Texture2D* depthTex = nullptr;
     ID3D11DepthStencilView* depthDsv = nullptr;
@@ -388,14 +399,52 @@ struct Renderer::Impl {
         for (int l = 0; l <= kMaxLodLevel; ++l) {
             rel(ib[l]);
             ibPatches[l] = 0;
+            rel(gridIb[l]);
+            gridIndices[l] = 0;
         }
         lod = LodState();
+    }
+    // Ticket 5677: the grid VS and the level's triangle list, made when first needed. The VS's source compiles on every
+    // device the module supports; a failure is a Device error of the draw that needed it.
+    Status ensureGrid(int level) {
+        if (!gridVs) {
+            ID3DBlob* b = nullptr;
+            ID3DBlob* err = nullptr;
+            const char* src = factor2GridHlsl();
+            const HRESULT h = D3DCompile(src, std::strlen(src), "c5r_terrain_factor2grid.hlsl", nullptr, nullptr, "gridVs",
+                                         "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err);
+            std::string msg = err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize()) : "";
+            rel(err);
+            if (FAILED(h)) {
+                rel(b);
+                return Status::fail(Err::Device, "D3DCompile gridVs: " + msg);
+            }
+            Status st = hrOk(dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gridVs),
+                             "CreateVertexShader (factor-2 grid)");
+            rel(b);
+            C5R_TRY(st);
+        }
+        if (!gridIb[level]) {
+            uint32_t n = 0;
+            exeLodGrid(P + 1, level, &n, nullptr);
+            std::vector<uint32_t> idx;
+            C5R_TRY(factor2GridIndices(n, idx));
+            D3D11_BUFFER_DESC d = {};
+            d.ByteWidth = static_cast<UINT>(idx.size() * 4);
+            d.Usage = D3D11_USAGE_IMMUTABLE;
+            d.BindFlags = D3D11_BIND_INDEX_BUFFER;
+            D3D11_SUBRESOURCE_DATA s = {idx.data(), 0, 0};
+            C5R_TRY(hrOk(dev->CreateBuffer(&d, &s, &gridIb[level]), "CreateBuffer (factor-2 grid indices)"));
+            gridIndices[level] = static_cast<uint32_t>(idx.size());
+        }
+        return Status::Ok();
     }
     ~Impl() {
         dropField();
         rel(vs);
         for (auto& h : hs) rel(h);
         rel(ds);
+        rel(gridVs);
         for (auto& x : ps) rel(x);
         rel(ownPs);
         rel(waterVs);
@@ -851,6 +900,72 @@ Status exeFrameLod(uint32_t samplesX, uint32_t samplesY, float sx, float sy, flo
         }
     out = f;
     return Status::Ok();
+}
+
+TessSubdivSetting tessSubdivFromIni(const std::string& text) {
+    TessSubdivSetting r;
+    auto lower = [](std::string x) {
+        for (char& c : x) c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        return x;
+    };
+    auto trim = [](const std::string& x) {
+        size_t a = 0, b = x.size();
+        while (a < b && (x[a] == ' ' || x[a] == '\t' || x[a] == '\r' || x[a] == '\n')) ++a;
+        while (b > a && (x[b - 1] == ' ' || x[b - 1] == '\t' || x[b - 1] == '\r' || x[b - 1] == '\n')) --b;
+        return x.substr(a, b - a);
+    };
+    bool inSection = false;
+    size_t pos = 0;
+    while (pos <= text.size() && !r.found) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        const std::string line = trim(text.substr(pos, end - pos));
+        pos = end + 1;
+        if (line.empty() || line[0] == ';') continue;
+        if (line[0] == '[') {
+            const size_t close = line.find(']');
+            inSection = close != std::string::npos && lower(trim(line.substr(1, close - 1))) == "graphicsdetailsettings";
+            continue;
+        }
+        if (!inSection) continue;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos || lower(trim(line.substr(0, eq))) != "bicubicterraintesssubdiv") continue;
+        r.found = true;
+        r.read = trim(line.substr(eq + 1));
+    }
+    if (!r.found) {
+        r.why = "no BicubicTerrainTessSubdiv in [GraphicsDetailSettings]: the default";
+        return r;
+    }
+    // a plain decimal integer: digits only (no sign, no fraction), at most 9 of them before the bound below
+    uint64_t v = 0;
+    bool digits = !r.read.empty();
+    for (char c : r.read) {
+        if (c < '0' || c > '9') {
+            digits = false;
+            break;
+        }
+        if (v < 1000000000ull) v = v * 10 + static_cast<uint64_t>(c - '0');
+    }
+    if (!digits) {
+        r.why = "not a plain decimal integer: the default";
+        return r;
+    }
+    if (v == 0) {
+        r.why = "0 (the EXE would draw no tessellated terrain): the default";
+        return r;
+    }
+    if (v > static_cast<uint64_t>(kMaxTessSubdiv)) {
+        r.value = kMaxTessSubdiv;
+        r.why = "above " + std::to_string(kMaxTessSubdiv) + ": " + std::to_string(kMaxTessSubdiv);
+        return r;
+    }
+    // the EXE's start-up rule (0x45411D..0x454138): a value that is not a power of two goes down to the next one
+    uint64_t p2 = 1;
+    while (p2 * 2 <= v) p2 *= 2;
+    r.value = static_cast<int>(p2);
+    r.why = p2 == v ? "as set" : "rounded down to a power of two, as the EXE does";
+    return r;
 }
 
 Renderer::Renderer() {}
@@ -1799,6 +1914,9 @@ Status Renderer::drawPass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
     float lodMip = 0.0f, tess = 0.0f;
     if (o.lodLevel == kLodExe) {
         // ticket 4551: the Screen Overlay pass takes the state draw() left (no list, no update)
+        // ticket 5676: the EXE sets TR+0x2428 = Subdiv at terrain creation (0x678C53); a state no frame has accepted
+        // yet (all zero; an accepted M = 0 also leaves TessFactor = Subdiv) starts there, not at LodState's 2
+        if (lodNext.value == 0.0f && lodNext.hyst == 0.0f && lodNext.lodMip == 0.0f) lodNext.tessFactor = o.lodSubdiv;
         if (!screenOverlay) {
             C5R_TRY(exeFrameLod(p.samplesX, p.samplesY, p.sx, p.sy, p.sz, p.ox, p.oy, vp, o.lodWidth ? o.lodWidth : cam.width,
                                 o.lodTriSize, o.lodSubdiv, lf, p.exeListed.data(), &listTiles));
@@ -1818,6 +1936,10 @@ Status Renderer::drawPass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
     const int drawLevel = screenOverlay ? std::min(level + 1, kMaxLodLevel) : level;
     float lodStepV = 1.0f;
     exeLodGrid(p.P + 1, drawLevel, nullptr, &lodStepV);
+    // ticket 5677: the factor-2 grid for the main passes at TessFactor exactly 2 (the tessellator's points are then 0, 1/2,
+    // 1 on each axis, terrain-surface.md 16.2); the Screen Overlay pass (TessFactorOne) and other factors keep the HS / DS
+    const bool useGrid = o.factor2Grid && !screenOverlay && tess == 2.0f;
+    if (useGrid) C5R_TRY(p.ensureGrid(drawLevel));
 
     // TerrainFrame (asset-pipeline.md 3.3)
     const terrainsets::CbLayout* lTile = nullptr;
@@ -1904,12 +2026,20 @@ Status Renderer::drawPass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
     ctx->OMSetDepthStencilState(screenOverlay ? p.dssOff : p.dss, 0);
     ctx->OMSetBlendState(p.bs, nullptr, 0xFFFFFFFFu);
     ctx->IASetInputLayout(nullptr);
-    ctx->IASetIndexBuffer(p.ib[drawLevel], DXGI_FORMAT_R32_UINT, 0);
-    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_16_CONTROL_POINT_PATCHLIST);
-    ctx->VSSetShader(p.vs, nullptr, 0);
-    ctx->HSSetShader(p.hs[screenOverlay ? 2 : pass], nullptr, 0);
-    ctx->DSSetShader(p.ds, nullptr, 0);
-    ctx->GSSetShader(nullptr, nullptr, 0);
+    if (useGrid) {   // ticket 5677: the grid's triangle list and VS, no hull or domain stage
+        ctx->IASetIndexBuffer(p.gridIb[drawLevel], DXGI_FORMAT_R32_UINT, 0);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(p.gridVs, nullptr, 0);
+        ctx->HSSetShader(nullptr, nullptr, 0);
+        ctx->DSSetShader(nullptr, nullptr, 0);
+    } else {
+        ctx->IASetIndexBuffer(p.ib[drawLevel], DXGI_FORMAT_R32_UINT, 0);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_16_CONTROL_POINT_PATCHLIST);
+        ctx->VSSetShader(p.vs, nullptr, 0);
+        ctx->HSSetShader(p.hs[screenOverlay ? 2 : pass], nullptr, 0);
+        ctx->DSSetShader(p.ds, nullptr, 0);
+    }
+    ctx->GSSetShader(o.testGs, nullptr, 0);   // ticket 5677: null but in tests
     ID3D11Buffer* cbs[4] = {p.cbTile, p.cbFrame, p.cbFog, p.cbOwn};
     ctx->VSSetConstantBuffers(0, 3, cbs);
     ctx->HSSetConstantBuffers(0, 3, cbs);
@@ -1983,6 +2113,7 @@ Status Renderer::drawPass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
         st.listCounted = false;
     }
     st.tessFactorUsed = tess;
+    st.factor2Grid = useGrid;
     st.lodLevel = level;
     st.lodMip = lodMip;
     st.lodStep = lodStepV;
@@ -2161,7 +2292,7 @@ Status Renderer::drawPass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
                         ++st.shadowStyleTiles[t.style];
                     }
                     const int tp = forcedPass >= 0 ? forcedPass : (t.cache.second ? 0 : 1);
-                    if (tp != hsPass) {
+                    if (tp != hsPass && !useGrid) {   // ticket 5677: the grid binds no hull shader
                         ctx->HSSetShader(p.hs[tp], nullptr, 0);
                         hsPass = tp;
                     }
@@ -2180,7 +2311,8 @@ Status Renderer::drawPass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
                     setPs(p.ownPs);
                 }
                 ctx->PSSetShaderResources(0, 11, srv);
-                ctx->DrawIndexed(p.ibPatches[drawLevel] * 16, 0, 0);
+                if (useGrid) ctx->DrawIndexed(p.gridIndices[drawLevel], 0, 0);   // ticket 5677
+                else ctx->DrawIndexed(p.ibPatches[drawLevel] * 16, 0, 0);
                 ++st.tilesDrawn;
                 {   // ticket 0707: the draw order's hash
                     const uint32_t id[2] = {static_cast<uint32_t>(k + 1), ty * p.grid.tilesX + tx};
@@ -2194,6 +2326,7 @@ Status Renderer::drawPass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
     }
     ctx->HSSetShader(nullptr, nullptr, 0);
     ctx->DSSetShader(nullptr, nullptr, 0);
+    if (o.testGs) ctx->GSSetShader(nullptr, nullptr, 0);   // ticket 5677
     ID3D11ShaderResourceView* none[11] = {};
     ctx->VSSetShaderResources(0, 1, none);
     ctx->PSSetShaderResources(0, 11, none);

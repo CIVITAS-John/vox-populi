@@ -20,19 +20,28 @@
 #include "proxy_guard.h"
 #include "proxy_local.h"
 #include "proxy_shell.h"
+#include "proxy_bgsave.h"   // ticket 5641: the background autosave (its uninstall and unload)
 #include "proxy_pack.h"
+#include "proxy_setup_fp.h"  // ticket 5436
 #include "proxy_purity.h"
 #include "proxy_session.h"  // issue 3521 (D119, D124): the masks for the report, the popup helper
 #include "proxy_report.h"   // issue 3521 (D119, D120, D122): the local error report
+#include "proxy_server_state.h"  // ticket 5792: what is known of a server that lives and does not answer
 #include "proxy_crash_filter.h"  // ticket 0419: the chained exception filter (exe-crash.txt)
+#include "proxy_addrspace.h"     // ticket 5781: the address space left under Wine (its thread)
+#include "proxy_scenes_kept.h"   // ticket 5822: the EXE's number of kept leader scenes back at an unload
+#include "proxy_core_wake.h"  // ticket 5811
 #include "proxy_queue_guard.h"   // ticket 0492: the UI queue guard's counters in the end lines and the report
+#include "proxy_options.h"       // ticket 5954: the live options' look on the log's writer thread
 #include "proxy_luaexec.h"       // ticket 0805: the Lua values of this image made inert at the orderly shutdown
+#include "proxy_log_queue.h"     // ticket 5785: vpproxy.log's ring and its writer thread
 #include "proxy_thread_stop.h"   // ticket 0820: the vpipc monitor's stop under the loader lock
 #include "vp64_options.h"   // the options file's path for the report
 #include "proxy_u8.h"       // ticket 0920: every path here is UTF-8 and opened with the wide call
 #include "vp_stream_push.h"  // ticket 5248: push sessions of stream-out parameters (fork #59)
 #include "proxy_brief_movement.h"  // ticket 5213: [Extras] ExperimentBriefMovement, switched at the boot
 #include "proxy_mapanswer.h"  // ticket 5488: the map answers' generation (engine calls and served calls)
+#include "vp_lualean.h"  // ticket 5605: the lean crossing's request (LuaCallLean)
 #include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,7 +119,7 @@ private:
 };
 
 CRITICAL_SECTION g_lock;     // tables, sessions, interning
-CRITICAL_SECTION g_logLock;  // the log file
+ProxyLogQueue::Queue g_logQ;  // the log (ticket 5785: the log file's lock was here)
 CRITICAL_SECTION g_snapLock;  // frame statistics and snapshots (issue 2502)
 bool g_locksReady = false;
 
@@ -119,7 +128,7 @@ void InitLocks()
 	if (!g_locksReady)
 	{
 		InitializeCriticalSection(&g_lock);
-		InitializeCriticalSection(&g_logLock);
+		ProxyLogQueue::Init(g_logQ, &Now);
 		InitializeCriticalSection(&g_snapLock);
 		g_locksReady = true;
 	}
@@ -166,6 +175,9 @@ void ReadConfig()
 	// ANSI) is converted once, here.
 	if (found && !U8::IsUtf8(text)) text = U8::FromAcp(text);
 	ProxyLogic::ParseSettings(text, found, iniPath, proxyDir, DirOf(ModulePath(NULL)), g_cfg);
+	// Ticket 5494: the installer's reference for Vox Populi's data files; every report's [mods] section then says whether
+	// the .modinfo files beside this DLL are the release's (hashed when a report is written, never here)
+	ProxyReport::SetVpData(proxyDir, g_cfg.vpRelease, g_cfg.vpModinfo);
 	// Issue 0148: nothing the patch writes at run time goes under the user's MODS folder. The EXE watches <user>\MODS with
 	// a change notification on the whole tree and answers every change with a ~150-ms stall of its main thread on a huge
 	// VP game (research/05-graphics-composition/renderer-in-server-design.md section 4.14). The default run root,
@@ -187,6 +199,7 @@ void ReadConfig()
 }
 
 // =============================================================================================== run folder (D28)
+std::string g_serverCfgPath;  // ticket 5436: the server.cfg of this boot, the proxy's own or server_config='s
 std::string g_runDir;  // this boot's folder under run_root; "" with server_config= (the server's run is external)
 std::string g_runWhy;  // why it could not be made
 std::vector<std::string> g_runPruned;
@@ -281,21 +294,19 @@ void OpenLog()
 		g_logPathUsed = g_cfg.proxyDir + "\\vpproxy.log";
 	g_logFile = U8::CreateFileU8(g_logPathUsed, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
 	                             FILE_ATTRIBUTE_NORMAL, NULL);
+	ProxyLogQueue::SetFile(g_logQ, g_logFile);
 	// Issue 2704: the build id is the log's first line (proxy_buildid.cpp, proxy/include/vp_buildid.h).
 	char id[1024];
 	ProxyBuildIdText(g_hModule, id, sizeof(id));
 	Log("%s", id);
 }
 
+// Ticket 5785: the line goes into the log's ring (proxy_log_queue.h); its writer thread writes it, or this caller while no
+// writer runs. A LOUD line and every LogErr line are never dropped.
 void LogRaw(const char* text, bool toStderr)
 {
 	if (!g_locksReady) return;
-	Lock l(g_logLock);
-	if (g_logFile != INVALID_HANDLE_VALUE)
-	{
-		DWORD w = 0;
-		WriteFile(g_logFile, text, (DWORD)strlen(text), &w, NULL);
-	}
+	ProxyLogQueue::Write(g_logQ, text, toStderr || strstr(text, "LOUD") != NULL);
 	if (toStderr) fputs(text, stderr);
 }
 
@@ -328,6 +339,50 @@ void LogErr(const char* fmt, ...)
 	}
 	LogV(true, fmt, ap);
 	va_end(ap);
+}
+
+// Ticket 5785: the crash filter's line (ProxyCrashFilter::SetLogSink), after the lines still queued; no lock, no heap
+void LogCrashLine(const char* line, DWORD n)
+{
+	ProxyLogQueue::Crash(g_logQ, line, n);
+}
+
+void LogStopLine(const char* line)
+{
+	LogErr("%s", line);
+}
+
+// Ticket 5951: a worker thread that did not begin in time after its start (proxy_thread_stop.h), said once per process
+void SayLateThread(const char* when)
+{
+	char line[400];
+	if (ProxyThreadStop::LateLine(line, sizeof(line))) Log("%s: %s", when, line);
+}
+
+// Ticket 5954: the looks at files that the game-core thread needs again and again, on the log's writer thread
+void DiskLooks()
+{
+	ProxyRtInt::LiveOptionsLook();
+	ProxyLuaExec::EnabledLook();
+}
+void DiskLooksElsewhere(bool on)
+{
+	ProxyRtInt::LiveOptionsLooksElsewhere(on);
+	ProxyLuaExec::LooksElsewhere(on);
+}
+
+// Ticket 5785: the log's writer thread ends and the lines are direct again; nothing when none runs. Before the loader
+// lock it gets 10 s: a disk that answers late is what it is there for, and without it this thread would wait as well.
+void StopLogWriter(const char* when, bool loaderLock)
+{
+	if (!g_logQ.worker.thread) return;
+	DiskLooksElsewhere(false);  // ticket 5954
+	DWORD ms = 0;
+	const ProxyThreadStop::Result r =
+	    ProxyLogQueue::Stop(g_logQ, loaderLock, loaderLock ? 2000 : 10000, &LogStopLine, &ms);
+	char status[300];
+	ProxyLogQueue::StatusText(g_logQ, status, sizeof(status));
+	Log("%s: log writer: %s (%lu ms); %s", when, ProxyThreadStop::ResultText(r), (unsigned long)ms, status);
 }
 
 // =============================================================================================== counters
@@ -458,6 +513,7 @@ const char* RtName(uint32_t method)
 	case vpw::kRt_LockSync: return "rt:LockSync";
 	case vpw::kRt_PlotBatch: return "rt:PlotBatch";
 	case vpw::kRt_LuaSweep: return "rt:LuaSweep";  // ticket 5242
+	case vpw::kRt_LuaCallLean: return "rt:LuaCallLean";  // ticket 5605
 	default: return NULL;
 	}
 }
@@ -523,6 +579,10 @@ bool SaveVariantExit(DWORD code, int* pSave, int* pRun)
 }
 int g_failSaveMajors = 0, g_failRunMajors = 0;  // ticket 0354: set with the stage save-variant
 std::string g_failSummary;  // ticket 0588: the player's summary line when the failure wrote its own (stage exe-build)
+// Ticket 5792: the limit of a wait for the server (the endpoint's clientCallTimeoutMs), and, set with the stage
+// server-no-answer, whether a save was being written (1 yes, 0 no, -1 not known)
+unsigned long g_callLimitMs = 0;
+int g_failSaving = -1;
 DWORD g_failCreateErr = 0;  // ticket 5212: CreateProcess's error at create-process (225, 226: refused as a threat)
 volatile LONG g_reported = 0;  // a report was claimed (InterlockedCompareExchange by the caller: once per proxy load)
 // pack=1: writes the report and starts the helper (popup in a stock session, failed --pid in a D33 one; proxy_session.h);
@@ -860,6 +920,49 @@ LONG g_pushLogs = 0;
 // continues a save load exactly. A u32 that may wrap: the server subtracts the load's start.
 std::map<const FDataStream*, uint32_t> g_pullLogical;
 
+// Ticket 5792 (fork #116): the server lives and did not answer within limitMs (0: the composite's own wait ended, not
+// ours). Where each side waits, read without the server's help, goes into the report's details and into vpproxy.log; the
+// failing thread calls it before ReportFailure. It takes at most about a second (a heartbeat that stands still).
+void NoteServerState(unsigned long limitMs, int channel)
+{
+	ProxyServerState::Facts f;
+	f.pid = g_serverPid;
+	f.limitMs = limitMs;
+	f.channel = channel;
+	f.now = GetTickCount();
+	for (uint32_t i = 0; i < vpwn::kSlots; ++i) f.note[i] = vpwn::Read(ProxyLocal::WaitNote(), g_serverPid, i);
+	vpipc::PeerState a;
+	if (g_ep && g_ep->peer_state(&a))
+	{
+		f.haveMessages = true;
+		for (uint32_t i = 0; i < vpwn::kSlots && i < a.channels; ++i)
+		{
+			f.server[i].kind = a.peer[i].kind;
+			f.server[i].method = MethodName(a.peer[i].method);
+			f.game[i].kind = a.mine[i].kind;
+			f.game[i].method = MethodName(a.mine[i].method);
+		}
+		f.heart = ProxyServerState::kHeartStill;
+		vpipc::PeerState b;
+		for (DWORD t0 = GetTickCount(); GetTickCount() - t0 < ProxyServerState::kHeartLookMs;)
+		{
+			Sleep(20);
+			if (g_ep->peer_state(&b) && b.heartbeats != a.heartbeats)
+			{
+				f.heart = ProxyServerState::kHeartRuns;
+				break;
+			}
+		}
+	}
+	g_failSaving = ProxyServerState::Saving(f);
+	const std::vector<std::string> lines = ProxyServerState::Lines(f);
+	for (size_t i = 0; i < lines.size(); ++i)
+	{
+		g_failDetails.push_back(lines[i]);
+		LogErr("%s", lines[i].c_str());
+	}
+}
+
 // =============================================================================================== failure policy
 // A call that did not return Ok. Returns false (the generated caller returns the default) unless the process ends.
 bool CallFailed(vpipc::Channel& ch, uint32_t method, vpipc::Status st, vpipc::Reader& r, Ctr& c)
@@ -892,6 +995,7 @@ bool CallFailed(vpipc::Channel& ch, uint32_t method, vpipc::Status st, vpipc::Re
 	}
 	LogErr("call %s (0x%08X) on channel %u failed: %s (server pid %u)", MethodName(method).c_str(), method, ch.index(),
 	       vpipc::status_name(st), (unsigned)g_serverPid);
+	const bool noAnswer = st == vpipc::Status::Timeout && g_server && WaitForSingleObject(g_server, 0) == WAIT_TIMEOUT;
 	// Ticket 0354: the server refused a save of the other DLL variant (srv_remote_savevariant.cpp) and ended with an exit
 	// code that carries the save's and the running DLL's major counts. Logged whatever pack says.
 	int saveMajors = 0, runMajors = 0;
@@ -952,19 +1056,23 @@ bool CallFailed(vpipc::Channel& ch, uint32_t method, vpipc::Status st, vpipc::Re
 			g_failDetails.push_back(d);
 		}
 		else
-			SetFail("server-death", vpipc::status_name(st), "the failed call: " + MethodName(method));
-		if (code == STILL_ACTIVE)
+			SetFail(noAnswer ? "server-no-answer" : "server-death", vpipc::status_name(st), "the failed call: " + MethodName(method));
+		if (noAnswer)
+			NoteServerState(g_callLimitMs, (int)ch.index());  // ticket 5792
+		else if (code == STILL_ACTIVE)
 			_snprintf_s(d, sizeof(d), _TRUNCATE, "server pid %u: still running (it did not answer)", (unsigned)g_serverPid);
 		else if ((code & 0xF0000000u) == 0xC0000000u)
 			_snprintf_s(d, sizeof(d), _TRUNCATE, "server pid %u: ended by exception code 0x%08lX (the address is in a server "
 			            "minidump only when the server wrote one)", (unsigned)g_serverPid, code);
 		else
 			_snprintf_s(d, sizeof(d), _TRUNCATE, "server pid %u: exit code %lu (0x%08lX)", (unsigned)g_serverPid, code, code);
-		g_failDetails.push_back(d);
+		if (!noAnswer) g_failDetails.push_back(d);
 		ReportFailure(kind, sessionWhy);
 		// D33 session: no play (D125)
 		if (kind == ProxySession::kD33) Fatal(3, "the server failed a call in a patch session, so the game was ended");
 	}
+	else if (noAnswer && !g_cfg.pack)
+		NoteServerState(g_callLimitMs, (int)ch.index());  // the log's lines alone
 	if (g_cfg.onDeathExit) Fatal(3, "the server failed a call (on_server_death=exit)");
 	if (InterlockedExchange(&g_dead, 1) == 0)
 		LogErr("on_server_death=continue: every later call returns its default at once");
@@ -988,6 +1096,7 @@ void ServerHungRoute(const char* reason)
 		_snprintf_s(d, sizeof(d), _TRUNCATE, "server pid %u: still running; it drew no frame for the composite's camera",
 		            (unsigned)g_serverPid);
 		g_failDetails.push_back(d);
+		if (g_server && WaitForSingleObject(g_server, 0) == WAIT_TIMEOUT) NoteServerState(0, -1);  // ticket 5792
 		ReportFailure(kind, sessionWhy);
 	}
 	else
@@ -1040,6 +1149,44 @@ void MixedLobbyRoute(const char* key, const char* what, vpipc::Handle h)
 	// no play (D118, ticket 5367)
 	Fatal(3, "a player in this multiplayer game is not on the 64-bit patch, so the game was ended");
 	for (;;) Sleep(INFINITE);  // Fatal ends the process; nothing returns to the EXE's compare
+}
+
+// Ticket 5836 (K83; D118, D398): the host does not run this DLL (a host on the base game); without this the player would
+// play on into a game whose map is another one than the host's. In the room (starting false) the popup asks the player
+// to leave and the game goes on, so that another room can be joined; nothing of the failure state is kept, so a later
+// failure reports as before. When the host starts the game the route is the mixed lobby's: the end, exit code 3.
+const char* const kJoinHostRoomWords =
+    "The host of this multiplayer game does not run the same patch and modpack as you: please leave this game, because "
+    "you and the host would play two different games.";
+const char* const kJoinHostStartWords =
+    "The host of this multiplayer game does not run the same patch and modpack as you, so the game was ended before you "
+    "and the host could play two different games.";
+void JoinHostRoute(bool starting)
+{
+	std::string sessionWhy;
+	ProxySession::SessionKind(ProxySession::ReadMasks(), &sessionWhy);
+	const std::string stage = g_failStage, code = g_failCode, summary = g_failSummary;
+	const std::vector<std::string> details = g_failDetails;
+	SetFail("multiplayer-host", "base-game-host",
+	        std::string("the host's game settings do not end as this DLL writes them (a host on the base game, without Vox "
+	                    "Populi); ") + (starting ? "the host started the game" : "the player is in the host's room"));
+	g_failSummary = starting ? kJoinHostStartWords : kJoinHostRoomWords;
+	if (!starting)
+	{
+		ReportFailure(ProxySession::kStock, sessionWhy);  // vp64helper popup: the game goes on
+		g_failStage = stage;
+		g_failCode = code;
+		g_failDetails = details;
+		g_failSummary = summary;
+		return;
+	}
+	if (InterlockedCompareExchange(&g_reported, 1, 0) == 0)
+		ReportFailure(ProxySession::kD33, sessionWhy);  // the helper's "failed": the game ends whatever the session
+	else
+		LogErr("multiplayer: the report of this load of the proxy was written already: not a second one (ticket 5836)");
+	// no play (D118, ticket 5836)
+	Fatal(3, "the host of this multiplayer game does not run the same patch and modpack, so the game was ended");
+	for (;;) Sleep(INFINITE);
 }
 
 void Count(Ctr& c, uint32_t out, uint32_t in, const LARGE_INTEGER& t0)
@@ -1639,6 +1786,21 @@ std::string RenderFrameJobsLine(const std::string& shellCfg)
 // Ticket 0680: the title keeper's log lines (from its own thread; proxy_pack.h StartTitleKeeper).
 void TitleLog(const char* line) { Log("%s", line); }
 
+// Ticket 6049 (fork issue 122): civ5-headless runs the DLL without the game, and it picks the Community Patch's DLL, this
+// proxy, by itself. The shipped patch (pack=1) has nothing to draw there and does not know the game's folder, so its server
+// failed at the start: a report and a popup at every headless game. The 32-bit DLL is used at once instead, without
+// either. By the runner's own file name; a vpproxy.ini with host=headless (our proof harness) or without pack=1 (a
+// development layout) keeps the 64-bit path.
+const char kHeadlessRunner[] = "civ5headless.exe";
+bool g_headlessRunner = false;
+bool ShippedUnderHeadlessRunner()
+{
+	const std::string exe = ModulePath(NULL);
+	const size_t slash = exe.find_last_of("\\/");
+	return g_cfg.pack && !g_cfg.singleThreadHost &&
+	       _stricmp(exe.c_str() + (slash == std::string::npos ? 0 : slash + 1), kHeadlessRunner) == 0;
+}
+
 ICvGameContext1* BootOff(const char* fallbackWhy = NULL, const char* notice = NULL)
 {
 	g_offMode = true;
@@ -1668,6 +1830,10 @@ ICvGameContext1* BootOff(const char* fallbackWhy = NULL, const char* notice = NU
 		else if (g_cfg.modeOn && g_cfg.failed)
 			Log("boot: ini %s: mode=on but failed=1 (vp64helper failed wrote it after a failure in a D33 session, issue "
 			    "3523): the off switch until vp64helper on clears it; fallback_dll=%s", g_cfg.iniPath.c_str(),
+			    g_cfg.fallbackDll.c_str());
+		else if (g_headlessRunner)
+			Log("boot: ini %s: mode=on, but the host is %s, which runs without the game: the 64-bit part is not supported "
+			    "there and stays off (ticket 6049); fallback_dll=%s", g_cfg.iniPath.c_str(), kHeadlessRunner,
 			    g_cfg.fallbackDll.c_str());
 		else
 			Log("boot: ini %s: mode=off fallback_dll=%s", g_cfg.iniPath.c_str(), g_cfg.fallbackDll.c_str());
@@ -1881,6 +2047,7 @@ ServerFatal ReadServerFatal()
 // logs one line; nothing here can stop the caller's own way on.
 bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool bootEnded)
 {
+	const ProxyCoreWake::ReportScope holdEndWatch;  // ticket 5937: no thread is resumed while a report is written
 	// Ticket 0721: d33 = the game ends with this report (a D33 session, or a boot with no context to return); the report's
 	// own d33 field stays the session's kind
 	const bool d33 = kind == ProxySession::kD33 || bootEnded;
@@ -1892,6 +2059,7 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 	const ServerFatal sf = ReadServerFatal();
 	if (sf.have)
 	{
+		if (g_failStage == "server-no-answer") g_failStage = "server-death";  // it was ending on purpose and said why
 		LogErr("report: the server's own reason (server-fatal.txt, ticket 0641): exit %lu, code %s: %s", sf.exitCode,
 		       sf.code.c_str(), sf.reason.c_str());
 		char ex[32];
@@ -1905,6 +2073,7 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 		// Ticket 5245 (fork #59): the loaded save is a cut file (the game stopped while writing it): a stage of its own
 		// for the same reason
 		if (g_failStage == "server-death" && sf.code == "save-incomplete") g_failStage = "save-incomplete";
+		if (g_failStage == "server-death" && sf.code.compare(0, 12, "save-refused") == 0) g_failStage = sf.code;  // ticket 5997
 	}
 	LogErr("report: the 64-bit path failed: stage %s, code %s; %s; writing the error report and starting vp64helper %s",
 	       g_failStage.c_str(), g_failCode.c_str(), sessionWhy.c_str(), d33 ? "failed" : "popup");
@@ -1918,6 +2087,8 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 	in.summary = "The 64-bit part of the patch failed (" + g_failStage + ": " + g_failCode + "); " +
 	             (d33 ? std::string("the game was ended.")  // D240 (0682): what happens next is vp64helper's popup's
 	                  : std::string(g_failStage == "server-death" || g_failStage == "save-variant" || g_failStage == "save-mods" ||
+	                                            g_failStage == "server-no-answer" || g_failStage == "server-hung" ||  // ticket 5792
+	                                            g_failStage.compare(0, 12, "save-refused") == 0 ||  // ticket 5997
 	                                            g_failStage == "save-incomplete"   // ticket 5245
 	                                    ? "the game had to end."
 	                                    : "the game goes on as the stock game."));
@@ -1932,7 +2103,8 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 		            d33 ? "; the game was ended." : ", so the game had to end.");
 		in.summary = sv;
 	}
-	if (sf.have && (g_failStage == "server-death" || g_failStage == "save-mods" || g_failStage == "save-incomplete"))
+	if (sf.have && (g_failStage == "server-death" || g_failStage == "save-mods" || g_failStage == "save-incomplete" ||
+	                g_failStage.compare(0, 12, "save-refused") == 0))  // ticket 5997
 		in.summary = sf.summary;  // ticket 0641: the server's own words (0681: save-mods too; 5245: save-incomplete)
 	if (!g_failSummary.empty()) in.summary = g_failSummary;  // ticket 0588: the unknown EXE build's own line
 	// Ticket 5212: a file of the VP64 folder gone, changed or refused as a threat (most likely an antivirus program): the
@@ -1979,6 +2151,11 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 			LogErr("report: file check: %s %s; the popup and the report give the likely cause and the remedy",
 			       shown.c_str(), ProxyReport::PackFileName(st));
 		}
+	}
+	if (g_failStage == "server-no-answer")  // ticket 5792: which save to load
+	{
+		in.advice = ProxyServerState::Advice(g_callLimitMs, g_failSaving);
+		in.summary += " " + in.advice;
 	}
 	{
 		char id[1024];
@@ -2068,6 +2245,8 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 		char qg[400];
 		ProxyQueueGuard::StatusLine(qg, sizeof(qg));  // ticket 0492
 		in.session.push_back(qg);
+		ProxyCoreWake::StatusLine(qg, sizeof(qg));  // ticket 5811 (K86)
+		in.session.push_back(qg);
 	}
 	std::wstring cfgIni;
 	if (ProxySession::ConfigIniPath(&cfgIni))
@@ -2081,7 +2260,10 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 	if (!ProxyReport::Root(&root))
 		lines.push_back("report: FAILED: the Documents folder could not be found; no report");
 	else
+	{
+		ProxyLogQueue::Sync(g_logQ);  // ticket 5785: the report copies the log's tail
 		ProxyReport::Write(in, root, &dir, &lines);
+	}
 	for (size_t i = 0; i < lines.size(); ++i)
 		if (lines[i].compare(0, 16, "report: written ") == 0)
 			Log("%s", lines[i].c_str());
@@ -2100,6 +2282,7 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 	Log("report: done in %.1f ms; %s", (Now() - t0) * 1000.0,
 	    bootEnded ? "no game context to return: no play, the game ends now (ticket 0721)"
 	    : d33     ? "a patch session: no play, the game ends now (D125)"
+	    : g_failStage == "multiplayer-host" ? "the player is in another host's room: the game goes on (ticket 5836)"
 	              : "a stock session: it goes on as before (the 32-bit DLL at the boot; on_server_death in a game)");
 	LogFlush();
 	return started;
@@ -2126,6 +2309,9 @@ ICvGameContext1* Boot()
 	    g_cfg.connectTimeoutMs, g_cfg.serverArgs.c_str(), g_cfg.singleThreadHost ? "headless" : "exe",
 	    g_cfg.counters ? 1 : 0, g_cfg.pack ? 1 : 0);
 	if (g_cfg.pack) Log("boot: %s", g_pack.why.c_str());  // issue 3504: checked in DllGetGameContext before Boot
+	// ticket 5494: the reference the reports' "Vox Populi data:" line compares with (the files are read only by a report)
+	Log("boot: ini vp_release=%s vp_modinfo=%s", g_cfg.vpRelease.empty() ? "(none)" : g_cfg.vpRelease.c_str(),
+	    g_cfg.vpModinfo.empty() ? "(none)" : g_cfg.vpModinfo == "-" ? "-" : "set");
 	if (g_cfg.serverConfig.empty())
 	{
 		Log("boot: ini (D28 layout) x64_dir=%s run_root=%s keep_runs=%u game_dir=%s loc_db=%s server_allow=%s",
@@ -2149,6 +2335,7 @@ ICvGameContext1* Boot()
 		char line[700];
 		ProxyCrashFilter::Install(g_runDir.empty() ? "" : (g_runDir + "\\exe-crash.txt").c_str(), g_logFile,
 		                          GetCurrentThreadId(), &Now, line, sizeof(line));
+		ProxyCrashFilter::SetLogSink(&LogCrashLine);  // ticket 5785: the ring's lines first, then the filter's
 		Log("boot: %s", line);
 	}
 	if (!FileExists(g_cfg.serverExe))
@@ -2254,6 +2441,7 @@ ICvGameContext1* Boot()
 		fclose(f);
 		Log("boot: server config written to %s", serverCfg.c_str());
 	}
+	g_serverCfgPath = serverCfg;  // ticket 5436: SetupFpWanted
 	InitCounters();
 	{
 		// Ticket 4652: the turn budget's section and file, before the server starts (it opens the section at kRt_Boot)
@@ -2303,6 +2491,18 @@ ICvGameContext1* Boot()
 	if (g_cfg.replySpinUs) ec.wait.replySpinUs = g_cfg.replySpinUs;
 	if (g_cfg.idleSpinUs) ec.wait.idleSpinUs = g_cfg.idleSpinUs;
 	Log("boot: wait replySpinUs %u idleSpinUs %u", ec.wait.replySpinUs, ec.wait.idleSpinUs);
+	{
+		// Ticket 5792, TEST ONLY: a shorter limit for a server that does not answer, so that a test need not wait 600 s
+		char v[16] = "";
+		const DWORD n = GetEnvironmentVariableA("VPPROXY_TEST_CALL_TIMEOUT_MS", v, sizeof(v));
+		const unsigned long ms = n && n < sizeof(v) ? strtoul(v, NULL, 10) : 0;
+		if (ms)
+		{
+			ec.wait.clientCallTimeoutMs = (uint32_t)ms;
+			LogErr("boot: TEST: VPPROXY_TEST_CALL_TIMEOUT_MS: a call waits at most %lu ms for the server", ms);
+		}
+	}
+	g_callLimitMs = ec.wait.clientCallTimeoutMs;
 	ec.onLog = OnIpcLog;
 	ec.onPeerEvent = OnPeerEvent;
 	ProxyThreadStop::Init(g_monitorStop);  // ticket 0820: the monitor stores its started and leaving flags here
@@ -2626,10 +2826,20 @@ void MixedLobbyStop(const char* key, const char* what, vpipc::Handle h)   // tic
 	for (;;) Sleep(INFINITE);
 }
 
+void JoinHostRefused(bool starting)   // ticket 5836
+{
+	JoinHostRoute(starting);
+}
+
+bool ServerAnswers()   // ticket 5836
+{
+	return g_dead == 0 && g_shutdown == 0;
+}
+
 void LogFlush()
 {
 	if (!g_locksReady) return;
-	Lock l(g_logLock);
+	ProxyLogQueue::Sync(g_logQ);  // ticket 5785
 	if (g_logFile != INVALID_HANDLE_VALUE) FlushFileBuffers(g_logFile);
 	fflush(stderr);
 }
@@ -2713,6 +2923,12 @@ void LogErrPublic(const char* fmt, ...)
 	va_end(ap);
 }
 
+// Ticket 5641: the server's program (UTF-8), the background autosave's worker.
+std::string ServerExePath()
+{
+	return g_cfg.serverExe;
+}
+
 void StrictViolation(int exitCode, const char* why)
 {
 	if (g_cfg.strict) Fatal(exitCode, why);
@@ -2722,6 +2938,14 @@ void Shutdown()
 {
 	if (!g_ep || g_shutdown) return;
 	const double t0 = Now();
+	ProxyCoreWake::Stop("shutdown");  // ticket 5811: first; no thread of the EXE is resumed from here on
+	{
+		// Ticket 5641 (R1): a post-turn autosave still compressed in the background ends first (at most 10 s; a job still
+		// running then is cancelled and its stored save stays), then the import slots go back
+		char bg[700];
+		ProxyBgSave::Uninstall(10000, bg, sizeof(bg));
+		if (ProxyBgSave::Key() != 0) Log("shutdown: %s", bg);
+	}
 	{
 		char line[400];  // ticket 4783 (MC #8582 condition 3): route S's Combat bit back as found, before the server goes
 		if (ProxyRouteS::OnUnload(line, sizeof(line))) Log("shutdown: %s", line);
@@ -2767,11 +2991,16 @@ void Shutdown()
 	{
 		// Ticket 0812 (proxy_thread_stop.h, proxy-design 39): the worker threads that serve a running game end here,
 		// before the loader lock, joined on their handles; DllMain's detach then has nothing of theirs left to stop.
+		std::string fp;  // ticket 5436: the walk of the setup fingerprint
+		ProxySetupFp::StopOrderly(&fp);
+		if (!fp.empty()) Log("shutdown: %s", fp.c_str());
 		const std::string title = ProxyPack::StopTitleKeeperOrderly();
 		if (!title.empty()) Log("shutdown: %s", title.c_str());
 		{
 			char box[700];  // ticket 5109: the watch of the EXE's boxes
 			ProxyExeBox::StopOrderly(box, sizeof(box));
+			if (box[0]) Log("shutdown: %s", box);
+			ProxyAddrSpace::StopOrderly(box, sizeof(box));  // ticket 5781 (nothing ran on Windows)
 			if (box[0]) Log("shutdown: %s", box);
 		}
 		char line[600];
@@ -2784,8 +3013,45 @@ void Shutdown()
 	ProxyLuaExec::OnShutdown(GetCurrentThreadId() == g_bootThread);
 	CopyCompositeLogToRun("the shutdown", ProxyReport::kCompositeCopyMax);  // ticket 0930: the composite runs on to its exit
 	WriteStats();
+	StopLogWriter("shutdown", false);  // ticket 5785: before the loader lock; the lines after it are direct
 	LogFlush();
 	InterlockedExchange(&g_shutdownDone, 1);
+}
+
+static void SetupFpLog(const char* line) { Log("%s", line); }
+
+static Vp64Opt::Options SetupFpOptions()   // ticket 5436: the values the running game uses
+{
+	Vp64Opt::Options now;
+	unsigned revision = 0;
+	LiveOptionsValues(&now, &revision);
+	return ProxySetupFp::InUse(now, ProxyOptions());
+}
+
+bool SetupFpWanted()   // ticket 5436
+{
+	std::string cfg;
+	if (!g_serverCfgPath.empty()) ReadTextFile(g_serverCfgPath, cfg);
+	return ProxySetupFp::SyncChecksOn(SetupFpOptions(), cfg);
+}
+
+bool SetupFpBegin()   // ticket 5436
+{
+	if (g_offMode || g_shutdown) return false;
+	ProxySetupFp::Inputs in;
+	in.proxyPath = ModulePath(g_hModule);
+	in.x64Dir = g_cfg.x64Dir;
+	in.x64Dll = g_cfg.x64Dll;
+	in.label = ProxySetupFp::MakeLabel(g_pack.m.toolsCommit, g_pack.m.buildOrigin != 0);
+	const ProxySession::ExeBuild eb = ProxySession::ReadExeBuild();
+	char exe[40];
+	if (eb.id == kVpExeBuild4390913 || eb.id == kVpExeBuild26577625)
+		_snprintf_s(exe, sizeof(exe), _TRUNCATE, "%s", eb.id == kVpExeBuild4390913 ? "4390913" : "26577625");
+	else
+		_snprintf_s(exe, sizeof(exe), _TRUNCATE, "unknown-%08x", (unsigned)eb.stamp);
+	in.exeBuild = exe;
+	in.options = SetupFpOptions();
+	return ProxySetupFp::Begin(in, &SetupFpLog);
 }
 
 void CountUnsupported(const char* luaType)
@@ -2807,6 +3073,59 @@ uint8_t* CopyRest(const vpipc::Reader& src, vpipc::Reader& dst)
 	if (n) memcpy(p, src.cursor(), n);
 	dst.reset(p, n);
 	return p;
+}
+
+// Ticket 5605 (fork #90; research/03-dll-engine-boundary/ipc-design-and-measurements.md 8.7): the lean crossing.
+vpipc::Channel* LeanChannel()
+{
+	ThreadState* ts = TS();
+	if (!g_ep || !ts || !ts->decided || ts->depth >= kMaxStage) return NULL;
+	return &RealChannel(ts);
+}
+
+// ProxyRt::Begin, End and Finish for one kRt_LuaCallLean, keeping what can differ for a Lua call:
+//   kept     TakeForcePure (first, as Begin: a flag set for this thread's next call is consumed by it); the traffic
+//            count (counters=1); CallStart/CallEnd for a function that is not pure-listed (CallEnd on every path, as
+//            End's EpochEnd); CallsBlocked (after CallStart, as End: a blocked call still opens and closes its epoch);
+//            the turn budget's out-call frame (counted under kRt_LuaCall's class, so the budget's rows stay as before:
+//            vp_budget.h ClassOfRuntime does not list kRt_LuaCallLean); the counters (row rt:LuaCallLean); the
+//            failure policy (CallFailed). The thread's staging depth is not touched: End pops a call's frame before it
+//            sends, so a served call nested in the wait sees the depth it saw before the Lua call, here as there.
+//   constant RoleOf(kRt_*) is kRoleNone: no frame-marker hook, no Update hook, and CheckCall gives 0 (a decided thread
+//            on ui is the boot thread); BeforeCall and PlotGenBefore answer false for every method but Init, Uninit,
+//            Read, CacheGameDatabaseData and FlushGameDatabaseData; the map answers' engine-call scope ignores Lua
+//            methods (proxy_mapanswer.h IsLuaMethod); a decided thread's channel needs no Decide.
+//   skipped  the staging frame and its copy into the channel (the slots are written into the call writer), the
+//            return ring's copy (KeepReturn: a scalar reply is read in place; proxy_lua.cpp copies a general one into
+//            its ReplyBuf before anything can cross again).
+bool LuaCallLean(vpipc::Channel& ch, uint32_t fid, uint32_t word, const vpll::Slot* slots, uint32_t argc,
+                 bool pureListed, vpipc::Reader& r)
+{
+	const uint32_t method = vpw::kRt_LuaCallLean;
+	const bool forcePure = ProxyLocal::TakeForcePure();
+	ThreadState* ts = TS();
+	if (g_trafficOn && ts) g_traffic.Add(TrafficRow(method), 0, ts->chan);
+	struct EpochEnd
+	{
+		bool impure;
+		~EpochEnd() { ProxyLocal::CallEnd(impure); }
+	} epochEnd = {false};
+	if (!pureListed) ProxyLocal::CallStart(method, forcePure, epochEnd.impure);
+	LARGE_INTEGER t0;
+	QueryPerformanceCounter(&t0);
+	if (CallsBlocked(method, ch, r)) return false;
+	const uint32_t n = vpll::RequestBytes(argc);
+	const bool budget = ProxyBudget::On();
+	const int64_t budgetT0 = budget ? ProxyBudget::OutBegin() : 0;
+	vpipc::Writer& cw = ch.begin_call(method);
+	uint8_t* p = cw.reserve(n);
+	if (p) vpll::PutRequest(p, fid, word, slots, argc);  // NULL only when out of memory: the server refuses the call
+	const vpipc::Status st = ch.end_call(r);
+	Ctr& c = CtrFor(method).out;
+	Count(c, n, st == vpipc::Status::Ok ? r.remaining() : 0, t0);
+	const bool ok = st == vpipc::Status::Ok || CallFailed(ch, method, st, r, c);
+	if (budget) ProxyBudget::OutEnd(vpw::kRt_LuaCall, budgetT0);
+	return ok;
 }
 }  // namespace ProxyRtInt
 
@@ -3372,8 +3691,14 @@ void StreamInArg(vpipc::Writer& w, FDataStream& s)
 				logical = g_pullLogical[&s];
 			}
 			// Ticket 5252: the stream's key, the session's absolute start (the DLL's position in it) and the flags (bit 0:
-			// [Performance] SaveStreamReadAhead)
-			const uint32_t flags = ProxyRtInt::ProxyOptions().Get(Vp64Opt::kSaveStreamReadAhead) ? vpw::kStreamPullReadAhead : 0u;
+			// [Performance] SaveStreamReadAhead). Ticket 5739: the value in force, which the step before ICvGame1::Read has just
+			// brought up to the file (proxy_terrainpool.cpp Before). The server decides once per load, by the flag of the session
+			// that ICvGame1::Read reads (srv_rt.cpp BeginLoadReadAhead): a change during a load does not touch that load, whatever
+			// the flags of its later sessions say
+			Vp64Opt::Options inForce;
+			unsigned revision = 0;
+			ProxyRtInt::LiveOptionsValues(&inForce, &revision);
+			const uint32_t flags = inForce.SaveStreamReadAhead() ? vpw::kStreamPullReadAhead : 0u;
 			vpipc::Writer& cw = ch.begin_call(vpw::kRt_StreamOpenPull);
 			cw.u32(token);
 			cw.u32((uint32_t)(uintptr_t)&s);
@@ -3633,6 +3958,11 @@ extern "C" ICvGameContext1* DllGetGameContext()
 		ctx = BootOff();
 		if (offD33) Log("boot: LOUD: %s; no mask could be read, so the off switch is honoured (ticket 0635)", offWhy.c_str());
 	}
+	else if (ShippedUnderHeadlessRunner())
+	{
+		g_headlessRunner = true;
+		ctx = BootOff();
+	}
 	else
 	{
 		// Ticket 0588 (epic 0590 child 4961; D118, D125): the EXE build decides first, before the pack check and the server.
@@ -3800,6 +4130,12 @@ extern "C" ICvGameContext1* DllGetGameContext()
 			}
 			// Ticket 5352 (K67, fork #66): mssogg.asi's allocator import slot, so a failed Ogg stream open fails cleanly
 			ProxyMilesGuard::Install();
+			// Ticket 5781 (fork #114): under Wine/Proton only, the address space left, counted on its own thread
+			{
+				char as[500];
+				ProxyAddrSpace::Start(TitleLog, as, sizeof(as));
+				if (as[0]) Log("boot: %s", as);
+			}
 			// Ticket 5467 (K72, fork #77): the EXE's label text setter guarded (a text of 16 KB or more cut first)
 			ProxyLabelGuard::Install("64-bit start");
 			// Ticket 5213: [Extras] ExperimentBriefMovement, the cap on GetMoveRate's answer (proxy_brief_movement.h)
@@ -3814,7 +4150,23 @@ extern "C" ICvGameContext1* DllGetGameContext()
 			Log("boot: %s", ProxyExeBox::Start(GetCurrentThreadId(), TitleLog));
 			// Ticket 0680: the patch runs: [Shell] WindowTitlePrefix in front of the game window's title (proxy_pack.h)
 			Log("boot: %s", ProxyPack::StartTitleKeeper(ProxyRtInt::ProxyOptions().WindowTitlePrefix(), 1000, TitleLog).c_str());
+			// Ticket 5785: from here on no caller waits for the log's disk, the EXE's main thread included
+			// (VPPROXY_LOG_DIRECT=1, for tests only: no writer, every line written by its caller)
+			char direct[8] = "";
+			if (GetEnvironmentVariableA("VPPROXY_LOG_DIRECT", direct, sizeof(direct)) == 1 && direct[0] == '1')
+				Log("boot: log writer: off (VPPROXY_LOG_DIRECT=1, TEST ONLY): every log line is written by its caller");
+			else if (g_logQ.look = &DiskLooks, ProxyLogQueue::Start(g_logQ))
+			{
+				DiskLooksElsewhere(true);  // ticket 5954
+				Log("boot: log writer: thread %u takes the log's lines from here (queue %u KB, %u KB of it for LOUD lines; "
+				    "ticket 5785)", (unsigned)g_logQ.worker.tid, (unsigned)(ProxyLogQueue::kRing / 1024),
+				    (unsigned)(ProxyLogQueue::kReserve / 1024));
+			}
+			else
+				LogErr("boot: LOUD: log writer: no thread (error %u): every log line is written by its caller, as before "
+				       "ticket 5785", (unsigned)GetLastError());
 		}
+		SayLateThread("boot");
 	}
 	LogFlush();
 	return ctx;
@@ -3836,6 +4188,10 @@ static void MonitorStopLine(const char* line)  // ticket 0820: proxy_thread_stop
 
 void DetachOnUnload()
 {
+	StopLogWriter("detach", true);  // ticket 5785: first, so that every line below is direct (nothing after Shutdown's stop)
+	ProxyCoreWake::Stop("detach");  // ticket 5811 (nothing after Shutdown's)
+	ProxyCoreWake::EndWatchDetach();  // ticket 5937: it outlives Shutdown (the EXE's stop comes after it at the exit)
+	SayLateThread("detach");  // ticket 5951: one started after the boot
 	if (g_offMode)
 	{
 		// Ticket 0635: mode=off writes no end lines (WriteStats), so the queue guard's counters are said here, before
@@ -3846,9 +4202,11 @@ void DetachOnUnload()
 	}
 	// Tickets 0680, 3305, 0812: the workers must not outlive the image. After an orderly shutdown only the farm guard's
 	// watcher is left; each leaves by ExitThread and is never killed (a LOUD line only if one does not stop in order).
+	ProxySetupFp::OnUnload(&SetupFpLog);  // ticket 5436: nothing after an orderly shutdown
 	ProxyPack::StopTitleKeeper();
 	if (!g_offMode) Log("detach: %s", ProxyPack::TitleKeeperStatus().c_str());
 	ProxyShell::OnUnload();
+	ProxyBgSave::OnUnload();  // ticket 5641: the import slots back if the shutdown did not give them back
 	{
 		char line[700];  // ticket 4662 (D165 option 3): the engine utility's vptr back to the EXE's vftable
 		if (ProxyPacing::OnUnload(line, sizeof(line))) Log("detach: %s", line);
@@ -3864,10 +4222,12 @@ void DetachOnUnload()
 	{
 		char line[600];  // ticket 5467: the label text setter's bytes back (nothing when not installed)
 		if (ProxyLabelGuard::OnUnload(line, sizeof(line))) Log("detach: %s", line);
+		if (ProxyScenesKept::PutBack(line, sizeof(line))) Log("detach: %s", line);  // ticket 5822
 	}
 	{
 		char line[600];  // ticket 5109: the watch of the EXE's boxes (nothing left when Shutdown stopped it)
 		if (ProxyExeBox::OnUnload(line, sizeof(line))) Log("detach: %s", line);
+		if (ProxyAddrSpace::OnUnload(line, sizeof(line))) Log("detach: %s", line);  // ticket 5781
 	}
 	{
 		char line[400];  // ticket 4783 (MC #8582 condition 3): route S's Combat bit back as found
@@ -3946,6 +4306,8 @@ void DetachOnUnload()
 	}
 	if (g_logFile != INVALID_HANDLE_VALUE)
 	{
+		ProxyLogQueue::Sync(g_logQ);  // ticket 5785
+		g_logQ.file = INVALID_HANDLE_VALUE;
 		CloseHandle(g_logFile);
 		g_logFile = INVALID_HANDLE_VALUE;
 	}
@@ -3971,7 +4333,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
 		break;
 	case DLL_PROCESS_DETACH:
 		// Only on FreeLibrary: at process exit other threads were killed and may have held a lock; the server sees
-		// the process end and exits by itself (code 3).
+		// the process end and exits by itself (code 3). The log's queued lines are written then too (no lock needed).
 		if (reserved == NULL && g_bootState != 0)
 		{
 			if (g_bootState == 1 && !g_offMode && !g_shutdownDone) WriteStats();
@@ -3983,6 +4345,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
 			if (g_tls != TLS_OUT_OF_INDEXES) TlsFree(g_tls);
 			g_tls = TLS_OUT_OF_INDEXES;
 		}
+		else if (reserved != NULL && g_locksReady)
+			ProxyLogQueue::Exit(g_logQ);  // ticket 5785: the log's queued lines, without a lock
 		break;
 	}
 	return TRUE;

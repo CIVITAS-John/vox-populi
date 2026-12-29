@@ -185,7 +185,7 @@ C5R_TEST(file_form_round_trip_and_refusals)
     CHECK_ERR(decodeInputs(b.data(), 10, out), Err::Truncated);
     x = b; x[0] ^= 1;
     CHECK_ERR(decodeInputs(x.data(), x.size(), out), Err::BadMagic);
-    x = b; x[4] = 3;
+    x = b; x[4] = 4;   // ticket 5946: 3 is the form with a shoreline (coast_test.cpp)
     CHECK_ERR(decodeInputs(x.data(), x.size(), out), Err::BadVersion);
     x = b; x[12] = 1;
     CHECK_ERR(decodeInputs(x.data(), x.size(), out), Err::BadLayout);

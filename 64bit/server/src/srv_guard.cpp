@@ -294,7 +294,7 @@ namespace
 		glog("%s", line);
 		fprintf(stderr, "%s\n", line);
 		if(g_sink)
-			g_sink(line);
+			g_sink(line);	// ticket 6016: returns once the line is in server.log, or after 2 s (srv_main.cpp GuardLogSink)
 		if(g_log)
 			fflush(g_log);
 		TerminateProcess(GetCurrentProcess(), code);

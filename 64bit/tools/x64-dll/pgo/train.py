@@ -5,8 +5,9 @@
         --saves <folder with 0438's two saves> --db <0438's statistics-on Civ5DebugDatabase.db> [--sets H,M,S]
         [--lock tools/x64-dll/pgo/pgo.lock]
     On the VP 5.5 pins (ticket 0774): --saves <folder with 0771's VP55-HUGE_0350-B and HI-0771-LC21B55-T200>, no --db;
-    the sets default to G,L,S and the release to deps/dll.lock's base (runs.DEFAULT_SETS); the lock lines name the
-    profile as <pgo_dir>/<name> (setting pgo_dir).
+    the sets default to runs.TRAIN_SETS (G,L,S,W,K on 5.5.1) and the release to deps/dll.lock's base (runs.TRAIN_SETS); the lock lines name the
+    profile as <pgo_dir>/<name> (setting pgo_dir). W (ticket 5747) is the window that writes a save: it must leave its
+    two saves, and the merged profile must have counts for the functions that write one, else the training fails.
 
 Steps: check the DLL is a pgo-instr build (its marker) and the inputs are 0438's (SHA-256); make a layout = the pin
 layout's bin with the instrumented DLL; play each window of runs.SETS headless (server/run_server.py, gated, one at a
@@ -73,6 +74,19 @@ def dll_lock_lines(rec: dict, keep_file: str) -> str:
     return '\n'.join(lines) + '\n'
 
 
+SAVE_VISITOR = 'CvStreamSaveVisitor'   # the DLL's writer of a saved field: one function per type (5747)
+
+
+def save_counts(profile: Path) -> tuple:
+    """(save-visitor functions that ran, all of them) of a profile: (0, 70) for every profile before ticket 5747."""
+    cp = subprocess.run([str(PROFDATA), 'show', '--counts', f'--function={SAVE_VISITOR}', str(profile)],
+                        capture_output=True, text=True, errors='replace')
+    if cp.returncode != 0:
+        raise RuntimeError(f'llvm-profdata show rc {cp.returncode}: {cp.stderr.strip()}')
+    rows = [l.split('[', 1)[1].split(']', 1)[0] for l in cp.stdout.splitlines() if l.strip().startswith('Block counts:')]
+    return sum(1 for r in rows if any(x.strip() not in ('', '0') for x in r.split(','))), len(rows)
+
+
 def write_lock(path: Path, rec: dict):
     lines = ['# PGO profile of the x64 DLL (tickets 4801, 0513; research/08-performance/speedup-p1-pgo.md).',
              '# Written by tools/x64-dll/pgo/train.py. The profile file is NOT committed (MC #4429 (2)); it is kept by',
@@ -106,14 +120,14 @@ def main():
                     help='the VP release the windows run on (C5_RELEASE of server/run_server.py; default '
                          '$C5_RELEASE, else deps/dll.lock base: ticket 0774)')
     ap.add_argument('--sets', default=None, help='default by the release: ' +
-                    '; '.join(f'{k} {v}' for k, v in runs.DEFAULT_SETS.items()))
+                    '; '.join(f'{k} {v}' for k, v in runs.TRAIN_SETS.items()))
     ap.add_argument('--lock', type=Path, default=HERE / 'pgo.lock')
     ap.add_argument('--keep-file', default=None,
                     help='deps/dll.lock profile-file as written in the lock (ticket 0774: no machine path, the '
                          'default <pgo_dir>/<name>, setting pgo_dir of tools/release/settings.py)')
     a = ap.parse_args()
     a.release = a.release or os.environ.get('C5_RELEASE', '').strip() or runs.lock_release()
-    a.sets = a.sets or runs.DEFAULT_SETS.get(a.release, 'S')
+    a.sets = a.sets or runs.TRAIN_SETS.get(a.release, 'S')
     b = _load_build()
     a.work.mkdir(parents=True, exist_ok=True)
     logf = open(a.work / 'train.log', 'a', encoding='utf-8')
@@ -151,6 +165,9 @@ def main():
         raws = sorted(a.raw.glob(f'{n}-*.profraw'))
         if r['rc'] != 0 or 'passed' not in r['result']:
             fail(f'{n}: run exit {r["rc"]}, {r["result"] or "no result line"} ({r["run"]})')
+        unsaved = runs.check_saves(n, Path(r['run']))
+        if unsaved:
+            fail('; '.join(unsaved))
         if len(raws) != 1 or raws[0].stat().st_size == 0:
             fail(f'{n}: want one non-empty raw profile, found {[(p.name, p.stat().st_size) for p in raws]}')
         s = runs.SETS[n]
@@ -166,6 +183,14 @@ def main():
     log(f'llvm-profdata merge rc {cp.returncode} {cp.stdout.strip()} {cp.stderr.strip()}')
     if cp.returncode != 0 or not out.is_file():
         fail('llvm-profdata merge')
+    ran, of = save_counts(out)
+    log(f'save code: {ran} of {of} {SAVE_VISITOR} functions ran in training')
+    if any(runs.SETS[n].get('saves') for n in names):
+        if not ran:
+            fail('a window wrote a save, but no function that writes one has counts')
+    else:
+        log('LOUD: no window writes a save: the compiler will treat the save code as code that never runs (ticket 5747; '
+            'add W to --sets)')
     summ = subprocess.run([str(PROFDATA), 'show', '--detailed-summary', str(out)], capture_output=True, text=True)
     (a.work / 'profile-summary.txt').write_text(summ.stdout + summ.stderr, encoding='utf-8')
     total = [l for l in summ.stdout.splitlines() if l.startswith(('Total functions', 'Maximum function count'))]

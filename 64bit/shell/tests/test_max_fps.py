@@ -159,3 +159,43 @@ def test_bad_values_are_named(plain, value, want, error):
     assert used(plain, "max_fps") == want
     if want == "0":
         assert "in force" not in "\n".join(ln for ln in plain.log_lines() if "frame cap" in ln)
+
+def test_live_set_by_the_proxy_entry_point(plain):
+    """Ticket 5670: VPShell_SetLive (the proxy's live apply, here the host's --set-live) 0 -> 30 -> 0 without a restart and
+    without an ini change; bad values and keys refused (nothing changed); model_capture_staging taken."""
+    plain.start_host(*HOST, "--set-live", "max_fps=30@2", "--set-live", "max_fps=5000@3", "--set-live", "max_fps=0@6",
+                     "--set-live", "no_such_key=1@3", seconds=10)
+    plain.wait_log(r"\bconfig: values used \d+/\d+ ", timeout_s=15)
+    code = plain.host.wait(40)
+    assert code == 0, (code, shellrun.tail(plain.host_log, 10))
+    host = plain.log_lines("host")
+    assert any(re.search(r"set-live: max_fps=30 at [\d.]+ s returned 1$", ln) for ln in host), host[-20:]
+    assert any(re.search(r"set-live: max_fps=5000 at [\d.]+ s returned -1$", ln) for ln in host), host[-20:]
+    assert any(re.search(r"set-live: no_such_key=1 at [\d.]+ s returned 0$", ln) for ln in host), host[-20:]
+    assert any(re.search(r"set-live: max_fps=0 at [\d.]+ s returned 1$", ln) for ln in host), host[-20:]
+    comp = plain.log_lines()
+    i_set = next(i for i, ln in enumerate(comp) if "frame cap: max_fps=30 set by a live change" in ln)
+    i_on = next(i for i, ln in enumerate(comp) if "frame cap: max_fps=30 in force" in ln)
+    i_off = next(i for i, ln in enumerate(comp) if "frame cap off:" in ln)
+    assert i_set < i_on < i_off
+    assert not any("max_fps=5000" in ln for ln in comp)                       # the refused value changed nothing
+    secs = [int(m.group(1)) for m in (re.search(r"1s: frames (\d+) ", ln) for ln in host) if m]
+    assert any(29 <= n <= 31 for n in secs), secs                             # a capped second
+    assert max(secs) > 60, secs                                               # uncapped before and after
+    assert not any("frame cap 1s:" in ln for ln in comp[i_off + 1:])          # no line once lifted
+
+
+def test_live_model_capture_staging_is_taken(plain):
+    """Ticket 5670: model_capture_staging through VPShell_SetLive: 1 and 0 taken (returned 1, the composite's line), 2 refused."""
+    plain.start_host(*HOST, "--set-live", "model_capture_staging=1@2", "--set-live", "model_capture_staging=2@3",
+                     "--set-live", "model_capture_staging=0@4", seconds=6)
+    plain.wait_log(r"\bconfig: values used \d+/\d+ ", timeout_s=15)
+    code = plain.host.wait(40)
+    assert code == 0, (code, shellrun.tail(plain.host_log, 10))
+    host = plain.log_lines("host")
+    for want in (r"model_capture_staging=1 at [\d.]+ s returned 1$", r"model_capture_staging=2 at [\d.]+ s returned -1$",
+                 r"model_capture_staging=0 at [\d.]+ s returned 1$"):
+        assert any(re.search(want, ln) for ln in host), (want, host[-20:])
+    comp = plain.log_lines()
+    assert sum("model_capture_staging=1 set by a live change" in ln for ln in comp) == 1, comp[-20:]
+    assert sum("model_capture_staging=0 set by a live change" in ln for ln in comp) == 1, comp[-20:]

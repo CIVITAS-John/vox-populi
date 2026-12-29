@@ -93,7 +93,8 @@ Plain C, included by the 32-bit compositor without any render header.
   never dropped.
 - `kVPUnitKeep[7]`: recognised and always passed, for the filter's counters: the shadow-mask programs (VS `8cb52b96`
   89/90, PS `72c27aea` 90, PS `246527ed` 89, VS `59af33ff` 87, PS `9a5991d7` 87; pass 1, 0375 decision 7 (c)) and the
-  selection effect (VS `da2382af`, PS `8d853988`; pass 0xFF = not a unit material; O4 (a)). The selection digests come
+  selection effect (VS `da2382af`, PS `8d853988`; pass 0xFF = not a unit material; O4 (a); it is `FXM_God_Ray` of the MovementPath
+  system, 5803: `arrows-and-movement-path.md` 2.5). The selection digests come
   from the 3907 exports (`units_land/L04/shaders/`), the others from `render/src/units/programs.cpp`.
 - **The rule that keeps it right:** `render/tests/units/test_unit_programs_table.cpp` (3 cases, 2026-11-17 07:06 EST:
   `3 run, 0 failed checks`) checks that DROP equals `unitProgramTable()`'s Scene rows (digests, stages, material
@@ -198,7 +199,9 @@ host `shell/tests/unit_filter_host.cpp`, tests `shell/tests/test_unit_filter.py`
   `test_v3_reads_the_main_header_not_the_ring_block`. Drop = not off and (`unit_filter=on`, or `auto` and the
   latched bit). The consumer fields of `VPShellMode` are written there with single 32-bit stores: `latchedWord`,
   `latchedPresent` (the camera block's presentCount), `droppedTotal`, `passedSetTotal`. The control thread clears a
-  latch older than 1 s (no Present meanwhile: the Present hook switched off, the target gone).
+  latch older than 1 s (no Present meanwhile: the Present hook switched off, the target gone). *(Ticket 5886, 2026-12-20 `[L]`: the same
+  clear fires when the EXE's main thread stops for over 1 s with the server alive, and the frame after it is drawn by both;
+  `shared-texture-and-compositor.md` section 19.)*
 - **Failures**: an exception in any detour body (draw, set, create, Present, state reset) turns the filter off for the
   process (every draw passes), one LOUD line; the composite goes on. (Since ticket 5221, 2026-12-04, the line also names
   the faulting module + offset, the address of an access violation and the thread: section 7.3.) Path 2's refusal turns it off too (3.2), logged at

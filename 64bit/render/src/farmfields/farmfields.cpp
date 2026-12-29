@@ -578,7 +578,12 @@ Status layoutFarms(const LayoutInput& in, FarmLayout& out, BlockCache* cache)
     C5R_TRY(checkInput(in));
     FarmLayout l;
     const FieldParams fp = fieldParamsFor(in.gameSeed);
-    const double bounds[4] = {in.worldRect[0], in.worldRect[1] / kLayoutYScale, in.worldRect[2], in.worldRect[3] / kLayoutYScale};
+    // ticket 5850: the layout runs in plotCentre's frame; the field's margin columns (a map that does not wrap) move the
+    // world rectangle west by sh here and every field and track east by sh at the end
+    const double sh = 64.0 * static_cast<double>(in.marginLeft);
+    const float wr[4] = {static_cast<float>(in.worldRect[0] - sh), in.worldRect[1], static_cast<float>(in.worldRect[2] - sh),
+                         in.worldRect[3]};
+    const double bounds[4] = {wr[0], wr[1] / kLayoutYScale, wr[2], wr[3] / kLayoutYScale};
     if (cache && (!cache->valid || cache->gameSeed != in.gameSeed || std::memcmp(cache->bounds, bounds, sizeof bounds) != 0)) {
         cache->graphs.clear();
         cache->gameSeed = in.gameSeed;
@@ -601,7 +606,7 @@ Status layoutFarms(const LayoutInput& in, FarmLayout& out, BlockCache* cache)
             }
         }
     }
-    const float* w = in.worldRect;
+    const float* w = wr;   // ticket 5850: in the layout's frame
     std::vector<int32_t> farmAt(static_cast<size_t>(in.mapW) * in.mapH, -1);
     std::map<std::pair<int32_t, int32_t>, std::vector<uint32_t>> blocks;   // (by, bx) -> farm plots, ascending
     for (uint32_t i = 0; i < in.plots.size(); ++i) {
@@ -978,6 +983,13 @@ Status layoutFarms(const LayoutInput& in, FarmLayout& out, BlockCache* cache)
         t.group = groupOf[static_cast<size_t>(owner)];
         t.xyuv = std::move(kv.second.xyuv);
         l.tracks.push_back(std::move(t));
+    }
+    if (sh != 0.0) {   // ticket 5850: into the field's frame (its margin columns west of the map)
+        const float s = static_cast<float>(sh);
+        for (FieldPolygon& f : l.fields)
+            for (size_t k = 0; k < f.corners.size(); k += 2) f.corners[k] += s;
+        for (TrackStrip& t : l.tracks)
+            for (size_t k = 0; k < t.xyuv.size(); k += 4) t.xyuv[k] += s;
     }
     out = std::move(l);
     return Status::Ok();
@@ -1580,7 +1592,7 @@ bool farmPlotOf(int32_t x, int32_t y, int farmId, int16_t improvement, int8_t im
 
 bool sameInput(const LayoutInput& a, const LayoutInput& b)
 {
-    if (a.gameSeed != b.gameSeed || a.mapW != b.mapW || a.mapH != b.mapH ||
+    if (a.gameSeed != b.gameSeed || a.mapW != b.mapW || a.mapH != b.mapH || a.marginLeft != b.marginLeft ||   // 5850
         std::memcmp(a.worldRect, b.worldRect, sizeof a.worldRect) != 0 || a.plots.size() != b.plots.size())
         return false;
     for (uint32_t c = 0; c < kCategoryCount; ++c)

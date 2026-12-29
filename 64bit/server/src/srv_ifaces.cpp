@@ -1002,10 +1002,16 @@ private:
 	}
 };
 
+namespace srvrender
+{
+bool LogSync(DWORD ms);   // render/srv_render_common.h, not on this file's include path
+}
+
 class SrvLogFile : public HostLogFileGen
 {
 public:
-	SrvLogFile(const char* szName, bool bWrite) : m_pFile(NULL), m_iOpenErr(0)
+	SrvLogFile(const char* szName, bool bWrite) : m_pFile(NULL), m_iOpenErr(0),
+	                                               m_bWatch(bWrite && !_stricmp(szName, "custommods.log"))
 	{
 		strncpy_s(m_szName, szName, _TRUNCATE);
 		MultiByteToWideChar(CP_ACP, 0, m_szName, -1, m_wszName, MAX_PATH);
@@ -1022,10 +1028,12 @@ public:
 	}
 	bool IsOpen() const { return m_pFile != NULL; }
 	int OpenError() const { return m_iOpenErr; }
-	void Msg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_Msg); if(m_pFile) { va_list v; va_start(v, format); Write("", format, v); va_end(v); } }
-	void DebugMsg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_DebugMsg); if(m_pFile) { va_list v; va_start(v, format); Write("[debug] ", format, v); va_end(v); } }
-	void WarningMsg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_WarningMsg); if(m_pFile) { va_list v; va_start(v, format); Write("[warning] ", format, v); va_end(v); } }
-	void ErrorMsg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_ErrorMsg); if(m_pFile) { va_list v; va_start(v, format); Write("[error] ", format, v); va_end(v); } }
+	// Ticket 5997: the save checks read CustomMods.log's lines (Write); they get them also when its file could not be opened
+	bool Heard() const { return m_pFile || m_bWatch; }
+	void Msg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_Msg); if(Heard()) { va_list v; va_start(v, format); Write("", format, v); va_end(v); } }
+	void DebugMsg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_DebugMsg); if(Heard()) { va_list v; va_start(v, format); Write("[debug] ", format, v); va_end(v); } }
+	void WarningMsg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_WarningMsg); if(Heard()) { va_list v; va_start(v, format); Write("[warning] ", format, v); va_end(v); } }
+	void ErrorMsg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_ErrorMsg); if(Heard()) { va_list v; va_start(v, format); Write("[error] ", format, v); va_end(v); } }
 	LPCWSTR GetFileName() const override { HIT(HI_LOGFILE, HM_HostLogFile_GetFileName); return m_wszName; }
 	const char* Name() const { return m_szName; }
 	void CloseFile()
@@ -1033,6 +1041,7 @@ public:
 		if(m_pFile)
 			fclose(m_pFile);
 		m_pFile = NULL;
+		m_bWatch = false;
 	}
 
 private:
@@ -1040,26 +1049,34 @@ private:
 	{
 		if(!szFormat)
 			return;
-		const bool bWatch = !_stricmp(m_szName, "custommods.log");
 		char sz[2048];
-		if(bWatch)
+		if(m_bWatch)
 		{
 			va_list c;
 			va_copy(c, v);
 			vsnprintf(sz, sizeof(sz), szFormat, c);
 			va_end(c);
 		}
-		fputs(szPrefix, m_pFile);
-		vfprintf(m_pFile, szFormat, v);
-		fputc('\n', m_pFile);
+		if(m_pFile)
+		{
+			fputs(szPrefix, m_pFile);
+			vfprintf(m_pFile, szFormat, v);
+			fputc('\n', m_pFile);
+		}
 		// ticket 0681: the DLL's save data hash mismatch (CvGame::Read) is told to the player (srv_remote_savemods.h);
 		// ticket 0744: after the line is in the file, since its first "Deserialization Error" ends the server here
 		// (remote mode; the end closes this file)
-		if(bWatch)
+		if(m_bWatch)
+		{
 			SrvSaveMods::OnDllLog(m_szName, sz);
+			// ticket 5997: without the remote mode's end the DLL ends the process next: server.log's queue is written first
+			if(SrvSaveMods::ParseRefusal(sz))
+				srvrender::LogSync(2000);
+		}
 	}
 	FILE* m_pFile;
 	int m_iOpenErr;
+	bool m_bWatch;   // CustomMods.log, until CloseFile
 	char m_szName[MAX_PATH];
 	wchar_t m_wszName[MAX_PATH];
 };

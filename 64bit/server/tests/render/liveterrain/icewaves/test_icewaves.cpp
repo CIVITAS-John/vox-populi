@@ -513,13 +513,46 @@ void CaseFieldRefreshOff()
 	Check("on: a window beside the ice owes an Ice_Reload", iw.iceRefreshPending() && Round(iw, link, p, t) == "ice");
 }
 
+// Ticket 5850: a map that does not wrap has 2 margin columns west of plot column 0 in the field (fog-of-war.md 15.2), so
+// a written rectangle's column c is plot c / 64 - 2, and nothing wraps. Failing first: before the fix the rectangle of
+// plot (4, 1) was read as plot (6, 1), which wrapped onto the ice at (0, 0) and (1, 0) and owed an Ice_Reload.
+void CaseNotWrapping()
+{
+	std::vector<SrvFeed::PlotRecord> b = Base();
+	typedef IceWaves::SampleBox Box;
+	auto fieldBox = [](uint32_t x, uint32_t y) { Box bx; bx.x0 = 64 * (x + 2); bx.y0 = 64 * (y + 2); bx.w = 64; bx.h = 64; return bx; };
+	IceWaves iw;
+	iw.onLoad(31, W, H, b, 2);
+	iw.onDrawn(b, std::vector<Box>(1, fieldBox(4, 1)));   // plots 2..5 with the ring: no ice
+	Check("not wrapping: a window two plots from the ice owes nothing", !iw.iceRefreshPending() && iw.counters().iceRefreshes == 0);
+	iw.onDrawn(b, std::vector<Box>(1, fieldBox(2, 1)));   // plots 0..4 with the ring: the ice at (1, 0)
+	Check("not wrapping: a window beside the ice owes an Ice_Reload", iw.iceRefreshPending() && iw.counters().iceRefreshes == 1);
+	// the same windows on a map that wraps (no margin columns): plot 6 does not exist, plot (4, 1)'s own box is x0 = 256
+	IceWaves w2;
+	w2.onLoad(32, W, H, b);
+	Box wb;
+	wb.x0 = 64 * 4;
+	wb.y0 = 64 * 3;
+	wb.w = 64;
+	wb.h = 64;
+	w2.onDrawn(b, std::vector<Box>(1, wb));   // plots 2..6 -> 2..5, 0: wraps onto the ice at (0, 0)
+	Check("wrapping: the ring wraps onto the ice (the negative of the case above)", w2.iceRefreshPending());
+	// a load after a load: the margin is the new load's (a wrapping map after one that does not, and the reverse)
+	iw.onLoad(33, W, H, b, 0);
+	iw.onDrawn(b, std::vector<Box>(1, fieldBox(4, 1)));   // read as plot (6, 1): wraps onto the ice
+	Check("the next load wraps: its rectangles are read without margin", iw.iceRefreshPending());
+	iw.onLoad(34, W, H, b, 2);
+	iw.onDrawn(b, std::vector<Box>(1, fieldBox(4, 1)));
+	Check("and back: the margin again", !iw.iceRefreshPending());
+}
+
 struct Case
 {
 	const char* name;
 	void (*fn)();
 };
 const Case kCases[] = {{"decisions", CaseDecisions}, {"failures", CaseFailures}, {"landwater", CaseLandWater}, {"link", CaseLink},
-                       {"fieldrefresh_off", CaseFieldRefreshOff}};
+                       {"fieldrefresh_off", CaseFieldRefreshOff}, {"not_wrapping_5850", CaseNotWrapping}};
 }  // namespace
 
 int main(int argc, char** argv)

@@ -45,6 +45,13 @@ on a hidden desktop (COMMON rule 14). Cases:
   cut-nofn       (negative, direct mode) no load-bytes function set: no search, engine-exception
   cut-nosave     (negative) no save in the Documents folder: the code stays engine-exception, server.log says the save
                  was not found
+  refused        (ticket 6030) the DLL refuses the save (5997's line): exit 6 from inside the log call, code save-refused,
+                 the reason names the save's file; server.log one "save file:" line with its folder below the game's
+                 documents folder and its size, never the documents path. Failing first: before 6030 "(no file name)"
+  refused-nosave (negative) no such save: the same record, "(no file name)" and why
+  refused-throw, refused-fault, refused-hang, refused-locked, refused-nofolder (negative) the search throws, reads bad
+                 memory, does not come back, cannot open the save, ModdedSaves cannot be listed: the same end and record without a name, within 5 s
+  refused-late   (negative) the search comes back after the wait while the process still runs: no line in the log
 The unit links server/src/srv_civ5save.cpp and zlib 1.2.3 (civ5save_bundle.py) since ticket 5245.
 --asan: the cases once more with an MSVC /fsanitize=address build (x64) after a canary is caught; no ASan report.
 Exit 0 when every check passes. Outputs only under --out. Start it through perf/quietlock/quietlock.py run.
@@ -135,6 +142,10 @@ def _cut_docs(s, tag, name, which):
     body = _body()
     save = auto / CUT_NAME
     data = _civ5save(body, which != 'whole')
+    if which == 'nofolder':   # ticket 6030: ModdedSaves is there and cannot be listed (a file stands in its place)
+        shutil.rmtree(auto.parents[1])
+        auto.parents[1].write_bytes(b'')
+        which = None
     if which is not None:
         save.write_bytes(data)
     else:   # the unit still needs a save to read its body from: outside the Documents folder
@@ -369,6 +380,36 @@ def cases(s, unit, tag='clang', env_base=None):
         rc == 0 and rec is not None and rec.get('code') == 'engine-exception' and
         'its save was not found (no save under ModdedSaves or Saves begins with the loaded body' in slog,
         '%s %s' % (rec, slog[-1200:]))
+
+    # Ticket 6030: the save the DLL refuses is named, and the end comes whatever the search for it does
+    line = "save file: 'ModdedSaves\\single\\auto\\%s' (%%d bytes) is the save being loaded" % CUT_NAME
+    for label, case, which, named in (('refused', 'refused', 'whole', True), ('refused-nosave', 'refused', None, False),
+                                      ('refused-throw', 'refused-throw', 'whole', False),
+                                      ('refused-fault', 'refused-fault', 'whole', False), ('refused-hang', 'refused-hang', 'whole', False),
+                                      ('refused-locked', 'refused-locked', 'whole', False), ('refused-nofolder', 'refused', 'nofolder', False)):
+        rc, out, rec, pid, slog = _run_cut_case(s, unit, case, label, which, tag, env_base)
+        r = (rec or {}).get('reason', '')
+        m = re.search(r'(?m)^AFTER (\d+) ms', out)
+        chk('%s (6030): the end comes within 5 s: exit 6, code save-refused, this pid, the DLL\'s own words' % label,
+            rc == 6 and out.count('END 6') == 1 and 'RETURNED' not in out and m is not None and int(m.group(1)) < 5000 and
+            rec is not None and rec.get('code') == 'save-refused' and rec.get('pid') == pid and
+            r.startswith("save-refused: the game's DLL refuses the save (save '") and 'body version "Release-5.5-unit"' in r and
+            r.endswith('The game will now close.'), '%s %s %s' % (rc, rec, out[-1200:]))
+        docs = str(s / tag / 'cases' / label / 'docs')
+        if named:
+            size = (s / tag / 'cases' / label / 'docs' / 'My Games' / "Sid Meier's Civilization 5" / 'ModdedSaves' / 'single' / 'auto' /
+                    CUT_NAME).stat().st_size
+            chk('%s (6030): the reason names the save; one log line has its folder and size, no path of the player' % label,
+                "(save '%s' (found by its body among the saves in " % CUT_NAME in r and slog.count(line % size) == 1 and
+                docs not in slog and docs not in r, '%s %s' % (r, slog[-1200:]))
+        else:
+            chk('%s (6030, negative): the reason says that the name is not known, and why; no "save file:" line' % label,
+                "(save '(no file name)' (" in r and 'save file:' not in slog and docs not in slog and docs not in r, '%s %s' % (r, slog[-1200:]))
+
+    rc, out, rec, pid, slog = _run_cut_case(s, unit, 'refused-late', 'refused-late', 'whole', tag, env_base)
+    chk('refused-late (6030, negative): a search that comes back after the wait writes nothing into the log',
+        rc == 0 and out.count('HOOK 6') == 1 and 'TRAP 0' in out and 'did not end within 3 s' in slog and 'save file:' not in slog,
+        '%s %s' % (rc, out[-900:]))
 
     # (b) the proxy's rule
     d = s / tag / 'fit'

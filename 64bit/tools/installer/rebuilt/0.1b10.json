@@ -1,0 +1,63 @@
+{
+ "format": 1,
+ "release": "0.1b10",
+ "decision": "D445",
+ "record": "journeys played on 0.1b10-07db42901; proxy rebuilt with five preset values, on the owner's word (D445)",
+ "notice": "the release's test games were played on the build before this file (0.1b10-07db42901).\nAfter them the game's proxy DLL (CvGameCore_Expansion2.dll) was built again with five changed values in one options\npreset, on the project owner's word. Every other program file is the same, byte for byte.",
+ "proxy": {
+  "std": {
+   "played": "4a0bfc6cb6c7a16f562eb4c3409bf45420a4e457d7386b03ba46e58b6079f415",
+   "rebuilt": "97b5cf540c79369428209e52c90f872f4444f158ea0b2e32b5da8962f6f0b814"
+  },
+  "m43": {
+   "played": "4a0bfc6cb6c7a16f562eb4c3409bf45420a4e457d7386b03ba46e58b6079f415",
+   "rebuilt": "97b5cf540c79369428209e52c90f872f4444f158ea0b2e32b5da8962f6f0b814"
+  }
+ },
+ "files": {
+  "m43/shell_composite.dll": "faeacd9f04c5db2f843504a3ea7841aa266c8f2c78f50df2c91503720fda79db",
+  "m43/shell_composite.ini": "b218223ca976d8ffdb121566f46ac6bdb7a8d28afe43681833366ae952e90fd5",
+  "m43/VP64/CvGameCore_Expansion2_x64.dll": "aadd39c44b3297b4352d359d5a8b378a09147b6c4cdc23858b3efaf1d5f2271b",
+  "m43/VP64/CvGameDatabase_x64.dll": "0e2592b9140a517e4318ebd8eda737a32f4181a689a4f93c26a79b2f164d99ba",
+  "m43/VP64/CvLocalization_x64.dll": "946173c37ae82a70decf5e31064c7b1db44273361d4b00c12e963473eb330a70",
+  "m43/VP64/lua51_x64.dll": "30724d6d35ca337826fc514202a4e0534f6b1704da07bdf8fb2677767d4b0f1a",
+  "m43/VP64/manifest.json": "13f33050b1a3fd94a5e36004a42f47d77007f08e4808aaf18e5fc3ed0a8e3622",
+  "m43/VP64/purity.tsv": "56b9572b30479b7578b42c6c7bafb69c71466c832fbef64aa897cb4659d49610",
+  "m43/VP64/release-options.txt": "a9b30db4939d301b26ea549af162baa23e33cb1f174ce4bcc39271bca5d150ab",
+  "m43/VP64/VP64OptionsMenu.lua": "0c6b59c2d019ff9869ac0b3b355ec3ce2fc584462d8bc9ec6b21886ceec7879a",
+  "m43/VP64/VP64OptionsMenu.xml": "d210732572bb5a19c2c469a7f0b959d67bfa2793f5f799f4c1127b3eeaa811e8",
+  "m43/VP64/VP64Server.exe": "1e0569354be733cbc57e5b5a57853df6809451971515640b6fed97cacc963f5b",
+  "m43/VP64-LICENSE.txt": "bdd66886bc99db0be2a094e9e4bd090065d02747a5530116b7bf6394da954751",
+  "m43/vp64helper.exe": "12233d430df25ffac1265a61da4146b047564beb392537ca2c3e2d7e4069d635",
+  "m43/vpproxy.ini": "3a2d9b519a30ad72931189995fd617240cb038f779b9a6c8e38f0fc1df7545ac",
+  "std/shell_composite.dll": "1ab544c43674c3ed8630f1c81cbae9139d0ca5cbcaeac47fcee859d187bfcb09",
+  "std/shell_composite.ini": "b218223ca976d8ffdb121566f46ac6bdb7a8d28afe43681833366ae952e90fd5",
+  "std/VP64/CvGameCore_Expansion2_x64.dll": "c353b3e7e8720cd46d7a97b9ba19a6249ebe984892174f90330f8abb7a6ce454",
+  "std/VP64/CvGameDatabase_x64.dll": "0e2592b9140a517e4318ebd8eda737a32f4181a689a4f93c26a79b2f164d99ba",
+  "std/VP64/CvLocalization_x64.dll": "946173c37ae82a70decf5e31064c7b1db44273361d4b00c12e963473eb330a70",
+  "std/VP64/lua51_x64.dll": "30724d6d35ca337826fc514202a4e0534f6b1704da07bdf8fb2677767d4b0f1a",
+  "std/VP64/manifest.json": "7cd0b5c718d78b139f35994c71fdf66eefadf25cede146eaade2698752861c6c",
+  "std/VP64/purity.tsv": "c63a5c0d83f4ecd9276e4283d3b6124344a88915c10c302f32ff417ba1f4e0fd",
+  "std/VP64/release-options.txt": "a9b30db4939d301b26ea549af162baa23e33cb1f174ce4bcc39271bca5d150ab",
+  "std/VP64/VP64OptionsMenu.lua": "0c6b59c2d019ff9869ac0b3b355ec3ce2fc584462d8bc9ec6b21886ceec7879a",
+  "std/VP64/VP64OptionsMenu.xml": "d210732572bb5a19c2c469a7f0b959d67bfa2793f5f799f4c1127b3eeaa811e8",
+  "std/VP64/VP64Server.exe": "1e0569354be733cbc57e5b5a57853df6809451971515640b6fed97cacc963f5b",
+  "std/VP64-LICENSE.txt": "bdd66886bc99db0be2a094e9e4bd090065d02747a5530116b7bf6394da954751",
+  "std/vp64helper.exe": "68c5767e4c8195ec754bfbf3759c7a9bcc90e6fa70a1c5c2a1ba5572a549f2a2",
+  "std/vpproxy.ini": "3a2d9b519a30ad72931189995fd617240cb038f779b9a6c8e38f0fc1df7545ac",
+  "vpfix/(1) Community Patch/Core Files/Overrides/Includes/MapmakerUtilities.lua": "3ec7d5461d660bdda30ff0a75652326db16b611c96d031833af68ba9d89dd841",
+  "vpfix/(1) Community Patch/Core Files/Overrides/TechPanel.lua": "03e22fdd9e817df86f2b183742b678d710096b3660e0ae54bddd8e1704276dc4",
+  "vpfix/(1) Community Patch/Core Files/Overrides/YieldIconManager.lua": "212ef4f2026c1f44282b14b11ee950d745d28d9aa461741395b6b7dcdd0b6dba",
+  "vpfix/(2) Vox Populi/Core Files/Overrides/AssignStartingPlots.lua": "3adeec77f1a73068b9c5424a051656190cac59bbb3dcaacfa50e802a03d6cee2",
+  "vpfix/(2) Vox Populi/Core Files/Overrides/MilitaryOverview.lua": "da90426c9f948689121c2ea189309e22c3e6d7f7c477e85e364898375418e743",
+  "vpfix/(2) Vox Populi/LUA/LoadScreen.xml": "b897a2f040df34d093ee08387bf090244434ff5bb86508a783aa0b209577e247",
+  "vpfix/(3a) VP - EUI Compatibility Files/LUA/CityView.lua": "6c14cb06da403feff7faeac03e31cd584ba659b9620ee307caf14112586dde6c",
+  "vpfix/(3a) VP - EUI Compatibility Files/LUA/UnitPanel.lua": "2d630525f586c2154928e5cc8dc266d969892d8ace0aaae97de09bab3af7317e",
+  "vpfix/(4a) Squads for VP/UI/Squads.lua": "0e3e423465e476b84522be188842feeaef4fd5d2dd808254b3d9e5b7e025f4a4",
+  "vpfix/UI_bc1/GameSetup/PopulateUniques.lua": "21096d55937b7698a1ddf5f90533b39bd3ad8842969494cd42e6cfaf3f82b7bc",
+  "vpfix/UI_bc1/Options/OptionsMenu.lua": "0ec4a501522d9d8965916d65099688614dfdc61724e554058e00558486ebb9f8",
+  "vpfix/vpfix.tsv": "6128eebbc766a41a9387278db33ef712ec5cd0374572fbd1d303e990ef1a98e4",
+  "vpfix/VPUI/FrontEnd/LoadMenu.lua": "092e7a0166b5fe7239f4f723dcccf0a1e7186603be08e5d0a60cd128b40c90e1",
+  "vpfix/VPUI Text/VPUI_tips_en_us.xml": "3cb20b83561d392af7aeedd5768be560a6c1920a130c6cc1fb712838d5ef6f8d"
+ }
+}

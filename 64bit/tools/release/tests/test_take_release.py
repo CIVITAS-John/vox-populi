@@ -143,8 +143,13 @@ class Fixture(unittest.TestCase):
         self._env = {k: os.environ.get(k) for k in ('C5_PINS_DIR', 'C5_CLONES_DIR', 'C5_SETTINGS_FILE')}
         os.environ.update(C5_PINS_DIR=str(self.pins), C5_CLONES_DIR=str(self.clones),
                           C5_SETTINGS_FILE=str(self.tmp / 'no-settings.ini'))
+        # Ticket 5700: put back by a cleanup, not only by tearDown. unittest runs no tearDown when setUp raises, and a
+        # subclass whose own setUp failed after this one (test_take_descriptor's TierTakes, 2026-12-10 to 12-17) left
+        # C5_SETTINGS_FILE naming an absent file for every later test file in the session: the stage tests' lock
+        # stage then found no fork_url and 60-odd tests failed after it, none of them on its own.
+        self.addCleanup(self._restore_env)
 
-    def tearDown(self):
+    def _restore_env(self):
         os.environ.pop('FAKE_QL_HELD', None)
         for k, v in self._env.items():
             if v is None:
@@ -152,6 +157,9 @@ class Fixture(unittest.TestCase):
             else:
                 os.environ[k] = v
         self._td.cleanup()
+
+    def tearDown(self):
+        pass   # ticket 5700: _restore_env, a cleanup registered in setUp, runs after this whether or not setUp passed
 
     def driver(self, stages=None, **cfg):
         config = {'tmp': str(self.tmp), 'tier': 'candidate', 'who': 'test3502', 'gate_wait': 0, **cfg}

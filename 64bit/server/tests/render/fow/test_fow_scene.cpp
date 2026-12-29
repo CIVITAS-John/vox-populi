@@ -932,6 +932,20 @@ bool CaseHoldReport(std::string& why)
 	return true;
 }
 
+// the field of another load (load seq 2, copy 2) in the same section
+void PublishLoad2(Rig& r)
+{
+	VPShellTap* t = VPSHELL_TAP(r.m.hdr);
+	const uint32_t s0 = t->seq;
+	t->seq = s0 | 1;
+	MemoryBarrier();
+	t->state = VPTAP_READY;
+	t->loadSeq = 2;
+	t->copySeq = 2;
+	MemoryBarrier();
+	t->seq = (s0 | 1) + 1;
+}
+
 // Ticket 0691 (cand4's hang, 2026-11-23): a map reload. The camera block's grid turns to the new load while the server's
 // field is the old load's: Scene::decide refuses the frames (terrain NO_FIELD) and must REPORT them held (kHoldNoField, the
 // camera's frame id; the host writes it for the composite), or exact lockstep waits for a frame that only comes once the
@@ -954,15 +968,7 @@ bool CaseFieldHold(std::string& why)
 	CHECK(!r.drawn() && r.scene.holdFrameId() == id && r.scene.holdReasons() == Scene::kHoldNoField,
 	      "the next refused frame not reported: " + S(r.scene.holdFrameId()) + " of " + S(id));
 	// the new load's field (load seq 2, copy 2) in the same section
-	VPShellTap* t = VPSHELL_TAP(r.m.hdr);
-	const uint32_t s0 = t->seq;
-	t->seq = s0 | 1;
-	MemoryBarrier();
-	t->state = VPTAP_READY;
-	t->loadSeq = 2;
-	t->copySeq = 2;
-	MemoryBarrier();
-	t->seq = (s0 | 1) + 1;
+	PublishLoad2(r);
 	CHECK(r.drawn(), "the new load's field: no frame drawn");
 	CHECK(r.scene.holdFrameId() == 0 && r.scene.holdReasons() == 0,
 	      "the field hold not cleared by the new field: " + S(r.scene.holdReasons()));
@@ -3539,6 +3545,122 @@ bool CasePlotTable5052(std::string& why)
 	return true;
 }
 
+// ---- ticket 5806: the strategic view (route-s-outer-bound.md 14) -------------------------------------------------------
+struct UnseenUnits : PlotTableUnits
+{
+	bool want = false;
+	std::vector<int64_t> closed;
+	double nowMs = 0;
+	float camX = 0;
+	std::string world;   // ticket 5819: one letter per begun or closed frame: s a leader's screen, w the world
+	bool fightWaits() const override { return want; }
+	void beginFrame(const srvunits::UnitsCamera& cam, const c5r::heightfield::HeightGrid* grid) override
+	{
+		world += cam.noWorld ? 's' : 'w';
+		PlotTableUnits::beginFrame(cam, grid);
+	}
+	bool closeUnseen(const srvunits::UnitsCamera& cam, const c5r::heightfield::HeightGrid* grid) override
+	{
+		order += grid ? 'u' : 'g';
+		closed.push_back(cam.frameId);
+		world += cam.noWorld ? 's' : 'w';
+		nowMs = cam.nowMs;
+		camX = cam.camWorld[12];
+		return true;
+	}
+};
+
+// Scene::closeUnseen as the host's pass calls it, after a decide() that drew nothing: a new frame of the strategic view is
+// closed once, with the last map camera, while the units ask for it; never a frame of the map, of another hidden status, of
+// another load's grid, or an older one; the next map frame is drawn as ever.
+bool CaseUnseenFrames(std::string& why)
+{
+	Rig r;
+	RigOpt ro;
+	if(!r.start(ro, why))
+		return false;
+	UnseenUnits* u = new UnseenUnits();
+	u->want = true;
+	r.scene.setUnits(std::unique_ptr<srvunits::SceneUnits>(u));
+	// one pass of the host's loop with the block's present state; status 0: no new block
+	const auto pass = [&r](uint32_t status, uint32_t gridSeq, uint32_t gridValid = 1) {
+		if(status)
+		{
+			const int64_t fr = r.frameNo++;
+			WriteCamera(r.m, 3.0f, fr, gridSeq);
+			VPShellCamera* c = VPSHELL_CAMERA(r.m.hdr);
+			c->status = status;
+			c->gridValid = gridValid;
+		}
+		r.scene.poll();
+		SceneFrame f;
+		return r.scene.decide(f) ? 2 : r.scene.closeUnseen(777.0) ? 1 : 0;
+	};
+	CHECK(pass(VPCAM_NOT_MAP, 1) == 0 && u->closed.empty(), "closed before the first map camera");
+	CHECK(r.drawn() && r.drawn(), "no map frames");
+	CHECK(!r.scene.closeUnseen(1.0) && u->closed.empty(), "a map frame closed");
+	const int64_t last = r.frameNo;
+	u->order.clear();
+	CHECK(pass(VPCAM_NOT_MAP, 1) == 1 && pass(0, 0) == 0 && pass(VPCAM_NOT_MAP, 1) == 1, "two frames of the view, with a pass between them");
+	CHECK((u->closed == std::vector<int64_t>{last, last + 1}) && u->order == "stustu" && u->nowMs == 777.0, "what was closed: " + u->order);
+	CHECK(u->camX == (float)((last - 1) % 5), "not the last map camera");
+	u->want = false;   // no fight: nothing is done
+	CHECK(pass(VPCAM_NOT_MAP, 1) == 0 && u->closed.size() == 2 && u->order == "stustu", "closed with no fight open");
+	u->want = true;
+	CHECK(pass(VPCAM_NO_GVS, 1) == 0 && pass(VPCAM_INCONSISTENT, 1) == 0 && pass(VPCAM_NOT_MAP, 2) == 0 && pass(VPCAM_NOT_MAP, 1, 0) == 0 &&
+	          u->closed.size() == 2,
+	      "closed in another hidden state or over another load's map");
+	CHECK(r.drawn() && u->order.back() == 'b', "the map frame after the view: " + u->order);
+	CHECK(pass(VPCAM_NOT_MAP, 1) == 1 && u->closed.back() == r.frameNo - 1, "the view opened again");
+	r.frameNo -= 1;   // the same frame id once more
+	CHECK(pass(VPCAM_NOT_MAP, 1) == 0 && u->closed.size() == 3, "a frame closed twice");
+	// a load during the view: its field is there, the map camera is still the old load's
+	PublishLoad2(r);
+	CHECK(pass(VPCAM_NOT_MAP, 2) == 0 && pass(VPCAM_NOT_MAP, 2) == 0 && r.scene.holdFrameId() == 0 && u->closed.size() == 3,
+	      "closed over the new load's map with the old load's camera");
+	r.gridSeq = 2;
+	CHECK(r.drawn() && pass(VPCAM_NOT_MAP, 2) == 1 && u->closed.size() == 4, "the new load: not drawn, or its view not closed");
+	return true;
+}
+
+// Ticket 5819 (route-s-outer-bound.md 15): the composite's bit for a frame without a world update reaches the units; not in a
+// network game, whose EXE holds nothing behind a leader's screen; not in a frame of the strategic view closed after one.
+bool CaseNoWorldFrames(std::string& why)
+{
+	struct Restore
+	{
+		~Restore() { SrvLiveOptions::RenderSetNetworkGame(false); }
+	} restore;
+	Rig r;
+	RigOpt ro;
+	if(!r.start(ro, why))
+		return false;
+	UnseenUnits* u = new UnseenUnits();
+	u->want = true;
+	r.scene.setUnits(std::unique_ptr<srvunits::SceneUnits>(u));
+	const auto frame = [&r](uint32_t status, uint32_t flags) {
+		WriteCamera(r.m, 3.0f, r.frameNo++);
+		VPShellCamera* c = VPSHELL_CAMERA(r.m.hdr);
+		c->status = status;
+		c->flags = flags;
+		bool ok = false;
+		if(r.frame(ok, false))
+			return ok ? 2 : -1;
+		return r.scene.closeUnseen(777.0) ? 1 : 0;
+	};
+	CHECK(r.drawn() && r.drawn(), "no map frames");
+	u->world.clear();
+	CHECK(frame(VPCAM_OK, 0) == 2 && frame(VPCAM_OK, VPCAM_FLAG_PROJ_MISMATCH) == 2 && u->world == "ww", "the map: " + u->world);
+	CHECK(frame(VPCAM_OK, VPCAM_FLAG_NO_WORLD) == 2 && u->world == "wws", "a leader's screen: " + u->world);
+	CHECK(frame(VPCAM_NOT_MAP, 0) == 1 && frame(VPCAM_NOT_MAP, VPCAM_FLAG_NO_WORLD) == 1 && u->world == "wwsww",
+	      "the strategic view after it: " + u->world);
+	SrvLiveOptions::RenderSetNetworkGame(true);
+	CHECK(frame(VPCAM_OK, VPCAM_FLAG_NO_WORLD) == 2 && u->world == "wwswww", "a network game: " + u->world);
+	SrvLiveOptions::RenderSetNetworkGame(false);
+	CHECK(frame(VPCAM_OK, VPCAM_FLAG_NO_WORLD) == 2 && frame(VPCAM_OK, 0) == 2 && u->world == "wwswwwsw", "after it: " + u->world);
+	return true;
+}
+
 struct Case
 {
 	const char* name;
@@ -4045,6 +4167,8 @@ const Case kCases[] = {
 	{"camera_window_handover", CaseCameraWindowHandover},
 	{"camera_window_history", CaseCameraWindowHistory},   // ticket 0793
 	{"units_plot_table_5052", CasePlotTable5052},     // ticket 5052 (T)
+	{"units_unseen_frames_5806", CaseUnseenFrames},
+	{"units_no_world_5819", CaseNoWorldFrames},
 	{"exe_whole_map_override", CaseExeWholeMap},      // ticket 0865
 	{"exe_whole_map_order", CaseExeWholeMapOrder},
 	{"exe_whole_map_load_reset", CaseExeWholeMapLoad},   // ticket 0897

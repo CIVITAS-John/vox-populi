@@ -24,8 +24,12 @@
 //                        ExitThread, which never returns). Nothing is killed. If the bound runs out (the thread has
 //                        been inside its work all that time: blocked), one line is logged and the thread is left
 //                        suspended, never resumed: it runs no code of the unmapped image. A pin is impossible there.
-// A thread created but not yet in its procedure when the detach comes (it waits in ntdll for the loader lock to run
-// its DLL_THREAD_ATTACH; the trampoline sets `started` first thing) is suspended at once: it holds no lock of ours.
+// Start returns only when the thread is in its procedure (ticket 5951; the trampoline sets `started` first thing). A
+// thread that has not got there when the detach comes is suspended at once: left running it would come to the unmapped
+// trampoline. It holds no lock of ours, but it can stand in ntdll's start of a thread with a lock of ntdll's held, and
+// FreeLibrary then waits for ever (seen under ASan). So Start is never called under the loader lock (the thread cannot begin
+// there), and it waits kBeginMs at most, once in the life of the image: after that no Start waits, LateLine has one
+// line for the log, and an unload before the late thread begins has the old gap.
 // The thread side: wait on the stop event (StopAsked, WaitStopOr), and end only through Leave(w): never return from the
 // thread procedure (the return path runs the image's code after the last point the detach can see).
 #ifndef PROXY_THREAD_STOP_H
@@ -43,8 +47,8 @@ enum Result
 	kLeft,          // under the loader lock: the thread is inside ExitThread, out of the image's code
 	kPinned,        // before the loader lock: not ended in time; the image is pinned, the thread runs on
 	kParked,        // under the loader lock: not out of its work in time; left suspended
-	kNotStarted     // under the loader lock: the thread never reached its procedure (it waits in ntdll for the loader
-	                // lock to run its DLL_THREAD_ATTACH): left suspended at once, it never runs the image's code
+	kNotStarted     // under the loader lock: the thread never reached its procedure (only after a Start that gave up its
+	                // wait): left suspended at once, it never runs the image's code
 };
 
 struct Worker
@@ -90,7 +94,30 @@ inline const char* ResultText(Result r)
 	return "?";
 }
 
-// Creates the stop event and the thread (64 KB stack reservation, as the proxy's workers had). False: nothing runs.
+const DWORD kBeginMs = 1000;
+
+// The first thread that did not begin within kBeginMs (its id; 0: none), one for the whole image.
+inline volatile LONG& LateTid()
+{
+	static volatile LONG s_tid = 0;
+	return s_tid;
+}
+
+// One line about it, once; false: nothing to say. Not in Start: the log's own writer is one of these threads.
+inline bool LateLine(char* out, size_t cap)
+{
+	static volatile LONG s_said = 0;
+	const LONG tid = LateTid();
+	if (!tid || InterlockedExchange(&s_said, 1)) return false;
+	_snprintf_s(out, cap, _TRUNCATE,
+	            "thread start: the proxy's thread %lu did not begin within %lu ms of its start: the caller went on, and no later "
+	            "start waits in this process; if the DLL is unloaded before such a thread begins, the unload can hang (ticket 5951)",
+	            (unsigned long)tid, (unsigned long)kBeginMs);
+	return true;
+}
+
+// Creates the stop event and the thread (64 KB stack reservation, as the proxy's workers had) and waits until the thread
+// runs (normally well under 1 ms). False: nothing runs. Never under the loader lock.
 // w must stay where it is while the thread lives (the proxy's are globals).
 inline bool Start(Worker& w, LPTHREAD_START_ROUTINE fn, void* arg)
 {
@@ -107,6 +134,13 @@ inline bool Start(Worker& w, LPTHREAD_START_ROUTINE fn, void* arg)
 		w.stop = NULL;
 		SetLastError(err);
 		return false;
+	}
+	const DWORD t0 = GetTickCount();
+	while (!w.started && !LateTid())
+	{
+		const DWORD ms = GetTickCount() - t0;
+		if (ms >= kBeginMs) InterlockedCompareExchange(&LateTid(), (LONG)w.tid, 0);
+		else Sleep(ms < 20 ? 0 : 1);  // no real sleep at first: it can last 16 ms, the wait is normally 0.2 ms
 	}
 	return true;
 }
@@ -216,9 +250,10 @@ inline Result Stop(Worker& w, bool loaderLock, DWORD timeoutMs, const char* name
 		ImageRange(&base, &size);
 		if (w.started == 0 && WaitForSingleObject(w.thread, 0) != WAIT_OBJECT_0)
 		{
-			// Created but never in its procedure: under the loader lock it cannot get there (its DLL_THREAD_ATTACH needs
-			// the lock), and once suspended it never will; it holds none of the proxy's locks. Checked again after the
-			// suspension: a thread that started meanwhile is resumed and stopped as any other.
+			// Created but never in its procedure, though Start waited (or an earlier Start gave up): under the loader lock
+			// it cannot get there (its DLL_THREAD_ATTACH needs the lock), and once suspended it never will; it holds none of
+			// the proxy's locks, but perhaps one of ntdll's (above). Checked again after the suspension: a thread that
+			// started meanwhile is resumed and stopped as any other.
 			SuspendThread(w.thread);
 			if (w.started == 0)
 			{

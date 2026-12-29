@@ -14,26 +14,34 @@ on thread 0042, and the fight lengths per kind with the walk on and off (the ref
         [--seeds 1,2,3] [--csv OUT.csv]   (0849: type2_foot_end_after_dying off and on over W91's foot type 2 cases and
         its two knight cases; see foot_release())
     --no-0849 (with --exe-base): every run of EXE gets --no-type2-foot-end-after-dying (0849's knob, on by default)
+    --no-5591: every run of EXE gets --no-walk-home-relaid (5591's knob, on by default) and h1, h2 and h3b their
+        expectation from before 5591, 'walk' (a re-laid side walks back to its start slots)
 
 Cases (plots and damage are stand-ins on trigger_scene's flat field; --attacker-turn K: the attacker stands K facings away
 from its opponent, so that a unit whose ReformBeforeCombat names it re-lays its figures first). Each runs twice: `before`
 with --no-walk-home (the rule before 4742) and `after` (the default):
-  h1   ranged: an Archer turned away attacks a Warrior: it reforms, shoots and walks back from its re-laid slots.
-  h2   siege: a Cannon turned away attacks a Musketman: its crew reforms, fires and walks back.
+  h1   ranged: an Archer turned away attacks a Warrior: it reforms, shoots and (5591) stays there; before 5591 it walked back
+       from its re-laid slots.
+  h2   siege: a Cannon turned away attacks a Musketman: its crew reforms, fires and stays; before 5591 it walked back.
   h3a  melee: a Swordsman attacks a Warrior: the attackers run to contact and the survivors walk home.
   h3b  melee: a Great War Infantry turned away attacks a Machine Gun (stock type 1): it reforms and, since 0886
        (CombatParams::answerer_holds), strikes from its re-laid slots without an approach, then walks back (stock's type 1,
-       unit-combat-server.md 18.15.1, 18.54); before 0886 it ran to contact and walked home from there.
+       unit-combat-server.md 18.15.1, 18.54); before 0886 it ran to contact and walked home from there. 5591: with its
+       deaths it walks to places of the re-laid layout, not to its start slots.
   h4   the 12 s limit: a Knight kills a Barbarian Warrior (a cavalry kill of a 10-figure unit, 18.2's class): whatever
        walk the limit leaves, no loop outlives the fight's OwnerEnd.
-`after` passes (h1-h3) when some survivor walks (a Done step with 1400), every walker refaces (Reface steps = walkers),
-the core's end is the later of the last arrival and the end without the walk (the last fall; within one
-1/30 s step), the fight's OwnerEnd comes at or after it, run loops of a
+`after` passes (h1-h3; 5591: h1 and h2 when no attacker walks, h3b when also no attacker's walk ends on a start slot, home:
+offPlace = walkAtt) when some survivor walks (a Done step with 1400), every walker refaces (Reface steps = walkers),
+the core's end is the later of the last arrival and the removal of the run's own last body (within one
+1/30 s step; until 5971 the end of the `before` run stood here, but with the walk a body may draw the other death clip: main
+failed h3b at seed 2), the last death falls at the same time as in `before`, the fight's OwnerEnd comes at or after it, run loops of a
 movement clip start inside the walk before the OwnerEnd (walkLoops > 0), no loop starts after the OwnerEnd and every
 loop is ended by a record (D210); `before` has no walk. h4 passes when no loop starts after the OwnerEnd, every loop is
 ended, and no walker was refaced past the limit (refaces <= walkers).
 --exe-base (a trigger_scene.exe built without 4742): every case's `before` arm is the base's fight to the frame (its
 trigger_scene line and triggers.log equal: knob off = today, byte for byte).
+The end without the walk is printed (before: end=) and the difference as `gap` (after less before): a note, not a condition.
+--self-test: the rule on made-up runs, h3b's and seven faults; needs no program.
 --before-only runs only the `before` arm and applies the `after` expectation to it: FAIL by design (the rule before
 4742 has no walk inside the fight: the regression cases fail on it; h4 passes).
 --lengths runs the kinds over seeds and facings, walk off and on, and prints the mean end per kind and arm beside stock's
@@ -52,13 +60,13 @@ STEP = 1.0 / 30.0
 # label: (attacker, defender, extra trigger_scene arguments, expectation)
 CASES = {
     'h1': ('0:4201:UNIT_ARCHER:49:15:0:0:100', '63:4202:UNIT_WARRIOR:51:15:0:25:100', ['--ranged', '--attacker-turn', '2'],
-           'walk'),
+           'stays'),
     'h2': ('0:4203:UNIT_CANNON:49:15:0:0:100', '63:4204:UNIT_MUSKETMAN:51:15:0:35:100', ['--ranged', '--attacker-turn', '2'],
-           'walk'),
+           'stays'),
     'h3a': ('0:4205:UNIT_SWORDSMAN:50:15:0:20:100', '63:4206:UNIT_WARRIOR:51:15:0:40:100', [], 'walk'),
     # 0886 (W202): turned away, so that it has a walk back under answerer_holds (it no longer runs to contact)
     'h3b': ('0:4207:UNIT_GREAT_WAR_INFANTRY:50:15:0:20:100', '63:4208:UNIT_MACHINE_GUN:51:15:0:45:100',
-            ['--attacker-turn', '3'], 'walk'),
+            ['--attacker-turn', '3'], 'relaid'),
     'h4': ('0:4209:UNIT_KNIGHT:10:10:0:30:100', '63:4210:UNIT_BARBARIAN_WARRIOR:11:10:0:100:100', [], 'limit'),
 }
 # --lengths: kind -> cases (attacker, defender, extra); each over --turns (the attacker K facings away) and --seeds
@@ -138,10 +146,12 @@ def run_one(a, exe, out, att, dfn, extra, off, seed=None, nearest_off=False, foo
         cmd.append('--no-attacker-step')
     if (a.no_0849 and pathlib.Path(exe) == pathlib.Path(a.exe)) or foot_off:   # 0849 W192: on by default
         cmd.append('--no-type2-foot-end-after-dying')
+    if a.no_5591 and pathlib.Path(exe) == pathlib.Path(a.exe):
+        cmd.append('--no-walk-home-relaid')
     p = subprocess.run(cmd, capture_output=True, text=True, errors='replace')
     text = (p.stdout + p.stderr).strip()
     d = {}
-    for pre in ('trigger_scene:', 'walk:', 'reform:', 'home:', 'tail:', 'foot:'):
+    for pre in ('trigger_scene:', 'walk:', 'reform:', 'home:', 'tail:', 'foot:', 'end:'):
         line = next((l for l in text.splitlines() if l.startswith(pre)), '')
         d['line_' + pre[:-1]] = line
         for k, v in re.findall(r'(\w+)=(\S+)', line):
@@ -171,11 +181,43 @@ def d210(d):
 def meets(b, r, want):
     if want == 'limit':
         return d210(r) and int(num(r, 'walk.refaces', 0)) <= walkers(r)
+    if want == 'stays':   # 5591: the attacker re-laid itself and lost nobody
+        return int(num(r, 'reform.reformAtt', 0)) > 0 and int(num(r, 'walk.walkAtt', -1)) == 0 and d210(r)
+    if want == 'relaid' and num(r, 'home.offPlace', -1) != num(r, 'walk.walkAtt', -2):   # 5591
+        return False
     w, end, arrive, oe = walkers(r), num(r, 'walk.end'), num(r, 'walk.arrive'), num(r, 'walk.ownerEnd')
-    # the fight ends at the later of the walk's last arrival and the end without the walk (the last fall), within a step
-    late = max(arrive, num(b, 'walk.end'))
+    # the fight ends at the later of the walk's last arrival and the removal of its own last body, within a step; and the
+    # walk moves no death (5971: before, the end of the run WITHOUT the walk stood here; there another death clip may play)
+    late = max(arrive, num(r, 'end.lastRemoved'))
+    if num(r, 'end.lastDeath', -1) < 0 or abs(num(r, 'end.lastDeath', -1) - num(b, 'end.lastDeath', -1)) > 1e-6:
+        return False
     return (w > 0 and int(num(r, 'walk.refaces', 0)) == w and arrive - 1e-6 <= end <= late + STEP + 1e-6 and
             oe >= arrive - 1e-6 and int(num(r, 'walk.walkLoops', 0)) > 0 and d210(r))
+
+
+def self_test():
+    """5971: meets() on made-up runs: h3b as it ran on 2026-12-23 and seven faults, each of which it must refuse."""
+    def fight(end=4.7, arrive=3.861, removed=4.7, death=3.333, off=6, refaces=6, after=0):
+        return {'walk.end': end, 'walk.arrive': arrive, 'walk.ownerEnd': end + STEP, 'walk.walkAtt': 6, 'walk.walkDef': 0,
+                'walk.refaces': refaces, 'walk.walkLoops': 2, 'walk.loopsAfterEnd': after, 'walk.loopsOpen': 0,
+                'home.offPlace': off, 'end.lastRemoved': removed, 'end.lastDeath': death}
+    without = {'walk.end': 4.5, 'end.lastRemoved': 4.5, 'end.lastDeath': 3.333}
+    cases = [('the branch at seed 1: the last body plays the longer death clip', fight(), True),
+             ('the end 0.2 s after the last body', fight(end=4.9), False),
+             ('the walk delays a death by a step', fight(death=3.367), False),
+             ('a walk that ends on a start slot', fight(off=5), False),
+             ('the end before the last arrival', fight(end=3.8, removed=3.5), False),
+             ('a loop after the end', fight(after=1), False),
+             ('a walker that does not face again', fight(refaces=5), False),
+             # the rule before 5971 let this one through
+             ('the end after the last body, but not after the end without the walk', fight(end=4.5, removed=4.333), False)]
+    bad = 0
+    for name, r, want in cases:
+        ok = meets(without, r, 'relaid') == want
+        bad += not ok
+        print('self %-4s %s: %s wanted' % ('ok' if ok else 'BAD', name, 'pass' if want else 'FAIL'))
+    print('SELF %s %d/%d' % ('FAIL' if bad else 'PASS', len(cases) - bad, len(cases)))
+    return 1 if bad else 0
 
 
 def lengths(a):
@@ -232,9 +274,10 @@ def nearest(a):
     place i) and on (the default), from trigger_scene's `home:` line. A row passes when both arms ran, the walk home is
     4742's (meets(): walkers refaced, the end at the last arrival, D210), the arms' deaths are equal, and with the knob on
     no two walkers of one unit aim at one point (dupPlaces 0), every walk ends on a start position of its unit (offPlace
-    0), the core named its pairing (homes > 0 when anyone walked), the longest walk is no longer than the rank order's
-    and the walk window no longer than the rank order's plus one step. The run passes when every row does and some row's
-    longest walk is shorter by more than half a unit (the knob acts). A build before 5069 prints no `home:` line: FAIL."""
+    0) and the core named its pairing (homes > 0 when anyone walked). The run passes when every row does and some row's
+    longest walk differs by more than half a unit (the knob acts). A build before 5069 prints no `home:` line: FAIL.
+    Until 5528 a row also asked for a longest walk and a walk window no longer than the rank order's: 5069's rule kept the
+    least longest walk. The pairing is now stock's own (walk_home_by_shape), and stock does not keep it (18.136 (7))."""
     rows = []
     seeds = [s for s in a.seeds.split(',') if s]
     for label, (att, dfn, extra) in NEAREST.items():
@@ -256,8 +299,7 @@ def nearest(a):
                          num(on, 'walk.end') >= num(on, 'walk.arrive') - 1e-6)
             ok = (on['ok'] and off['ok'] and have and same_walk and deaths and
                   int(num(on, 'home.dupPlaces', 1)) == 0 and int(num(on, 'home.offPlace', 1)) == 0 and
-                  (not walked or int(num(on, 'home.homes', 0)) > 0) and lon <= loff + 0.01 and won <= woff + STEP + 1e-6 and
-                  d210(on))
+                  (not walked or int(num(on, 'home.homes', 0)) > 0) and d210(on))
             rows.append({'case': label, 'seed': seed, 'result': 'pass' if ok else 'FAIL',
                          'walkers_off': off.get('home.walkers', ''), 'walkers_on': on.get('home.walkers', ''),
                          'longest_off': loff, 'longest_on': lon, 'window_off': woff, 'window_on': won,
@@ -279,11 +321,11 @@ def nearest(a):
             w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ['case'])
             w.writeheader()
             w.writerows(rows)
-    acts = any(r['longest_on'] < r['longest_off'] - 0.5 for r in rows)
+    acts = any(abs(r['longest_on'] - r['longest_off']) > 0.5 for r in rows)
     passed = sum(1 for r in rows if r['result'] == 'pass')
     ok = passed == len(rows) and acts
-    print('RESULT %s %d/%d (shorter longest walk in %d rows)' % (
-        'PASS' if ok else 'FAIL', passed, len(rows), sum(1 for r in rows if r['longest_on'] < r['longest_off'] - 0.5)))
+    print('RESULT %s %d/%d (another longest walk in %d rows)' % (
+        'PASS' if ok else 'FAIL', passed, len(rows), sum(1 for r in rows if abs(r['longest_on'] - r['longest_off']) > 0.5)))
     return 0 if ok else 1
 
 
@@ -356,6 +398,8 @@ def foot_release(a):
 
 
 def main():
+    if sys.argv[1:] == ['--self-test']:
+        return self_test()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--exe', required=True)
     ap.add_argument('--exe-base', default=None)
@@ -384,6 +428,8 @@ def main():
     ap.add_argument('--no-5068', action='store_true',
                     help='5068 off on EXE only (--no-attacker-step; on by default since 5068 W176): with --exe-base, the '
                          'identity against a base built before 5068')
+    ap.add_argument('--no-5591', action='store_true',
+                    help="5591 off on EXE only (--no-walk-home-relaid; on by default): h1, h2 and h3b as before 5591")
     ap.add_argument('--game', required=True)
     ap.add_argument('--db', required=True)
     ap.add_argument('--work', required=True)
@@ -413,6 +459,8 @@ def main():
     rows, passed, total = [], 0, 0
     for label in want:
         att, dfn, extra, expect = CASES[label]
+        if a.no_5591 and expect in ('stays', 'relaid'):
+            expect = 'walk'
         b = run_one(a, a.exe, pathlib.Path(a.work) / 'before' / label, att, dfn, extra, True)
         r = b if a.before_only else run_one(a, a.exe, pathlib.Path(a.work) / 'after' / label, att, dfn, extra, False)
         before_ok = a.before_only or walkers(b) == 0
@@ -435,10 +483,10 @@ def main():
             passed += same
         rows.append(row)
         print('%-4s %-5s %-4s before: end=%s walkLoops=%s | after: end=%s ownerEnd=%s walk att/def %s/%s %s-%s refaces %s '
-              'walkLoops %s after-end %s open %s%s' % (
+              'walkLoops %s after-end %s open %s gap %+.3f%s' % (
                   label, expect, row['result'], row['end_before'], row['walkLoops_before'], row['end_after'],
                   row['ownerEnd_after'], row['walkAtt'], row['walkDef'], row['start'], row['arrive'], row['refaces'],
-                  row['walkLoops'], row['loopsAfterEnd'], row['loopsOpen'],
+                  row['walkLoops'], row['loopsAfterEnd'], row['loopsOpen'], num(r, 'walk.end') - num(b, 'walk.end'),
                   (' | off = base %s' % row['off_is_base']) if a.exe_base else ''), flush=True)
         for d in (b, r):
             if not d['ok']:

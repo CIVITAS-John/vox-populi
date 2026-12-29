@@ -9,6 +9,7 @@
 // and 4722's stream check (trigger_checks.h): owners, handles, order.
 #include "effects/srv_effect_routes.h"
 #include "effects/srv_fight_geometry.h"   // 5358: FightGeometry::hitHeight
+#include "c5r/units/placement.h"   // 5978: plotCentre
 #include "effects/srv_trigger_logsink.h"
 #include "trigger_checks.h"
 
@@ -876,6 +877,104 @@ static void testGeometryHitHeight()
 	CHECK(given == 6 && g.counters().hitHeights == 6 && g.counters().hitHeightRow == 4);
 }
 
+// 5978: a volley at a city over the seam of a wrapping map flies to the copy of the city's centre nearest its launch, both
+// ways; the switch off, a map that does not wrap and a city on the launch's side: to the centre as it is.
+class SeamTables : public c5m::TableSource
+{
+public:
+	bool rows(const std::string& table, const std::vector<std::string>& columns, std::vector<c5m::DbRow>& out,
+	          c5m::Error* err) override
+	{
+		(void)err;
+		out.clear();
+		if(table != "ArtDefine_UnitMemberCombatWeapons")
+			return true;
+		c5m::DbRow r(columns.size());
+		auto set = [&](const char* column, const char* text) {
+			for(size_t i = 0; i < columns.size(); ++i)
+				if(columns[i] == column)
+				{
+					r[i].null = false;
+					r[i].text = text;
+				}
+		};
+		set("UnitMemberType", "M_ARCHER");
+		set("Index", "0");
+		set("ID", "PROJECTILE");
+		set("ProjectileSpeed", "2.0");
+		out.push_back(r);
+		return true;
+	}
+};
+
+static void testGeometryCityOverSeam()
+{
+	SeamTables db;
+	c5r::heightfield::HeightGrid grid;   // a Tiny map: 56 columns of 64, plot (0, 10) at x -1760, plot (55, 10) at 1760
+	grid.mapW = 56;
+	grid.mapH = 40;
+	grid.samplesX = grid.mapW * 64;
+	grid.samplesY = grid.mapH * 64;
+	grid.ox = 1792.0f;
+	grid.oy = 1108.48f;
+	grid.waterZ = 0;
+	const float m[16] = {64, 0, 0, 0, 32, 64, 0, 0, 0, 0, 1, 0, 32, 128, 0, 1};
+	memcpy(grid.hexToWorld, m, sizeof(m));
+	grid.h.assign((size_t)grid.samplesX * grid.samplesY, 1000);
+	float cx = 0, cy = 0;
+	CHECK(c5r::units::plotCentre(grid, 0, 10, cx, cy).ok() && cx == -1760.0f);
+	struct SeamVolley
+	{
+		const char* name;
+		bool wrapX, on;
+		float from;
+		int column;
+		float centre;   // where the volley must go
+	};
+	const SeamVolley cs[] = {{"eastward", true, true, 1700, 0, 1824},         {"westward", true, true, -1700, 55, -1824},
+	                         {"the switch off", true, false, 1700, 0, -1760}, {"no wrap", false, true, 1700, 0, -1760},
+	                         {"the launch's side", true, true, 1700, 55, 1760}};
+	for(const SeamVolley& c : cs)
+	{
+		grid.wrapX = c.wrapX;
+		FightGeometry g;
+		std::string why;
+		CHECK(g.open(db, why));
+		g.setGrid(&grid);
+		g.setWidth(56);
+		g.setFightAcrossSeam(c.on);
+		auto art = std::make_shared<c5r::units::UnitArt>();
+		c5r::units::MemberArt archer;
+		archer.member = "M_ARCHER";
+		archer.count = 1;
+		archer.domain = "Land";
+		art->members.push_back(archer);
+		g.unitArt(0, 1, art);
+		srvunits::Fight f;
+		memset(&f.rec, 0, sizeof(f.rec));
+		f.seq = 9;
+		f.rec.plot = 10 * 56 + c.column;
+		f.attacker.owner = 0;
+		f.attacker.unit = 1;
+		f.defender.owner = 1;
+		f.defender.city = 5;
+		g.fightStarted(f);
+		TriggerIn t;
+		t.player = 0;
+		t.unit = 1;
+		t.figure = 0;
+		const float from[3] = {c.from, cy, 5};
+		c5r::effects::ProjectileSpec out;
+		const bool planned = g.plan(t, "FX_ARROW", from, 1.0, out, why);
+		c5r::effects::V3 end, tangent;   // where the flight ends: the arc's last control point lies beyond it
+		const bool flown = planned && c5r::effects::evalPath(out.path, 1, end, tangent);
+		const float x = flown ? end.x : 0, d = planned ? out.path.duration : 0;
+		printf("geometry city over the seam, %s: planned %d, lands at x %.1f after %.2f s\n", c.name, planned ? 1 : 0, x, d);
+		CHECK(planned && fabsf(x - c.centre) <= 30.0f && g.counters().planCity == 1);
+		CHECK((fabsf(c.centre - c.from) < 200) == (d < 3.0f));   // the long way round takes the 5 s clamp
+	}
+}
+
 // ---------------------------------------------------------------------------------------------- 3. hits
 static void testHits()
 {
@@ -1093,6 +1192,7 @@ int main(int argc, char** argv)
 	testHitScale();
 	testHitOnGround();         // 5358
 	testGeometryHitHeight();   // 5358
+	testGeometryCityOverSeam();   // 5978
 	testLateHitAndForcedEnd();
 	testOneShotApi();
 	testLogRoundTrip(dir);

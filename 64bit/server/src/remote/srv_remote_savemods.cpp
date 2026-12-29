@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <exception>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -168,6 +170,32 @@ std::string CutSummary()
 	       "start of the game's data, and no version of the game can load it, with or without the 64-bit patch. Load an "
 	       "earlier save.";
 }
+
+// Ticket 5997: see the header (kRefusalText).
+const char* RefusedCode(Refusal r) { return r == kRefusedOlder ? "save-refused" : "save-refused-count"; }
+
+Refusal ParseRefusal(const std::string& text)
+{
+	const auto squeeze = [](const std::string& s) {
+		std::string o;
+		for(size_t i = 0; i < s.size(); ++i)
+			if(!strchr(" \t\r\n", s[i]))
+				o += s[i];
+		return pure::Lower(o);
+	};
+	const std::string t = squeeze(text);
+	if(t.find(squeeze(kRefusalText)) == std::string::npos)
+		return kNotRefused;
+	return t.find("olderversion") != std::string::npos ? kRefusedOlder : kRefusedOther;
+}
+
+std::string RefusedSummary(Refusal r)
+{
+	// The popup's second line; the first is vp64helper's (kSaveRefusedHead, kSaveRefusedCountHead)
+	return r == kRefusedOlder ? "Load a save made with the installed version. To go on with this game, install the older "
+	                            "VP64 version that made it."
+	                          : "Load a save made with the installed version, or install the version that made this save.";
+}
 }  // namespace SrvSaveMods
 // END 0681 PURE
 
@@ -199,6 +227,7 @@ std::string s_strHeaderWhy, s_strActiveWhy;
 int s_nSentinel = 0;              // "Deserialization Error" lines since BeginLoad
 std::string s_strPrefix;          // the body's first bytes (to find the save in remote mode)
 EndFn s_pfnEnd = NULL;            // ticket 0744: the end at the first deserialization error (remote mode); NULL: none
+Refusal s_refused = kNotRefused;  // ticket 5997: the DLL refused this load's save
 bool s_bEnding = false;           // ticket 0744: that end is under way (its fatal record names it)
 LoadBytesFn s_pfnLoadBytes = NULL;  // ticket 5245: the load's bytes read so far (remote mode); NULL: no cut check
 const size_t kCutPrefix = 65536;  // ticket 5245: the load's first bytes the save is looked for by (game bodies compress
@@ -403,7 +432,8 @@ void ListSaves(const std::wstring& dir, std::vector<SaveFile>& out, int depth)
 
 // The save whose inflated body begins with `prefix` (remote mode: the DLL's pregame has no file name). Read-only:
 // each file is read whole (the container's pieces are found from its end), only its first zlib piece inflated.
-bool FindSaveByBody(const std::string& prefix, std::wstring& found, std::string& why)
+// pAbandoned (ticket 6030): nobody waits for the answer any more once it is not 0: the search stops and logs nothing.
+bool FindSaveByBody(const std::string& prefix, std::wstring& found, std::string& why, volatile LONG* pAbandoned = NULL)
 {
 	const std::wstring civ = CivUserDir();
 	if(civ.empty())
@@ -418,6 +448,8 @@ bool FindSaveByBody(const std::string& prefix, std::wstring& found, std::string&
 	size_t n = 0;
 	for(; n < files.size() && n < 400 && SrvNow() - t0 < 6.0; ++n)
 	{
+		if(pAbandoned && *pAbandoned)
+			return why = "abandoned", false;
 		std::string data, w, body;
 		if(!Civ5ReadFile(Utf8(files[n].path).c_str(), data))
 			continue;
@@ -429,7 +461,12 @@ bool FindSaveByBody(const std::string& prefix, std::wstring& found, std::string&
 			continue;
 		if(body.size() >= prefix.size() && body.compare(0, prefix.size(), prefix) == 0)
 		{
+			if(pAbandoned && *pAbandoned)
+				return why = "abandoned", false;
 			found = files[n].path;
+			// Ticket 6030: which file it is, for the bug report zip: below the game's documents folder, never the full path
+			SrvLog("save file: '%s' (%zu bytes) is the save being loaded, found by its first %zu bytes (ticket 6030)",
+			       Utf8(found.substr(civ.size() + 1)).c_str(), data.size(), prefix.size());
 			return true;
 		}
 	}
@@ -437,6 +474,84 @@ bool FindSaveByBody(const std::string& prefix, std::wstring& found, std::string&
 	snprintf(sz, sizeof(sz), "no save under ModdedSaves or Saves begins with the loaded body (%zu of %zu files read, %.1f s)",
 	         n, files.size(), SrvNow() - t0);
 	return why = sz, false;
+}
+
+// Ticket 6030: FindSaveByBody for the DLL's refusal, whose end must come whatever the search does: on a thread of its own,
+// waited for kFindWaitMs. A search that is not back by then, that threw, or that read bad memory (the structured guard of
+// srv_lua_stale.cpp's ProtectedGet) counts as "not found", and why says so. One that is not back is told so (abandoned): it
+// logs nothing any more and ends at its next file; the server's end (TerminateProcess) does not wait for it.
+const DWORD kFindWaitMs = 3000;
+struct BoundedFind
+{
+	std::string prefix, why;
+	std::wstring path;
+	bool ok = false;
+	volatile LONG abandoned = 0;
+};
+void SearchInto(BoundedFind* r)
+{
+	try
+	{
+		r->ok = FindSaveByBody(r->prefix, r->path, r->why, &r->abandoned);
+	}
+	catch(const std::exception& e)
+	{
+		r->ok = false;
+		r->why = std::string("the search for the save failed: ") + e.what();
+	}
+	catch(...)
+	{
+		r->ok = false;
+		r->why = "the search for the save failed";
+	}
+}
+int SearchAvFilter(DWORD code)
+{
+	return code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER
+	                                                                              : EXCEPTION_CONTINUE_SEARCH;
+}
+// No C++ object lives in this frame. False when the search faulted (what it held is not freed; the server ends next).
+bool SearchGuarded(BoundedFind* r)
+{
+	__try
+	{
+		SearchInto(r);
+	}
+	__except(SearchAvFilter(GetExceptionCode()))
+	{
+		return false;
+	}
+	return true;
+}
+DWORD WINAPI BoundedFindThread(LPVOID p)
+{
+	// the thread's own hold on the result: the waiter may have gone on
+	const std::unique_ptr<std::shared_ptr<BoundedFind> > f(static_cast<std::shared_ptr<BoundedFind>*>(p));
+	return SearchGuarded(f->get()) ? 0 : 1;
+}
+bool FindSaveBounded(const std::string& prefix, std::wstring& found, std::string& why)
+{
+	const std::shared_ptr<BoundedFind> f = std::make_shared<BoundedFind>();
+	f->prefix = prefix;
+	std::unique_ptr<std::shared_ptr<BoundedFind> > arg(new std::shared_ptr<BoundedFind>(f));
+	const HANDLE h = CreateThread(NULL, 0, &BoundedFindThread, arg.get(), 0, NULL);
+	if(!h)
+		return why = "the search for the save could not start", false;
+	arg.release();   // the thread's
+	const DWORD w = WaitForSingleObject(h, kFindWaitMs);
+	DWORD faulted = 0;
+	GetExitCodeThread(h, &faulted);
+	CloseHandle(h);
+	if(w != WAIT_OBJECT_0)
+	{
+		InterlockedExchange(&f->abandoned, 1);   // f stays the thread's
+		return why = "the search for the save did not end within 3 s", false;
+	}
+	if(faulted)
+		return why = "the search for the save read bad memory", false;   // f's fields may be half written
+	why = f->why;
+	found = f->path;
+	return f->ok;
 }
 
 std::string FileName(const char* sz)
@@ -471,6 +586,7 @@ void BeginLoad(const char* szSaveFile, const unsigned char* pHash16, const std::
 	s_strActiveWhy = aw;
 	s_strPrefix = bodyPrefix.substr(0, 4096);
 	s_nSentinel = 0;
+	s_refused = kNotRefused;
 	ReleaseSRWLockExclusive(&s_lock);
 	std::string line = DescribeMods(header, bH, active, bA);
 	if(!bH)
@@ -487,6 +603,52 @@ void OnDllLog(const char* szLogName, const char* szText)
 {
 	if(!szText || !szLogName || _stricmp(szLogName, "custommods.log") != 0)
 		return;
+	if(const Refusal refused = ParseRefusal(szText))
+	{
+		// Ticket 5997: the DLL has said that it will not load this save and ends the process when this call returns. End
+		// first, on this thread, with the reason on record.
+		AcquireSRWLockExclusive(&s_lock);
+		const bool first = s_tLoad >= 0 && s_refused == kNotRefused;
+		if(first)
+			s_refused = refused;
+		const EndFn end = first ? s_pfnEnd : NULL;
+		std::string file = s_strFile;
+		const std::string prefix = s_strPrefix, version = s_strVersion;
+		ReleaseSRWLockExclusive(&s_lock);
+		if(!first)
+			return;
+		// Ticket 6030: remote mode has no file name; the player's report and the bug report zip need it
+		std::string note;
+		if(file.empty() && prefix.size() >= 64)
+		{
+			const double t0 = SrvNow();
+			std::wstring path;
+			std::string fw;
+			try
+			{
+				if(FindSaveBounded(prefix, path, fw))
+				{
+					char sz[120];
+					snprintf(sz, sizeof(sz), " (found by its body among the saves in %.2f s)", SrvNow() - t0);
+					file = Utf8(path.substr(path.find_last_of(L"\\/") + 1));
+					note = sz;
+				}
+				else
+					note = " (" + fw + ")";
+			}
+			catch(...)
+			{
+				note = " (the search for the save failed)";
+			}
+		}
+		const std::string what = "save '" + (file.empty() ? std::string("(no file name)") : file) + "'" + note +
+		                         ", body version \"" + version + "\"";
+		const std::string why = std::string(RefusedCode(refused)) + ": the game's DLL refuses the save (" + what + "): " + szText;
+		SrvLog("save mods: LOUD: %s (ticket 5997)", why.c_str());
+		if(end)
+			end(kMismatchExitCode, why.c_str());
+		return;
+	}
 	if(strstr(szText, "Deserialization Error"))
 	{
 		AcquireSRWLockExclusive(&s_lock);
@@ -653,6 +815,17 @@ bool OverrideCut(std::string* pToken, std::string* pSummary, std::string* pReaso
 
 bool OverrideFatal(std::string* pToken, std::string* pSummary, std::string* pReason)
 {
+	// Ticket 5997: first of all. A save of an older version often has other game data too; the mods are not its reason.
+	AcquireSRWLockShared(&s_lock);
+	const Refusal refused = s_refused;
+	ReleaseSRWLockShared(&s_lock);
+	if(refused != kNotRefused && pToken && !pToken->empty())
+	{
+		*pToken = RefusedCode(refused);
+		if(pSummary)
+			*pSummary = RefusedSummary(refused);
+		return true;   // the reason is OnDllLog's
+	}
 	if(OverrideCut(pToken, pSummary, pReason))
 		return true;
 	AcquireSRWLockShared(&s_lock);

@@ -213,6 +213,16 @@ _HBB_TIP_OLD = (
     "buildings in the City Screen.)[ENDCOLOR]")
 _HBB_TIP_NEW = "[COLOR_NEGATIVE_TEXT](Requires reload to take effect.)[ENDCOLOR]"
 
+# Ticket 6022: upstream pull request #13932 by JohnsterID (head 9b440e8fc3, open on 2026-12-23), its whole change: EUI's
+# city screen took building 0 for "no building" in two places, and building 0 is the Courthouse; "no building" is -1 in
+# both. An own fix and not a row of vp_lua_fixes.FIXES, because the file already carries 5476's change and a file has one
+# row. #13932's base has the same CityView.lua as Release-5.5.1, so these edits alone make the pull request's own file
+# (test_vp_own_fixes_courthouse.py checks its SHA-256).
+_COURTHOUSE_HIDE_OLD = "elseif wParam == Keys.H and g_HoverBuildingID > 0 then\n"
+_COURTHOUSE_HIDE_NEW = "elseif wParam == Keys.H and g_HoverBuildingID >= 0 then\n"
+_COURTHOUSE_SELL_OLD = "if cityID and buildingID and buildingID > 0 and GetSelectedModifiableCity() then\n"
+_COURTHOUSE_SELL_NEW = "if cityID and buildingID and buildingID >= 0 and GetSelectedModifiableCity() then\n"
+
 # Ticket 5496: upstream #13689 (JohnsterID, merged 2026-12-11 as 3d60b6dcc): EUI's unit flags keep the unit object they
 # were made for, and some unit events still arrive after the game has deleted the unit, before SerialEventUnitDestroyed
 # removes its flag; the flag handlers then stop with a Lua error. The edits are the pull request's four changes, the
@@ -263,6 +273,170 @@ _UNITFLAGS_POSITION_OLD = (
 _UNITFLAGS_POSITION_NEW = (
     "\t\t\tlocal unit = flag.m_Unit\n"
     "\t\t\tif not unit:IsNone() and not unit:IsDead() and unit:GetPlot() ~= plot then\n")
+
+# Ticket 5644 (epic 5628 child C12, D420; row P2 of research/08-performance/multithreaded-ai-port.md 4.3): the same bug
+# as 5496's, fixed another way, by OberjarlMagnus (the third-party "VP64 Multithreaded AI" build's source,
+# package/.../UnitFlagManager.lua and PlotHelpManager.lua, taken over unchanged; research/08-performance/mt-ai-c12.md).
+# EUI's unit flags no longer keep unit objects (flag.m_Unit, flag.m_TransportUnit): each handler looks its unit up by
+# owner and ID when the event arrives (flag.m_Player:GetUnitByID( flag.m_UnitID ), nil for a unit already gone) and the
+# carrier is kept as owner and ID (m_CarrierOwner, m_CarrierID). So no method is called on a deleted unit, on ANY DLL:
+# unlike 5496's unit:IsNone() guard it needs no DLL fix, and it stays right on Vox Populi's own 32-bit DLL after
+# "Remove 64bit patch" (the placed file stays, upstream-lua-fixes.md 9.2). It also renames the undefined `oldCarrier`
+# of the airbase branch of UpdatePlotFlags to `carrier` (that branch is never reached: an airbase flag never has a
+# carrier). The two unit-flag fixes change the same lines: at most one of them can ship (joined(), apply() refuses).
+# NOT shipped (D420: off until the owner's OK; a bug fix may default on only with it, D169-D173): 'shipped' False is
+# its key, as for 5496 (a key of VP64Options.ini cannot act on a file placed at install time: options-file.md 10.2 R13).
+_UNITFLAGS_BYID_PARENT_OLD = '\telseif flag.m_TransportUnit or flag.m_IsAirCraft then\n'
+_UNITFLAGS_BYID_PARENT_NEW = '\telseif flag.m_CarrierOwner or flag.m_IsAirCraft then\n'
+_UNITFLAGS_BYID_AIRBASE_OLD = (
+    "\t\tif flag.m_TransportUnit then\n"
+    "\t\t\tlocal carrier = g_UnitFlags[ flag.m_TransportUnit:GetOwner() ][ flag.m_TransportUnit:GetID() ]\n"
+    "\t\t\tif carrier then\n"
+    "\t\t\t\toldCarrier.CargoBG:SetHide( true )\n")
+_UNITFLAGS_BYID_AIRBASE_NEW = (
+    "\t\tif flag.m_CarrierOwner then\n"
+    "\t\t\tlocal carrier = g_UnitFlags[ flag.m_CarrierOwner ][ flag.m_CarrierID ]\n"
+    "\t\t\tif carrier then\n"
+    "\t\t\t\tcarrier.CargoBG:SetHide( true )\n")
+_UNITFLAGS_BYID_FINISH_OLD = (
+    "\t-- Have we changed carrier ?\n"
+    "\tlocal unit = flag.m_Unit\n"
+    "\tlocal transportUnit = unit:GetTransportUnit()\n"
+    "\tif flag.m_TransportUnit ~= transportUnit then\n"
+    "\t\tif flag.m_TransportUnit then\n"
+    "\t\t\tlocal oldCarrier = g_UnitFlags[ flag.m_TransportUnit:GetOwner() ][ flag.m_TransportUnit:GetID() ]\n"
+    "\t\t\tif oldCarrier then\n"
+    "\t\t\t\tlocal cargo = oldCarrier.m_Unit:GetCargo()\n"
+    "\t\t\t\toldCarrier.CargoBG:SetHide( cargo < 1 )\n"
+    "\t\t\t\toldCarrier.Cargo:SetText( cargo )\n"
+    "\t\t\tend\n"
+    "\t\tend\n"
+    "\t\tflag.m_TransportUnit = transportUnit\n"
+    "\t\tif transportUnit then\n"
+    "\t\t\tlocal newCarrier = g_UnitFlags[ transportUnit:GetOwner() ][ transportUnit:GetID() ]\n")
+_UNITFLAGS_BYID_FINISH_NEW = (
+    "\t-- Have we changed carrier ?\n"
+    "\t-- A movement event can outlive the unit. Resolve the owner and full ID at delivery.\n"
+    "\tlocal unit = flag.m_Player:GetUnitByID( flag.m_UnitID )\n"
+    "\tif not unit then return end\n"
+    "\tlocal transportUnit = unit:GetTransportUnit()\n"
+    "\tlocal owner = transportUnit and transportUnit:GetOwner()\n"
+    "\tlocal id = transportUnit and transportUnit:GetID()\n"
+    "\tif flag.m_CarrierOwner ~= owner or flag.m_CarrierID ~= id then\n"
+    "\t\tif flag.m_CarrierOwner then\n"
+    "\t\t\tlocal oldCarrier = g_UnitFlags[ flag.m_CarrierOwner ][ flag.m_CarrierID ]\n"
+    "\t\t\tlocal previous = oldCarrier and oldCarrier.m_Player:GetUnitByID( flag.m_CarrierID )\n"
+    "\t\t\tif previous then\n"
+    "\t\t\t\tlocal cargo = previous:GetCargo()\n"
+    "\t\t\t\toldCarrier.CargoBG:SetHide( cargo < 1 )\n"
+    "\t\t\t\toldCarrier.Cargo:SetText( cargo )\n"
+    "\t\t\tend\n"
+    "\t\tend\n"
+    "\t\tflag.m_CarrierOwner, flag.m_CarrierID = owner, id\n"
+    "\t\tif transportUnit then\n"
+    "\t\t\tlocal newCarrier = g_UnitFlags[ flag.m_CarrierOwner ][ flag.m_CarrierID ]\n")
+_UNITFLAGS_BYID_TYPE_OLD = (
+    "\n"
+    "\tlocal unit = flag.m_Unit\n"
+    "\tlocal textureName, maskName\n")
+_UNITFLAGS_BYID_TYPE_NEW = (
+    "\n"
+    "\tlocal unit = flag.m_Player:GetUnitByID( flag.m_UnitID )\n"
+    "\tif not unit then return end\n"
+    "\tlocal textureName, maskName\n")
+_UNITFLAGS_BYID_CREATE1_OLD = '\t\tflag.m_TransportUnit = nil\n'
+_UNITFLAGS_BYID_CREATE1_NEW = '\t\tflag.m_CarrierOwner, flag.m_CarrierID = nil, nil\n'
+_UNITFLAGS_BYID_CREATE2_OLD = (
+    "\t\tflag.m_PlayerID = playerID\n"
+    "\t\tflag.m_Unit = unit\n"
+    "\t\tflag.m_UnitID = unitID\n")
+_UNITFLAGS_BYID_CREATE2_NEW = (
+    "\t\tflag.m_PlayerID = playerID\n"
+    "\t\tflag.m_UnitID = unitID\n")
+_UNITFLAGS_BYID_POSITION_OLD = (
+    "\t\tif plot then\n"
+    "\t\t\tif UnitMoving( playerID, unitID ) then\n"
+    "\t\t\t\tflag.m_Plot = nil\n"
+    "\t\t\tend\n"
+    "\t\t\tlocal targetPlot = flag.m_Unit:GetPlot()\n")
+_UNITFLAGS_BYID_POSITION_NEW = (
+    "\t\tif plot then\n"
+    "\t\t\tlocal unit = flag.m_Player:GetUnitByID( unitID )\n"
+    "\t\t\tif not unit then return end\n"
+    "\t\t\tif UnitMoving( playerID, unitID ) then\n"
+    "\t\t\t\tflag.m_Plot = nil\n"
+    "\t\t\tend\n"
+    "\t\t\tlocal targetPlot = unit:GetPlot()\n")
+# The same author's change of EUI's PlotHelpManager.lua (row P2's second file): a build without an improvement (a road,
+# a route, removing a feature) is looked up as GameInfo.Improvements[-1] in the release, which finds no row; the change
+# skips the lookup. The result is the same (nil) [C: Lua]; one table lookup fewer per such build in the plot tooltip.
+_PLOTHELP_IMPROVEMENT_OLD = (
+    "\t\t\t\tlocal buildImprovement = GameInfo.Improvements[ buildImprovementType or -1 ]\n")
+_PLOTHELP_IMPROVEMENT_NEW = (
+    "\t\t\t\tlocal buildImprovement = buildImprovementType and GameInfo.Improvements[ buildImprovementType ]\n")
+
+# Ticket 5767 (fork #112's second part): after a change of the active player (observer mode, the AI takeover key, the
+# next-player key, hot seat) two parts of the interface stayed wrong until a save was loaded (research/05-graphics-
+# composition/extras.md X4d.2; upstream-lua-fixes.md section 23).
+# (1) The resource icons over the map. The game's own ResourceIconManager.lua (Assets/UI/InGame, not a file of Vox
+# Populi, so nothing of it is changed, quoted or shipped, D83) keeps one list per player that is filled only while that
+# player is seated. Vox Populi's YieldIconManager.lua, which stands beside it in every form and hears of the change too,
+# raises the game's own two icon events for the new player: "created" for each plot its TEAM has revealed and whose
+# resource that team can identify (a city hides its plot's resource, as in the DLL's CvPlot::updateLayout), "destroyed"
+# for a plot that had an icon in this session and may not show one now (hot seat: a resource only the other player's
+# technology shows; an antiquity site dug up since). The game's file draws and keeps them as it does for its own events.
+# Getters and interface events only: no game state, no random number, no network message.
+_SEAT_ICONS_OLD = (
+    "\tRecycleAll()\n"
+    "\tUI.RefreshYieldVisibleMode()\n"
+    "end)\n")
+_SEAT_ICONS_NEW = (
+    _SEAT_ICONS_OLD
+    + "\n"
+    "-- VP64: the resource icons of a newly seated player. The game's resource icons come from a list per player that is\n"
+    "-- filled only while that player is seated, so after a change of the active player (observer mode, AI takeover, hot\n"
+    "-- seat) icons were missing until a load. Raise the game's own icon events for what the new player's team has\n"
+    "-- revealed and can identify, and for the icons it must not see (any more). Reads the game, changes nothing in it.\n"
+    "local resource_icon_plots = {} --[[@type table<integer, true>]]\n"
+    "\n"
+    "CivEvents.SerialEventRawResourceIconCreated.Add(function(hex_x, hex_y)\n"
+    "\tlocal gx, gy = civ_to_grid_from_hex(hex_x, hex_y)\n"
+    "\tresource_icon_plots[gx + gy * WORLD_GW] = true\n"
+    "end)\n"
+    "\n"
+    "CivEvents.GameplaySetActivePlayer.Add(function()\n"
+    "\tlocal team = civ_game_get_active_team()\n"
+    "\tif team < 0 then return end\n"
+    "\n"
+    "\tfor idx = 0, Map.GetNumPlots() - 1 do\n"
+    "\t\tlocal plot = civ_map_get_plot_by_index(idx)\n"
+    "\t\tlocal resource = plot:GetResourceType(team)\n"
+    "\t\tlocal is_shown = resource >= 0 and plot:IsRevealed(team, false) and not plot:IsCity()\n"
+    "\n"
+    "\t\tif is_shown or resource_icon_plots[idx] then\n"
+    "\t\t\tlocal hex = ToHexFromGrid({ x = plot:GetX(), y = plot:GetY() })\n"
+    "\n"
+    "\t\t\tif is_shown then\n"
+    "\t\t\t\tCivEvents.SerialEventRawResourceIconCreated(hex.x, hex.y, plot:GetRevealedImprovementType(team, false), resource)\n"
+    "\t\t\telse\n"
+    "\t\t\t\tCivEvents.SerialEventRawResourceIconDestroyed(hex.x, hex.y)\n"
+    "\t\t\tend\n"
+    "\t\tend\n"
+    "\tend\n"
+    "end)\n")
+# (2) EUI's grid of unit types (lower left): its handler of the change builds the grid anew only when the option to hide
+# it has changed, so the old player's units and counts stayed. The handler forgets the option's last value first, so
+# UpdateOptions builds the grid for the new player (or keeps it hidden, as the option says). A player without units (an
+# observer) then has an empty grid, where the release's column count is 0 / 0: one column there, the same for any other.
+_SEAT_GRID_OLD = (
+    "\tg_ActivePlayerUnitTypes = g_AllPlayerOptions.UnitTypes[ g_activePlayerID ] or {}\n")
+_SEAT_GRID_NEW = (
+    _SEAT_GRID_OLD
+    + "\tg_isHideUnitTypes = nil -- VP64: UpdateOptions builds the unit types for the new player\n")
+_SEAT_GRID_WRAP_OLD = (
+    "\t\t\tlocal n = Controls.UnitTypesStack:GetNumChildren()\n")
+_SEAT_GRID_WRAP_NEW = (
+    "\t\t\tlocal n = math_max( Controls.UnitTypesStack:GetNumChildren(), 1 ) -- VP64: no units: one column, not 0 / 0\n")
 
 # The files of the game install that an own fix may change (ticket 5158; the MC's narrow exception to #9044 (2), #28561:
 # exactly these files, only on Vox Populi's shipped hash, backed up and put back by hash; ticket 5476 widens it by EUI's
@@ -371,6 +545,45 @@ OWN_FIXES += [
         'edits': [(_HBB_TIP_OLD, _HBB_TIP_NEW)],
     },
 ]
+# Ticket 5767: Release-5.5.1 only (D407; D410: no crash fix, so not for 5.4.8). 'seat-unit-grid' joins the two UnitPanel.lua
+# fixes in one row (JOIN).
+OWN_FIXES += [
+    {
+        'id': 'seat-resource-icons',
+        'ticket': '5767',
+        'changes_game': True,   # the interface shows other icons after a change of the player
+        'release': 'Release-5.5.1',
+        'path': '(1) Community Patch/Core Files/Overrides/YieldIconManager.lua',
+        'what': "after a change of the player at the screen (observer mode, AI takeover, hot seat) the map shows the "
+                "resource icons of the new player at once, not only after a load",
+        'label': "the resource icons of the new player after observer mode, AI takeover or a hot-seat hand-over",
+        'edits': [(_SEAT_ICONS_OLD, _SEAT_ICONS_NEW)],
+    },
+    {
+        'id': 'seat-unit-grid',
+        'ticket': '5767',
+        'changes_game': True,
+        'release': 'Release-5.5.1',
+        'path': '(3a) VP - EUI Compatibility Files/LUA/UnitPanel.lua',
+        'what': "EUI's grid of unit types shows the new player's units after a change of the player at the screen",
+        'label': "the unit panel's grid of unit types showing the new player's units then",
+        'edits': [(_SEAT_GRID_OLD, _SEAT_GRID_NEW), (_SEAT_GRID_WRAP_OLD, _SEAT_GRID_WRAP_NEW)],
+    },
+]
+# Ticket 6022: Release-5.5.1 only (D410: no crash fix, so not for 5.4.8). Joins 5476's CityView.lua fix in one row (JOIN).
+# 'author': whose change it is; 'what' names them for the notice
+OWN_FIXES.append({
+    'id': 'eui-courthouse',
+    'ticket': '6022',
+    'changes_game': True,
+    'author': 'JohnsterID',
+    'release': 'Release-5.5.1',
+    'path': '(3a) VP - EUI Compatibility Files/LUA/CityView.lua',
+    'what': "the Courthouse can be sold in the City View and hidden from its production list like any other building "
+            "(the change of Vox Populi's pull request #13932 by JohnsterID)",
+    'label': "the Courthouse sold and hidden like any other building in EUI's City View",
+    'edits': [(_COURTHOUSE_HIDE_OLD, _COURTHOUSE_HIDE_NEW), (_COURTHOUSE_SELL_OLD, _COURTHOUSE_SELL_NEW)],
+})
 # Ticket 5496: Release-5.5.1 only, not shipped (see _UNITFLAGS_FINISH_OLD's comment); D410: not for 5.4.8 (no crash fix)
 OWN_FIXES.append({
     'id': 'eui-unitflags-gone',
@@ -384,6 +597,41 @@ OWN_FIXES.append({
     'edits': [(_UNITFLAGS_FINISH_OLD, _UNITFLAGS_FINISH_NEW), (_UNITFLAGS_CARRIER_OLD, _UNITFLAGS_CARRIER_NEW),
               (_UNITFLAGS_TYPE_OLD, _UNITFLAGS_TYPE_NEW), (_UNITFLAGS_POSITION_OLD, _UNITFLAGS_POSITION_NEW)],
 })
+# Ticket 5644 (D420): Release-5.5.1 only, not shipped (see _UNITFLAGS_BYID_PARENT_OLD's comment); 'author' names whose
+# code it is (the notice must name them if it ships)
+OWN_FIXES += [
+    {
+        'id': 'eui-unitflags-byid',
+        'ticket': '5644',
+        'shipped': False,
+        'author': 'OberjarlMagnus',
+        'release': 'Release-5.5.1',
+        'path': '(3a) VP - EUI Compatibility Files/LUA/UnitFlagManager.lua',
+        'what': "EUI's unit flags look their unit up by owner and ID when an event arrives instead of keeping the unit "
+                "object, so no flag update calls a unit that is already gone (a Lua error, a read of a freed unit in "
+                "the 32-bit game)",
+        'label': "EUI's unit flags no longer call units that are already gone",
+        'edits': [(_UNITFLAGS_BYID_PARENT_OLD, _UNITFLAGS_BYID_PARENT_NEW),
+                  (_UNITFLAGS_BYID_AIRBASE_OLD, _UNITFLAGS_BYID_AIRBASE_NEW),
+                  (_UNITFLAGS_BYID_FINISH_OLD, _UNITFLAGS_BYID_FINISH_NEW),
+                  (_UNITFLAGS_BYID_TYPE_OLD, _UNITFLAGS_BYID_TYPE_NEW),
+                  (_UNITFLAGS_BYID_CREATE1_OLD, _UNITFLAGS_BYID_CREATE1_NEW),
+                  (_UNITFLAGS_BYID_CREATE2_OLD, _UNITFLAGS_BYID_CREATE2_NEW),
+                  (_UNITFLAGS_BYID_POSITION_OLD, _UNITFLAGS_BYID_POSITION_NEW)],
+    },
+    {
+        'id': 'eui-plothelp-improvement',
+        'ticket': '5644',
+        'shipped': False,
+        'author': 'OberjarlMagnus',
+        'release': 'Release-5.5.1',
+        'path': '(3a) VP - EUI Compatibility Files/LUA/PlotHelpManager.lua',
+        'what': "EUI's plot tooltip skips the improvement lookup of a build that makes no improvement (the same "
+                "tooltip)",
+        'label': "EUI's plot tooltip without a lookup for builds that make no improvement",
+        'edits': [(_PLOTHELP_IMPROVEMENT_OLD, _PLOTHELP_IMPROVEMENT_NEW)],
+    },
+]
 
 
 class EditRefused(Exception):

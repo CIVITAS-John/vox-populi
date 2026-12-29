@@ -393,6 +393,15 @@ after the last call leaves 15-46 ms.
   never returns: `Timeout` after the bound; a 4 s call with nested calls every 300 ms and a quiet 800 ms call under a
   1.5 s bound: Ok), `hung_server_without_bound_waits_until_killed` (bound 0: still waiting after 4 s, `PeerDied` once
   the server is killed), `client_call_timeout_default`.
+- **The limits count running time (ticket 5789, 2026-12-18).** `callTimeoutMs`, `clientCallTimeoutMs` and `hungAfterMs`
+  count the time in which the waiting side ran: one step of its loop (a tick, 100 ms) counts at most 1 s
+  (`src/run_clock.h`), so a computer's sleep, or a suspended process, inside a call costs 1 s of the limit. The
+  monitor's first look after its own standstill judges nothing. A living, silent peer is still given up after the limit;
+  a peer suspended alone too; a dead one at once. A wait under `callTimeoutMs` logs `STANDSTILL: ...` once per
+  standstill, and how long it ran when it ends with `Timeout`. Tests: `test_wait_clock`, `test_lifecycle` `suspended_*`,
+  `server_hung_at_the_waking_is_noticed`, `server_suspended_alone_is_given_up`,
+  `server_dead_after_a_suspension_is_noticed_at_once`. `attach_server`, `wait_for_server` and the 2 s for the ack of a
+  refusal still count wall time (the boot only).
 - **Orderly close:** `close()` sets `CLOSING`; the peer's waits return `PeerClosed`.
 
 ### 7.4 Server restart (client side)

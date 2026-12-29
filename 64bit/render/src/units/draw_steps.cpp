@@ -32,6 +32,8 @@ public:
         in.rootX = r.unit->root_x;
         in.rootY = r.unit->root_y;
         in.facing = r.unit->facing;
+        in.hasYaw = r.unit->has_yaw;   // 5591
+        in.yaw = r.unit->yaw;
         in.seed = r.unit->formation_seed;
         in.damage = r.unit->damage;
         in.maxHp = r.unit->max_hp;

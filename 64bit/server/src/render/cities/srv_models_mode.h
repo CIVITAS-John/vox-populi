@@ -27,7 +27,8 @@
 //     of the model layer's open (onOpenEnd), and does not run while the open runs (onOpenBegin .. onOpenEnd). Before the
 //     open begins (no game database copy yet) it counts from the load's first drawn frame as before. The open itself is
 //     bounded by its own failure (onOpenEnd(false): the D125 step naming the open), by no progress (onOpenProgress)
-//     within openStallMs (render_models_open_stall_ms, 0 = none), and by a ceiling openMaxMs from its begin
+//     within openStallMs (render_models_open_stall_ms, 0 = none; ticket 5784: of step time, see 0641 below, so a
+//     standstill of the render thread or of the whole machine does not end the game), and by a ceiling openMaxMs from its begin
 //     (render_models_open_max_ms, 0 = none) for an open that keeps making "progress" forever.
 //     Ticket 0874 (2026-11-28, fork issue #12's second report: a reload straight into the strategic view ended the game
 //     30 s later with the install text): the bit can be set only at a drawn frame (onFrame), and the server draws only
@@ -74,7 +75,11 @@ const double kModelsInstallMsDefault = 30000.0;   // render_models_install_ms: t
 const double kModelsInstallFrameGapMs = 250.0;
 // ticket 4885: the model layer's open (library, art catalogue, wire index, programs, inputs: 14-32 s measured live on
 // slow disks, city-renderer.md 11.13). No progress this long = the open hangs; the ceiling catches an open that never ends
-const double kModelsOpenStallMsDefault = 60000.0;    // render_models_open_stall_ms
+// render_models_open_stall_ms. Ticket 5784 (2026-12-18): 300 s of step time (was 60 s of wall time). A worker that lives may
+// stand in one read of a slow or sleeping disk (one write of 35.6 s was seen, ticket 5778), and the packs are mapped, so a
+// read that hangs looks like any other wait. The EXE draws the cities and landmarks meanwhile, so waiting costs nothing
+// visible. A worker that ended without a result is not waited for (ModelsScene::sampleOpen).
+const double kModelsOpenStallMsDefault = 300000.0;
 // render_models_open_max_ms: the absolute ceiling from the open's begin. Ticket 0947 (2026-11-29): default 0 = none (was 600000).
 // A slow disk (F:, SetActiveDLCandMods 661 s) made an open that progressed all along (longest time without progress 2608 ms)
 // end the game at 600004 ms; the freeze guard is the no-progress bound (kModelsOpenStallMsDefault), not the total time.
@@ -88,7 +93,8 @@ struct ModelOpenCounters
 	int64_t beginQpc = 0, lastProgressQpc = 0, endQpc = 0;
 	uint64_t progress = 0;      // onOpenProgress calls
 	double openMs = -1;         // begin -> end
-	double maxGapMs = 0;        // the longest time without progress while it ran
+	double maxGapMs = 0;        // the longest time without progress while it ran (wall)
+	double idleMs = 0;          // ticket 5784: step time since the last progress (what openStallMs bounds)
 	uint64_t stallFatal = 0, maxFatal = 0, failFatal = 0;
 };
 
@@ -133,6 +139,12 @@ public:
 	// 2026-11-18: the compositor reads wantBits and the identity set only from the live server, whose liveness needs
 	// writerPid; without the units writer nothing else writes it).
 	void attach(VPShellMode* block);
+	// Ticket 5728: bit i's option switched in a running game (between two frames); the other bit, its counters and the open
+	// are left as they are (configure would reset them and leave the word's bits behind). On: phase starting; the install
+	// bound counts from the next drawn frame, so a late start is no late module; the block is claimed as by attach. Off: the
+	// bit is cleared in the word at once and a loss ends without the fatal step; the server draws the class until the
+	// compositor's latch is clear of it (srv_model_r5.h ModelHandOver).
+	void setOn(int i, bool on, int64_t qpc);
 
 	void onLoadBegin(int64_t qpc);
 	// ticket 4885, the model layer's open (render thread; the module samples the worker): begun; progress seen since the

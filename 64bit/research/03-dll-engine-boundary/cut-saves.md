@@ -346,6 +346,8 @@ with the D118 popup and report instead of a save-read failure deep in a load. Ma
   those files without a raised number fails with the fix in its message (raise, add to the `// History:` line,
   `--repin`; `--repin` alone for a change that does not alter the wire, said so in the commit). The number's own line
   and the History line are left out of the hash. MC-B's addition to the plan (#150 on 0136, 2026-12-06 22:0x).
+  Repinned alone on 2026-12-22 (ticket 5984): 5872 and 5906 changed gen_runtime.py only on the proxy's own side, the wire stays
+  3 `[C]` (`server/evidence/5984/`: the generated code of both sides before and after each commit, compared by a script).
 - **Test clients that send `kRt_Boot` themselves** now send the number: `server/src/remote/test/vp_selftest.cpp`,
   `server/tests/remote/exe_crash_standin.cpp` (`incall`, and the new `boot <wire>` mode). Any other hand-written client
   of the server must do the same, or the server refuses it.
@@ -374,3 +376,121 @@ with the D118 popup and report instead of a save-read failure deep in a load. Ma
     (its `incall` stand-in sends the number now).
 - **Not covered:** a game EXE was not started; the player's popup on an old proxy was not looked at (only report.txt and
   popup-summary.txt); the m43 variant was not paired (the same code path).
+
+## 7. A 0-byte autosave on the load screen (ticket 5792, 2026-12-18; look only) [C, read; seen live [L] in 7.2, ticket 5944]
+
+**Current answer (7.2, 2026-12-22, [L]): the game lists it; a click says the file may be corrupted, Load stays disabled, Delete works
+as a button, nothing hangs.** 7.1's "not listed" was a counting error and is withdrawn.
+
+An end inside `ICvGame1::Write`'s first statement (the freeze of fork #116, `proxy-design.md` 43) leaves `AutoSave_Post_NNNN` at 0 bytes.
+
+- **The load screen** (the game's `Assets/UI/FrontEnd/LoadMenu.lua`, test copy c5h-551-a, and VPUI's copy with #13827's fix, 7151a94eb: the
+  same here): the list shows every file the EXE's `UI.SaveFileList` returns, by its name (**a 0-byte file
+  too [L], 7.2**; 5796 had changed this to "not among them" on 2026-12-20, taken back 2026-12-22 by 5944). On a click `SetSelected` asks `PreGame.GetFileHeader(file)`. With no header
+  (nil) it shows the game's text `TXT_KEY_INVALID_SAVE_GAME`, the Load button stays disabled and Delete stays enabled, so the player can
+  delete the file there. The load itself (`Events.PlayerChoseToLoadGame`, single player) checks nothing more: the disabled button is
+  the only guard in the Lua.
+- **Settled by 7.1 and 7.2: `GetFileHeader` returns nil [L]; the file is listed and the click does what is said above [L, 7.2].** Was: "Not read":
+  whether the EXE's `GetFileHeader` returns nil for an empty file or a header of empty fields. With a header the button would
+  be enabled when its `GameType` fits `[I]`. A look of ten minutes settles it: a 0-byte COPY with its own name in a test copy's save
+  folder, `GetFileHeader` from the main menu, then the click.
+- **Our side**: neither the proxy nor the server looks at the save folder before a load. If such a file were loaded, the read would end
+  at once; `OverrideCut` (section 3) needs 64 bytes of the body to find the file, logs "too few to find its save by", and the end keeps the
+  code `engine-exception`, so the report would not say that the save is empty.
+- Nothing of ours deletes or renames such a file, and no code should without the owner's word.
+
+### 7.1 The live look (ticket 5796, 2026-12-20): `GetFileHeader` nil, `CanLoadSavedGame` 1 [L]; its "not listed" is withdrawn
+
+**Correction (2026-12-22, ticket 5944, 7.2):** the first and the third bullet below ("The list does not show it", "there is no row to
+click") and "What the player sees" are wrong. The job counted the list with `#list`, and the EXE fills that list from index 0, so a
+list of one file counts as 0: "0 files" cannot tell none from one, and the 0-byte file may have been that one. That it was
+listed there too is `[I]` (the same call lists it in `auto\` `[L]`; the folder `single\` was not looked at again). The two other
+readings, on the file's path, stand.
+
+**Result [L, laptop job `20261220-041409-8c29`, 2026-12-20 04:18-04:26 EST by the job clock; tb1-551, VP 5.5.1 + EUI as
+mods, EXE 26577625, the patch on: the proxy's `mode=on`, VP64Server.exe of 0.1b9h2 (repo 51ff1e4a6, DLL pin cd49e5a20)
+running beside the front end]:**
+- **The list does not show it.** With the 0-byte `TBPP-Z5796-AutoSave_Post_0001.Civ5Save` in `ModdedSaves\single`,
+  `UI.SaveFileList(list, GAME_SINGLE_PLAYER, false, true)` (the very call `LoadMenu.lua` builds its list from) returned **0
+  files**, and with `false` as the fourth argument also 0; the autosave list (`true`) returned only the copy's own
+  `auto\prev\0ldAutoSave_Initial_0000 BC-4000`. So the EXE's enumeration leaves the empty file out, and the Load Game
+  screen shows "no saved games" for that folder (`NoGames` is hidden only for a listed file, `LoadMenu.lua` 545-560 [C]).
+  *(Corrects 7's "the list shows every file by its name", 2026-12-20: it shows every file the EXE lists, and the EXE does
+  not list a 0-byte one.)*
+- **`PreGame.GetFileHeader(<absolute path>)` returns nil** (the harness block's `header(abs)=false`, twice, once per menu
+  pass), and `Modding.CanLoadSavedGame(<path>)` returns **1** (not 0 = loadable; `LoadMenu.lua` has no tooltip for 1).
+  Neither call ended or hung the EXE.
+- **The click:** there is no row to click, so the player can neither select, load nor delete the file in the game. Had it
+  been listed, `SetSelected` with a nil header shows `TXT_KEY_INVALID_SAVE_GAME` with Load disabled (7) [C]. The job's
+  own click was not made: it opened Single Player, but the readout block's next step (the Load Game screen and the row's
+  place) never ran, as the MainMenu context's update stops once its popup is up [I]; with an empty list the click is moot.
+- **The autosave folder** (`single\auto\`, where the frozen autosave of fork #116 lies): looked at in 7.2 (2026-12-22): listed.
+  *(Was "Not covered", with the same filter inferred there; there is no filter.)* No picture (the laptop's grabs are black, `quiet-testbed.md` 21.3). The job's `VP_PROXY_PURITY` was not
+  expanded by the runner (`%TESTBED_BIN%` in `--env` stays literal), so the proxy ran with `pack=0` and every call
+  crossing; that touches nothing on the front end's save list.
+
+**What the player sees, and the proposal** *("invisible in the game" is wrong, see 7.2; the proposal stands)*. After a fork #116 freeze the empty `AutoSave_Post_NNNN` stays on disk,
+invisible in the game, until the next autosave of that number overwrites it; it cannot be loaded by mistake. Proposal for
+the owner: no product change and no message from the patch; the hang itself is the fault (K84). At most, the player
+notes for fork #116 may say that an empty autosave file left by the hang is harmless and can be deleted in Explorer.
+
+**Restore [L]:** the job's `product_path.restore`: backup restored and verified equal by SHA-256, the save copy removed,
+`set-proxy --original` rc 0, `frontend.py restore` rc 0, `provision.py verify tb1-551` rc 0; the game was stopped through
+the harness (`stop` rc 0), nothing left running (`exit.json`). Fetched to `C:/c5-64bit-work/5796/laptop-8c29/` (Lua.log,
+result5796.json, the proxy's and server's logs).
+
+**Method.** One headed testbed job on the laptop's VP 5.5.1 copy `tb1-551` (mods form, EXE 26577625), inside TB_GRANT
+#52433. The patch on as a player has it: the 0.1b9h2 installer's `payload/std` (`C:/c5-64bit-work/5768/deliverables/
+0.1b9h2/payload/std`) laid as `evidence/5155/job5155.py`'s product route lays it (`product_path.prep` with every changed
+file backed up by SHA-256, the player's `config.ini` back, the release options, `vp64helper on` with explicit paths inside
+the copy). A 0-byte file is made in the job's work folder and copied into the copy's `ModdedSaves\single` as
+`TBPP-Z5796-AutoSave_Post_0001.Civ5Save` (its own name; its time set to now, so it is the newest). The front end is the
+vp-dll-dev `MainMenu.lua` with a readout block appended (shipped with the job, not committed): after the auto-load pass
+(`frontend.py prepare --mods cp,vp,eui --load TBPP-Z5796-...`, so the skill's search and the harness block ask
+`PreGame.GetFileHeader` and `Modding.CanLoadSavedGame` of that file) it prints the lists, the header and
+`CanLoadSavedGame`, opens Single Player -> Load Game and prints the screen's Load button, Delete button, `Title` and
+`SaveFileName` whenever they change; the job clicks the list's first row once (the stack's place from Lua, UI px scaled to
+the physical client) and reads the change. Then the harness's stop and the restore by hash (`provision.py verify`).
+
+### 7.2 The live look in the autosave folder (ticket 5944, 2026-12-22): the game lists a 0-byte autosave; the click says so; the screen stays usable [L]
+
+Workstation, copy c5h-551-a (VP 5.5.1 + EUI as mods, EXE 26577625), the released 0.1b9h3 installer's whole set, patch on (`mode=on`,
+`VP64Server.exe` running at the menu), hidden, one game of 08:38-08:42 EST that never left the front end (SLOT #55652). In
+`ModdedSaves\single\auto`: `AutoSave_Post_5944 AD-2050` with 0 bytes, the newest file, and as the control `AutoSave_Post_5943
+AD-2049`, a whole autosave of the copy's own, one minute older; beside them the copy's 20 autosaves and 39 in `auto\prev`. The rule was
+written and pushed before the run (`server/evidence/5944/README.md`).
+
+| Asked | The 0-byte file | The control |
+|---|---|---|
+| `UI.SaveFileList(.., autosaves = true, true)` | **in the list** | in the list |
+| the same with autosaves = false, or the fourth argument false | not in it (as every autosave) | not in it |
+| `PreGame.GetFileHeader(path)` | nil | a header, turn 9 |
+| `Modding.CanLoadSavedGame(path)` | 1 | 0 |
+| the Load Game screen, Autosaves ticked by mouse | **the first row**, by its name | the second row |
+| a click on its row | "Can not open save game. File may be corrupted or invalid."; Load disabled, Delete enabled | leader, date, turn; Load enabled |
+
+- **Nothing hung, ended or showed a box.** Every call returned within the same 0.02 s, the screen's 2 s tick never paused, the control
+  could be selected after the empty file, Back led to the single-player menu. Delete was not pressed.
+- **So a player with fork #116's leftover sees it in the list** and is told that it is invalid; the whole autosaves around it load as
+  always. No product change and no message of ours is needed.
+- **Trap: the EXE's lists start at index 0 `[L]`.** `UI.SaveFileList` puts the first file at `list[0]`, and the EXE's `ipairs` starts
+  there (`server-host.md`, "EXE Lua extras"), so the screen shows every file while `#list` is one too few and `for i = 1, #list`
+  misses the first. Here: 3 rows on the picture with `#list` = 2; 61 autosaves on disk with `#list` = 60. Count with `ipairs`.
+  This is what misled 7.1. The harness's own search has the same fault: `getSaveToLoad` of the vp-dll-dev `MainMenu.lua` and the
+  count of the `c5h:` lines (`tools/harness/frontend.py`) run from 1, so a folder with one save gives "no save files found" and the
+  load goes by the absolute path; the comment there ("returned no saves ... although the Load Game screen listed the save") is this
+  `[C, read; I for that old case]`.
+- **Mended (5958, 2026-12-22) `[C, tests; not yet seen live]`:** the `c5h:` lines count with `ipairs`. `getSaveToLoad` lies outside the repository
+  (`<user folder>/.claude/skills/vp-dll-dev/assets/MainMenu.lua`, and a second copy under `.claude-worker/skills`); the change, one line, is in
+  `server/evidence/5958/savelist5958.py` and **is not laid yet** (ticket 5958's log says when). `frontend.py prepare` takes the file from
+  the skill's folder each time, so once laid it holds from the next prepare on. Until then a search whose newest match is the list's first entry takes the
+  next older match without a word (with one match only, the absolute path steps in and the right save loads).
+- **Earlier statements that counted from 1 (each figure is one too low where the list was not empty, and "0" may mean 1):** 5796's "a 0-byte
+  autosave is not listed" (7.1, withdrawn); 1108's and 1114's "`UI.SaveFileList` returned 0 files" in
+  `../06-tooling-and-workflows/run-and-drive-the-game.md` (one save in the folder: no empty list, no cache, corrected there); every
+  `c5h: SaveFileList(..) = N` and "N saves visible" line of a Lua.log before this date (there `first=` names the second save).
+- **Not covered:** Delete on the empty file; the same file in `single\` itself (7.1); a load forced past the disabled button.
+
+**Restore [L]:** both files moved out of the copy, patch removed by its installer, DLL, four ini files, `LoadMenu.lua`, `auto` (20) and
+`auto\prev` (39) equal by SHA-256, `provision.py verify` rc 0. Logs and pictures: `C:/c5-64bit-work/5944/run/`; the readout's lines:
+`server/evidence/5944/readout-20261222.txt`; how to run it: `../06-tooling-and-workflows/runbook.md` 3.5s.

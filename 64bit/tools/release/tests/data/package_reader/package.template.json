@@ -1,0 +1,106 @@
+{
+  "a_field_of_a_later_format": {"the reader": "ignores it"},
+  "file_changes": [
+    {
+      "modpack_ui_copy": "LoadScreen.xml",
+      "path": "(2) Vox Populi\\LUA\\LoadScreen.xml",
+      "root": "mods",
+      "sha256_after": "@sha256:vpfix/(2) Vox Populi/LUA/LoadScreen.xml",
+      "sha256_before": "@sha256:vp/(2) Vox Populi/LUA/LoadScreen.xml",
+      "why": "#13841",
+      "zip": "vpfix/(2) Vox Populi/LUA/LoadScreen.xml"
+    },
+    {
+      "modpack_ui_copy": null,
+      "path": "UI_bc1\\GameSetup\\PopulateUniques.lua",
+      "root": "game_dlc",
+      "sha256_after": "@sha256:vpfix/UI_bc1/GameSetup/PopulateUniques.lua",
+      "sha256_before": "@sha256:vp/UI_bc1/GameSetup/PopulateUniques.lua",
+      "why": "#13809",
+      "zip": "vpfix/UI_bc1/GameSetup/PopulateUniques.lua"
+    },
+    {
+      "modpack_ui_copy": null,
+      "path": "VPUI\\FrontEnd\\LoadMenu.lua",
+      "root": "game_dlc",
+      "sha256_after": "@sha256:vpfix/VPUI/FrontEnd/LoadMenu.lua",
+      "sha256_before": null,
+      "why": "#13809",
+      "zip": "vpfix/VPUI/FrontEnd/LoadMenu.lua"
+    },
+    {
+      "modpack_ui_copy": null,
+      "path": "VPUI_tips_en_us.xml",
+      "root": "mygames_text",
+      "sha256_after": "@sha256:vpfix/VPUI Text/VPUI_tips_en_us.xml",
+      "sha256_before": "@sha256:vp/VPUI Text/VPUI_tips_en_us.xml",
+      "why": "own: the tips name the patch's options",
+      "zip": "vpfix/VPUI Text/VPUI_tips_en_us.xml"
+    }
+  ],
+  "format": 1,
+  "links": {
+    "issues": "https://github.com/VoxPopuliTeam/VP64/issues",
+    "releases": "https://github.com/VoxPopuliTeam/VP64/releases"
+  },
+  "needs_reader": 1,
+  "options": [
+    {"category": 0, "default": -1, "help": "synthetic", "id": 0, "key": "BakedTileCameraRadius", "kind": "int",
+     "main_switch": false, "max": 128, "min": -1, "needs": null, "parent": null, "section": "Renderer", "shipped": -1,
+     "title": "Baked tile radius", "values": [[-1, -1, "whole map"], [0, 128, "rings"]]},
+    {"category": 0, "default": 0, "help": "synthetic", "id": 1, "key": "ServerRenderer", "kind": "bool",
+     "main_switch": true, "max": 1, "min": 0, "needs": null, "parent": null, "section": "Renderer", "shipped": 1,
+     "title": "Server renderer", "values": []},
+    {"category": 2, "default": 0, "help": "synthetic", "id": 2, "key": "HiddenEmbarks", "kind": "bool",
+     "main_switch": false, "max": 1, "min": 0, "needs": null, "parent": null, "section": "Extras", "shipped": 1,
+     "title": "Hidden embarks", "values": []},
+    {"category": 0, "default": "[VP64] ", "help": "synthetic", "id": 3, "key": "ChatPrefix", "kind": "text",
+     "main_switch": false, "max": 1, "min": 0, "needs": null, "parent": null, "section": "Interface",
+     "shipped": "[VP64] ", "title": "Chat prefix", "values": []},
+    {"category": 0, "default": 0, "help": "synthetic", "id": 4, "key": "NewKind", "kind": "a kind of a later reader",
+     "main_switch": false, "max": 3, "min": 0, "needs": null, "parent": null, "section": "Interface", "shipped": 0,
+     "title": "Unknown kind", "values": []}
+  ],
+  "options_live": false,
+  "packages": [
+    {
+      "asset": "VP64-Package-0.1t5723-for-VP5.5.1-std.zip",
+      "files": "@files:std",
+      "profdata": null,
+      "replaces": "CvGameCore_Expansion2.dll",
+      "sha256": "@zipsha256:std",
+      "size": "@zipsize:std",
+      "variant": "std",
+      "x86_dll_kept_as": "CvGameCore_Expansion2_x86.dll",
+      "x86_dlls": ["@sha256:vp/std/CvGameCore_Expansion2.dll"]
+    },
+    {
+      "a_package_field_of_a_later_format": 7,
+      "asset": "VP64-Package-0.1t5723-for-VP5.5.1-m43.zip",
+      "files": "@files:m43",
+      "profdata": null,
+      "replaces": "CvGameCore_Expansion2.dll",
+      "sha256": "@zipsha256:m43",
+      "size": "@zipsize:m43",
+      "variant": "m43",
+      "x86_dll_kept_as": "CvGameCore_Expansion2_x86.dll",
+      "x86_dlls": ["@sha256:vp/m43/CvGameCore_Expansion2.dll"]
+    }
+  ],
+  "release": {
+    "installer": {"asset": "VP64-Patch-0.1t5723-for-VP5.5.1.exe", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "size": 0},
+    "label": "0.1t5723",
+    "shell_config": "i3",
+    "source": null,
+    "test_build": true,
+    "vp_link": "https://github.com/VoxPopuliTeam/Vox-Populi/releases/tag/Release-5.5.1",
+    "vp_release": "Release-5.5.1",
+    "vp_version": "5.5.1"
+  },
+  "requires": {"exe_builds": [], "min_vc_runtime": "14.43.34808"},
+  "switch": {
+    "config_ini": {"former": [], "on": {}, "section": "DisableSystems"},
+    "vp64options_ini": {},
+    "vpproxy_ini": {"off": ["mode=off"], "on": ["mode=on"]}
+  }
+}

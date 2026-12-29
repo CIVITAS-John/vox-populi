@@ -56,6 +56,17 @@ uint8_t ArtTypeFromDll(int v, bool* outside = nullptr);
 // outside the table: false (counted in Counters2::badIndex).
 bool UpdatePlot(uint32_t index, uint32_t mask, const PlotRecord& v);
 
+// Ticket 5891 (server-host.md 22.7): a new game (ICvGame1::Init: the map script's plot writes) or a load began, so the
+// published table is the previous game's until the next snapshot. From the mark until a snapshot that began after it
+// ends, UpdatePlot outside a snapshot acts as before a first table (layout fields kept per index in the pending set and
+// applied by EndSnapshot; getter fields dropped, counted staleDropped; no record and no changedPlots change), SetPlot
+// outside a snapshot is dropped, and BeginSnapshot carries no layout field over from the stale table. The readers
+// (CopyPlots, GetPlot, Drain) keep the last published table. Nothing else clears the mark: the remote feed's
+// AtLeaveUpdate takes a snapshot while TableStale() (one per mark), so a game whose load snapshot never came still gets
+// one at its first Update. Disabled: no-op.
+void MarkTableStale();
+bool TableStale();
+
 // One record of the current table (false: no table, or index outside it).
 bool GetPlot(uint32_t index, PlotRecord& out);
 
@@ -72,6 +83,11 @@ struct Counters2
 	uint64_t pendingApplied;     // ... applied by an EndSnapshot
 	uint64_t pendingDropped;     // ... dropped because the table had no such index, or past the pending cap
 	uint64_t badIndex;           // UpdatePlot / SetPlot with an index outside the table
+	// ---- ticket 5891: the stale mark (MarkTableStale) ----
+	uint64_t staleMarks;         // MarkTableStale calls (feed enabled)
+	uint64_t staleDropped;       // getter writes (UpdatePlot's non-layout fields, SetPlot) dropped while stale
+	uint64_t staleCarrySkipped;  // snapshots begun on a stale table (no layout carried over)
+	uint64_t staleCleared;       // snapshots that ended the mark
 	// ---- issue 4452 (epic 0375): the unit writers (srv_feed.h PushUnit ...); 0 while the units are off ----
 	uint64_t unitEvents;         // unit-epic events offered (kinds 11-33, kept or dropped)
 	uint64_t droppedUnit;        // ... of them dropped (queue cap or a full side table): the allocator is out of step

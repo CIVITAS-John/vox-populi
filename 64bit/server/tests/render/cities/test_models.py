@@ -26,7 +26,17 @@ CASES = ["reader_accepts", "reader_refusals", "reader_torn", "set_build", "set_p
          "geom_keep_bound", "scene_geom_keep",   # ticket 0791
          "r5_cpu_passed",   # ticket 0845
          "store_index_cells", "store_index_equal", "store_index_visits",   # ticket 5555
+         "poll_job_rules", "scene_poll_job",   # ticket 5708
          "selftest_fail"]
+CASES += ["live_handover_lookup", "live_database_wish_kept", "live_handover_rule", "live_handover_idle", "live_mode_switch",
+          "live_store_forget", "live_scene_switch", "live_scene_switch_before", "live_scene_quick", "live_scene_poll_job",
+          "live_scene_no_switch", "live_scene_load", "live_check_records", "live_check_scene",
+          "live_handover_stall", "live_tap_obeyed"]   # ticket 5728 (models_live_cases.h)
+CASES += ["next_word_flags", "next_word_store", "next_word_scene", "next_word_check"]   # ticket 5774 (models_next_cases.h)
+CASES += ["scene_bad_draw_no_hold"]   # ticket 5857 (models_bad_draw_case.h)
+CASES += ["early_begun_before_load", "early_tables_change", "early_stop", "early_load_meanwhile", "early_failures",
+          "early_takeover", "early_recorded_tables"]   # ticket 5948 (models_early_cases.h)
+CASES += ["store_no_box_incomplete", "scene_no_box_incomplete"]   # ticket 5979 (models_incomplete_cases.h)
 EXPECT_FAIL = {"selftest_fail"}
 
 

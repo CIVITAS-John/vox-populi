@@ -2,7 +2,9 @@
 // a unit type whose DATABASE has no art (a mod clash the 32-bit game starts with) does not end the game at load; it is
 // named in one LOUD line and listed in full; a missing art row is drawn with the Spearman's art, as the EXE draws it
 // (none without a Spearman row), a row without members (NoMembers) is not drawn. A row the database HAS that
-// fails (a model in no package: ModelNotFound) keeps D125's route (exit 5). Written 2026-12-01 for this repository
+// fails (a model in no package: ModelNotFound) kept D125's route (exit 5) until ticket 5859 (2026-12-20, D377): it is left
+// out (not drawn) with one LOUD line; D125's route stays for at least 8 such rows that are more than half of the rows
+// with art, and for every row with art failing (a broken install or reader). Written 2026-12-01 for this repository
 // (GPL-3.0-or-later). Build: build_units_tests.py (target test_units_missing_art.exe); run: run_units_missing_art_test.py.
 //
 //   test_units_missing_art.exe [case ...]    every case (or the named ones); "CASE <name> PASS|FAIL <why>" per case
@@ -584,9 +586,11 @@ bool CaseManyMissingNamedAndListed()
 	return true;
 }
 
-// A row the database HAS whose model is in no package: D125's route as before (exit 5, the row named), even beside a
-// missing row (which is still named LOUD first).
-bool CaseBrokenRowStillFatal()
+// Ticket 5859 (D377): a row the database HAS whose model is in no package (a mod's slip) is left out, not the game's end:
+// the pre-check passes, one LOUD line names the row and its fault, the row is listed; beside it a missing row is still
+// named LOUD (5080). A frame with the warrior and a unit of the broken type draws the warrior and refuses the other (once
+// per type and code, as prepare refuses any unit whose row failed); no fatal. Before 5859: D125's route (exit 5).
+bool CaseBrokenRowLeftOut()
 {
 	DbSpec sp;
 	AddBrokenRow(sp, "9", "UNIT_BROKEN");
@@ -594,14 +598,142 @@ bool CaseBrokenRowStillFatal()
 	Host h(sp);
 	h.precheck();
 	std::string why;
-	EXPECT(h.u->failed(why) && !h.probe->precheckPassed());
-	EXPECT(why.find("pre-check: 1 of ") != std::string::npos && why.find("art rows failed: UNIT_BROKEN") != std::string::npos);
-	EXPECT(why.find("ModelNotFound") != std::string::npos);
-	EXPECT(LogCount("LOUD: units: PrecheckFailed: pre-check: 1 of ") == 1);
+	EXPECT(!h.u->failed(why) && h.probe->precheckPassed());
+	EXPECT(h.probe->core().counters().byStatus[(int)Status::kPrecheckFailed] == 0);
+	EXPECT(LogCount("LOUD: units: PrecheckFailed") == 0);
 	EXPECT(LogCount("LOUD: units: pre-check: 1 unit types have no art in the game's database") == 1);
-	EXPECT(LogCount("art rows, 1 failed, 1 types without art in the database (1 rows not drawn)") == 1);
+	EXPECT(LogCount("art rows, 1 failed and left out, 1 types without art in the database (1 rows not drawn)") == 1);
+	EXPECT(LogCount("LOUD: units: pre-check: 1 art rows failed and are left out") == 1);
+	const std::string loud = LogLine("LOUD: units: pre-check: 1 art rows failed and are left out");
+	EXPECT(loud.find("the game goes on") != std::string::npos);
+	EXPECT(loud.find("UNIT_BROKEN (ART_DEF_BROKEN_NO_MODEL, style '") != std::string::npos);
+	EXPECT(loud.find("ModelNotFound") != std::string::npos && loud.find(" more") == std::string::npos);
+	EXPECT(loud.find("(ticket 5859)") != std::string::npos);
+	EXPECT(LogCount("units: pre-check: left out: UNIT_BROKEN ART_DEF_BROKEN_NO_MODEL style '") == 1);
+	// the frame: the warrior (0, 1001) at plot (2, 2) and a UNIT_BROKEN (0, 1002) beside it
+	h.port.units = {Rec(0, 1001, 7, 2 * 10 + 2), Rec(0, 1002, 9, 2 * 10 + 3)};
+	SrvFeed::Batch b;
+	b.events = {Created(1, 0, 1001, 7, 22), Created(2, 0, 1002, 9, 23)};
+	b.width = 10;
+	b.height = 8;
+	h.u->feed(b);
+	h.u->setDevice(g_dev);
+	Target t;
+	const c5r::heightfield::HeightGrid g = Grid();
+	float cx = 0, cy = 0;
+	EXPECT(cu::plotCentre(g, 2, 2, cx, cy).ok());
+	const UnitsCamera cam = LookAt(cx, cy);
+	h.u->drawScene(g_ctx, t.rtv, t.dsv, t.w, t.h, cam, &g);
+	h.u->drawScene(g_ctx, t.rtv, t.dsv, t.w, t.h, cam, &g);
+	EXPECT(h.probe->lastBuilt().copies[1].units.size() == 2);
+	EXPECT(h.probe->core().counters().drawnUnits == 2);   // the warrior, once per frame
+	EXPECT(t.covered() > 50);
+	EXPECT(h.probe->core().counters().byStatus[(int)Status::kUnitRefused] == 2);
+	EXPECT(LogCount("LOUD: units: UnitRefused: unit (0, 1002) UNIT_BROKEN: ModelNotFound") == 1);
+	EXPECT(!h.u->failed(why) && h.u->ready());
 	RunFatalStep(h);
-	EXPECT(g_fatalCalls == 1 && g_fatalCode == 5 && g_fatalWhy.find("art rows failed: UNIT_BROKEN") != std::string::npos);
+	EXPECT(g_fatalCalls == 0);
+	return true;
+}
+
+// Ticket 5859: seven broken rows beside two good ones: one LOUD line names the first five and "2 more"; all seven listed.
+bool CaseBrokenRowsNamedAndListed()
+{
+	DbSpec sp;
+	const char* types[] = {"UNIT_BA", "UNIT_BB", "UNIT_BC", "UNIT_BD", "UNIT_BE", "UNIT_BF", "UNIT_BG"};
+	for(int i = 0; i < 7; ++i)
+		AddBrokenRow(sp, std::to_string(20 + i), types[i]);
+	Host h(sp);
+	h.precheck();
+	std::string why;
+	EXPECT(!h.u->failed(why) && h.probe->precheckPassed());
+	EXPECT(LogCount("LOUD: units: pre-check: ") == 1);
+	const std::string loud = LogLine("LOUD: units: pre-check: 7 art rows failed and are left out");
+	EXPECT(!loud.empty());
+	for(int i = 0; i < 5; ++i)
+		EXPECT(loud.find(std::string(types[i]) + " (ART_DEF_" + (types[i] + 5) + "_NO_MODEL") != std::string::npos);
+	EXPECT(loud.find("UNIT_BF") == std::string::npos && loud.find("; and 2 more; all listed below") != std::string::npos);
+	for(int i = 0; i < 7; ++i)
+		EXPECT(LogCount(std::string("units: pre-check: left out: ") + types[i] + " ") == 1);
+	EXPECT(LogCount("9 art rows, 7 failed and left out, 0 warnings") == 1);
+	RunFatalStep(h);
+	EXPECT(g_fatalCalls == 0);
+	return true;
+}
+
+// Extra unit types drawn with the warrior's art row: one more good entry each (an entry is a distinct type and art row)
+void AddGoodRows(DbSpec& sp, int n)
+{
+	for(int i = 0; i < n; ++i)
+		sp.units.push_back({std::to_string(40 + i), "UNIT_GOOD" + std::to_string(i), "ART_DEF_UNIT__WARRIOR", "0", "0"});
+}
+
+// Ticket 5859, the bound: at least 8 broken rows and more than half of the rows with art is a broken install or reader,
+// not a mod's slip: D125's route (exit 5) as before 5859. Exactly half (8 of 16) is still left out.
+bool CaseBrokenRowsMostFatal()
+{
+	{
+		DbSpec sp;   // 8 broken, 2 good: 8 of 10
+		for(int i = 0; i < 8; ++i)
+			AddBrokenRow(sp, std::to_string(20 + i), "UNIT_B" + std::to_string(i));
+		Host h(sp);
+		h.precheck();
+		std::string why;
+		EXPECT(h.u->failed(why) && !h.probe->precheckPassed());
+		EXPECT(why.find("pre-check: 8 of 10 art rows failed: UNIT_B0") != std::string::npos);
+		EXPECT(why.find("ModelNotFound") != std::string::npos && why.find("ticket 5859") != std::string::npos);
+		EXPECT(LogCount("LOUD: units: PrecheckFailed: pre-check: 8 of 10 ") == 1);
+		EXPECT(LogCount("failed and are left out") == 0);
+		RunFatalStep(h);
+		EXPECT(g_fatalCalls == 1 && g_fatalCode == 5 && g_fatalWhy.find("art rows failed: UNIT_B0") != std::string::npos);
+	}
+	{
+		g_log.clear();
+		DbSpec sp;   // 8 broken, 8 good: exactly half, left out
+		for(int i = 0; i < 8; ++i)
+			AddBrokenRow(sp, std::to_string(20 + i), "UNIT_B" + std::to_string(i));
+		AddGoodRows(sp, 6);
+		Host h(sp);
+		h.precheck();
+		std::string why;
+		EXPECT(!h.u->failed(why) && h.probe->precheckPassed());
+		EXPECT(LogCount("16 art rows, 8 failed and left out") == 1);
+		EXPECT(LogCount("LOUD: units: pre-check: 8 art rows failed and are left out") == 1);
+		RunFatalStep(h);
+		EXPECT(g_fatalCalls == 0);
+	}
+	{
+		g_log.clear();
+		DbSpec sp;   // 9 broken, 8 good: more than half
+		for(int i = 0; i < 9; ++i)
+			AddBrokenRow(sp, std::to_string(20 + i), "UNIT_B" + std::to_string(i));
+		AddGoodRows(sp, 6);
+		Host h(sp);
+		h.precheck();
+		std::string why;
+		EXPECT(h.u->failed(why) && why.find("pre-check: 9 of 17 art rows failed") != std::string::npos);
+		RunFatalStep(h);
+		EXPECT(g_fatalCalls == 1 && g_fatalCode == 5);
+	}
+	return true;
+}
+
+// Ticket 5859: every row the database has art for fails (here the only one; the fixture's two lack art): no unit could be
+// drawn, a broken read, not one bad row: D125's route.
+bool CaseEveryRowBrokenFatal()
+{
+	DbSpec sp;
+	sp.noFixtureArt = true;
+	AddBrokenRow(sp, "9", "UNIT_BROKEN");
+	Host h(sp);
+	h.precheck();
+	std::string why;
+	EXPECT(h.u->failed(why) && !h.probe->precheckPassed());
+	EXPECT(why.find("pre-check: 1 of 3 art rows failed: UNIT_BROKEN") != std::string::npos);
+	EXPECT(why.find("every art row the database has") != std::string::npos);
+	EXPECT(LogCount("failed and are left out") == 0);
+	RunFatalStep(h);
+	EXPECT(g_fatalCalls == 1 && g_fatalCode == 5);
 	return true;
 }
 
@@ -631,7 +763,10 @@ const Case kCases[] = {
     {"missing_row_drawn_as_spearman", CaseMissingRowDrawnAsSpearman},
     {"missing_members_continues", CaseMissingMembersContinues},
     {"many_missing_named_and_listed", CaseManyMissingNamedAndListed},
-    {"broken_row_still_fatal", CaseBrokenRowStillFatal},
+    {"broken_row_left_out", CaseBrokenRowLeftOut},
+    {"broken_rows_named_and_listed", CaseBrokenRowsNamedAndListed},
+    {"broken_rows_most_fatal", CaseBrokenRowsMostFatal},
+    {"every_row_broken_fatal", CaseEveryRowBrokenFatal},
     {"no_art_at_all_fatal", CaseNoArtAtAllFatal},
 };
 

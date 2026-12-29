@@ -41,6 +41,8 @@ SRC = MODULE_SRC + [HERE / 'test_extras.cpp']
 ROADS_TEST_SRC = MODULE_SRC + [REPO / 'server' / 'src' / 'render' / 'srv_cut_tap.cpp',   # the cut overlay (MC #7664)
                                 REPO / 'server' / 'src' / 'render' / 'srv_decal_tap.cpp',   # 4934 W1: the reader's queue under the hold
                                 REPO / 'server' / 'tests' / 'render' / 'test_roads_producer.cpp']
+# ticket 5850: the margin columns of a map that does not wrap (roads, the stock route clear, the footprint)
+MARGIN_TEST_SRC = ROADS_TEST_SRC[:-1] + [REPO / 'server' / 'tests' / 'render' / 'test_map_margin_5850.cpp']
 INCLUDES = [REPO / 'server' / 'src', REPO / 'render' / 'include', REPO / 'options' / 'include',
             REPO / 'shell' / 'common']   # ticket 4934: srv_cut_tap.cpp's srv_render_common.h includes shell_shared.h
 LIBS = ['d3d11.lib', 'dxgi.lib', 'd3dcompiler.lib', 'windowscodecs.lib', 'ole32.lib', 'kernel32.lib']
@@ -110,7 +112,8 @@ def asan(out):
     (out / 'asan-obj').mkdir(exist_ok=True)
     for exe, srcs, fl, libs in (('asan_canary.exe', [out / 'asan_canary.cpp'], ['/nologo', '/Zi', '/Od', '/fsanitize=address'], []),
                                 ('test_extras_asan.exe', SRC, flags, LIBS),
-                                ('test_roads_producer_asan.exe', ROADS_TEST_SRC, flags, LIBS)):   # ticket 4934
+                                ('test_roads_producer_asan.exe', ROADS_TEST_SRC, flags, LIBS),   # ticket 4934
+                                ('test_map_margin_5850_asan.exe', MARGIN_TEST_SRC, flags, LIBS)):   # ticket 5850
         cmd = [cl] + fl + [str(s) for s in srcs] + ['/Fe' + str(out / exe), '/Fo' + str(out / 'asan-obj') + '\\',
                                                       '/Fd' + str(out / (exe + '.pdb'))] + (['/link'] + libs if libs else [])
         cp = run(cmd, cwd=str(out), env=env)
@@ -144,6 +147,13 @@ def asan(out):
         print(f'run_extras_test: FAIL: ASan road producer tests exit {cp.returncode}')
         return 1
     print('asan road producer tests: OK (exit 0, no AddressSanitizer report)')
+    cp = run(memcap + [out / 'test_map_margin_5850_asan.exe'], cwd=str(out), env=env)   # ticket 5850
+    text = cp.stdout + cp.stderr
+    print(text.rstrip()[-4000:])
+    if cp.returncode != 0 or 'AddressSanitizer' in text or ' 0 failed' not in text:
+        print(f'run_extras_test: FAIL: ASan map margin tests exit {cp.returncode}')
+        return 1
+    print('asan map margin tests: OK (exit 0, no AddressSanitizer report)')
     return 0
 
 
@@ -186,6 +196,14 @@ def main():
     print(cp.stdout.rstrip()[-6000:])
     (out / 'roads-output.txt').write_text(cp.stdout, encoding='utf-8')
     fails += check('road producer tests', cp.returncode == 0 and ' 0 failed' in cp.stdout and 'FAIL' not in cp.stdout,
+                   f'exit {cp.returncode}')
+    # 2c. ticket 5850: a map that does not wrap (server/tests/render/test_map_margin_5850.cpp)
+    if not build_clang(x64build, env, out, 'test_map_margin_5850.exe', srcs=MARGIN_TEST_SRC):
+        return 2
+    cp = run([out / 'test_map_margin_5850.exe'], cwd=str(out), env=env)
+    print(cp.stdout.rstrip()[-6000:])
+    (out / 'margin-output.txt').write_text(cp.stdout, encoding='utf-8')
+    fails += check('map margin tests (5850)', cp.returncode == 0 and ' 0 failed' in cp.stdout and 'FAIL' not in cp.stdout,
                    f'exit {cp.returncode}')
     # 3. ASan
     if a.asan:

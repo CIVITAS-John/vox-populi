@@ -20,6 +20,7 @@
 #include "ring_common.h"   // ticket 0943: ring::UnderWine (ntdll's wine_get_version), the frame hand-over's Wine probe
 #include "fork_programs.h"   // ticket 4788: the Fork programs (the particle tap's group)
 #include "particle_tap.h"
+#include "lk_hung.h"   // ticket 5889: the control tick's own thaw (Thaw, AgeFrom)
 
 #pragma comment(lib, "bcrypt.lib")
 
@@ -282,6 +283,17 @@ struct UfOpenMap { void* res; void* data; uint32_t bytes; void* real; uint32_t s
 struct MList;
 
 // per-context tracking and counters (one writer per context: the thread that records on it)
+// Ticket 6013: the parts of a timed model draw (ticks of the clock, uint32: a second's difference is far below 2^32). They
+// add up to IDT_ALL exactly; each holds one clock read's cost, which IDT_NULL measures in place (two reads one after the
+// other, nothing between): a part's own time is its ticks less IDT_NULL's, the draw's less seven times that (a draw without
+// the timer has one read in its draw_ms). IDT_SAME* are the parts of the draws that bind what the model draw before them in the
+// same list bound (index buffer, vertex buffer 0, five views): the only identities a memo could answer
+enum { IDT_N, IDT_VOID,                    // draws timed to the end; timed draws that never got to a key (no depth view)
+	IDT_ALL, IDT_TARGET, IDT_NULL, IDT_ASK, IDT_IDENT, IDT_SET, IDT_REST, IDT_RELEASE,
+	IDT_CMP, IDT_SAME, IDT_SAME_IDENT, IDT_SAME_ALL,   // compared with the draw before; equal; the equal ones' IDENT and ALL
+	IDT_COUNT };
+struct IdentBind { void* obj[7]; uint32_t fmt, ibOff, stride, off, gen; };   // compared by address, never dereferenced
+
 struct UfCtx
 {
 	void* volatile ctx;
@@ -298,6 +310,10 @@ struct UfCtx
 	UfOpenMap om[4];                           // open maps of buffers the tap copies at Unmap
 	MList* list;                               // deferred: the records of the list being recorded (null until the first)
 	void* lastRtv; void* lastDsv; uint32_t lastTarget[6]; int lastTargetOk;   // the target cache (RTV/DSV desc)
+	// ---- ticket 6013 (written only while model_identity_timer is on) ----
+	volatile uint32_t idt[IDT_COUNT];
+	uint32_t idtTick; int idtBindOk;           // model draws counted for the sampling; idtBind holds the draw before the next timed one
+	IdentBind idtBind;
 };
 static const int kCtx = 64;
 static UfCtx g_ctxs[kCtx];
@@ -322,7 +338,26 @@ static uint32_t g_framesSet, g_framesDrop, g_presents;
 static uint32_t g_framesMaskDrop;            // ticket 4785: Presents whose latch drops the mask pairs
 static uint32_t g_lastLatched = 0xFFFFFFFFu;
 static int g_lastReason = -1, g_lastMode = -1;
-static uint32_t g_clearedByTick;
+static volatile LONG g_clearedByTick;      // ticket 5889: latches the control tick cleared (any bit); "cleared_by_tick"
+// ---- ticket 5889 (5886's design A): what a latch relies on, for UnitFilter_ControlTick (unit_filter.h) ----
+static volatile LONG g_premSeq;              // UnitFilter_PremiseEnded calls (condition 2)
+static const char* volatile g_premWhy = "";  // the last one's reason (a static text)
+static volatile LONG g_latchPremSeq;         // g_premSeq at the last latch
+static volatile LONG g_latchCompositeOn, g_latchMode, g_latchModelMode, g_latchHookModels, g_latchHookUnits;   // condition 3
+static VPShellHeader* volatile g_lvHdr;       // condition 4: the liveness inputs of the last latch (the composite's mappings)
+static const VPFrameServer* volatile g_lvFrameSrv;
+static volatile LONG g_lvRing, g_lvStaleMs;
+// control thread only
+static lkhung::Thaw g_tickThaw;               // the control thread's own thaws (a gap of over 1 s between two ticks)
+static uint32_t g_tickDraws;                  // condition 1: the draw counters at the last tick
+static LONGLONG g_tickLatch;                  // the latch seen at the last tick
+static int g_tickDrawRun;                     // ticks in a row whose counters moved with no latch between
+static LONGLONG g_keptLatch;                  // the last latch the tick kept (one count and line per latch)
+static int g_keptLines;                       // kept lines logged (at most 20 per process)
+static volatile LONG g_keptByTick;            // latches the tick kept at least once; "kept_by_tick"
+enum { TCW_NONE, TCW_DRAWING, TCW_PREMISE, TCW_SWITCHED, TCW_SERVER };
+static volatile LONG g_tickClearWhy;          // the last clear's TCW_* ("tick_clear")
+static volatile LONG g_tickClearLive;         // its liveness reason (TCW_SERVER)
 static uint32_t g_framesUnable;             // Presents whose latch asked for drops while the filter could not drop (LOUD once)
 static bool g_unableLogged;
 static char g_unableWhy[400];               // why path 2 marked nothing (for that LOUD line)
@@ -335,6 +370,7 @@ enum { MFF_NONE, MFF_DRAW, MFF_MAP, MFF_CREATE, MFF_PRESENT, MFF_EXECUTE };
 static int g_mfault;
 static volatile LONG g_mfaultFired;
 static bool g_mSetAll;                      // model_filter_set=all (TEST ONLY)
+static bool g_holdTestFull, g_holdTestStale; // model_hold_test (TEST ONLY): full = no key gets an entry in the hold table; stale_def = the shaders read back on a deferred context never match
 // ticket 4879, model_geom_test (TEST ONLY): "full" = the geometry section never has room; "oversize:<bytes>" = a buffer
 // over <bytes> is refused as oversize (the product's bound is VPSHELL_MODELGEOM_MAX_BUFFER); "changed" = every copy reads
 // as differing from its creation hash (the refusal of a write after the hash); ticket 0597: "bytes:<n>" = the section's
@@ -351,8 +387,10 @@ static volatile LONG g_moff;               // the model filter is off for the pr
 static volatile LONG g_moffReason;          // VPFILTER_R_* / VPMFILTER_R_* of the first turn-off
 static char g_moffWhy[256];
 static const char* g_mpath2 = "pending";    // pending | not-run | resolved | refused
-static char g_mUnableWhy[400];
-static volatile LONG g_mDropBits;           // this frame: the bits whose draws may be dropped (VPMODE_CITIES | VPMODE_LANDMARKS)
+static char g_mUnableWhy[400];              // why model path 2 marked nothing: the latch's LOUD text for the path 2 reasons only
+static char g_mTapWhy[400];                 // ticket 5663: the first TapFail's why ("the tap failed (...)"), for the latch's LOUD text
+static volatile LONG g_mDropBits;          // this frame: the bits whose draws may be dropped (VPMODE_CITIES | VPMODE_LANDMARKS)
+static volatile LONG g_mClearedBits;       // ticket 5728: the drop bits UnitFilter_ControlTick cleared since the last Present (the tap header's mark)
 static volatile LONG g_mTapBits;            // this frame: the bits whose draws are tapped (drop bits, the server's want bits)
 static volatile LONG g_mTapAll;             // model_tap_passed (TEST ONLY)
 static int g_mapCache = 1;                  // ticket 0719, model_map_cache: 0 direct, 1 cached, 2 cached and verified (TEST ONLY)
@@ -380,7 +418,7 @@ static uint32_t g_setTestGen;
 static int g_mergeAsync = 1;
 static char g_mergeAsyncNote[128];
 static char g_mapCacheNote[96];             // ticket 0719: a CONFIG ERROR line for a bad value (logged at the first Present)
-static int g_mHold = 1;                     // ticket 0788: 1 the hold of a newly droppable key (HoldSeenBefore); 0 by C5_SHELL_MODEL_HOLD=0 (diagnostic)
+static int g_mHold = 1;                     // ticket 0788: 1 the hold of a newly droppable key (HoldNote); 0 by C5_SHELL_MODEL_HOLD=0 (diagnostic)
 // ticket 0758: how OnUnmap reads a cached map's tail from the driver's pointer (tail_read.h TAILREAD_*), chosen once at the
 // init: the CPU's best (TailReadLevel) by default; model_tail_stream (TEST ONLY) = 0 (memcpy), sse41 or avx2 (at most the
 // CPU's best), verify (the CPU's best, and every tail run read again with memcpy and compared: tail_diff)
@@ -424,6 +462,7 @@ static char g_directWineNote[96];           // ticket 0943: a CONFIG ERROR line 
 // WRITE_NO_OVERWRITE and WRITE maps stay direct (streaming loads where write-combined): their unwritten bytes may be in use
 // by the GPU, so a staging would first need the driver's bytes (the read this avoids).
 static int g_capStage;
+static volatile LONG g_capStageNext = -1;   // ticket 5670: a live change of model_capture_staging, taken at the next Present
 static char g_capStageNote[96];             // ticket 0925: a CONFIG ERROR line for a bad value (logged at the first Present)
 // ticket 5221 (fork #50), two TEST ONLY keys for the stand-in's race (unit_filter_host --race): model_test_copy_move=1 = every
 // Unmap copy moves the copy's memory to a fresh VirtualAlloc block and releases the old one (a read through a stale copy
@@ -432,6 +471,12 @@ static char g_capStageNote[96];             // ticket 0925: a CONFIG ERROR line 
 // counters (skin_pend_reads: those reads; copy_moves: the moves) are logged at the stats tick only while a key is set.
 static bool g_copyMove;
 static uint32_t g_readSpin;
+// Ticket 6013, model_identity_timer=<n> (log only; unset or 0 = off, the default): one model draw in n of each context is
+// timed by part, for the "modelfilter ident" lines (IDT_*): what share of draw_ms finds out which model a draw is. n is best
+// a prime (13), so that the samples walk through a frame's repeating draw order. Nothing but the clock is read for it: the
+// calls, their order, the records and the drops are those of an untimed draw
+static uint32_t g_identEvery;
+static char g_identNote[120];
 static volatile LONG g_copyMoves, g_skinPendReads;
 // ticket 5246: the model draws' target probes (a context's RTV/DSV changed): by GetResource (not the back buffer), answered
 // as the back buffer from the composite's record, and refused while that record was not ready (the draw passed)
@@ -658,6 +703,9 @@ static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*)
 	g_fault = !_wcsicmp(v, L"draw") ? UFF_DRAW : !_wcsicmp(v, L"set") ? UFF_SET : !_wcsicmp(v, L"create") ? UFF_CREATE : !_wcsicmp(v, L"present") ? UFF_PRESENT : UFF_NONE;
 	ReadKey(L"model_filter_set", v, 64);
 	g_mSetAll = !_wcsicmp(v, L"all");
+	ReadKey(L"model_hold_test", v, 64);   // ticket 5774 (TEST ONLY)
+	g_holdTestFull = !_wcsicmp(v, L"full");
+	g_holdTestStale = !_wcsicmp(v, L"stale_def");
 	ReadKey(L"model_geom_test", v, 64);
 	g_geomTestFull = !_wcsicmp(v, L"full");
 	g_geomTestChanged = !_wcsicmp(v, L"changed");
@@ -672,6 +720,14 @@ static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*)
 	ReadKey(L"model_test_read_spin", v, 64);
 	g_readSpin = (uint32_t)wcstoul(v, nullptr, 10);
 	if (g_readSpin > 1000000u) g_readSpin = 1000000u;
+	ReadKey(L"model_identity_timer", v, 64);   // ticket 6013 (see g_identEvery)
+	if (v[0])
+	{
+		wchar_t* end = nullptr;
+		const unsigned long x = wcstoul(v, &end, 10);
+		if (end == v || *end || v[0] == L'-' || x > 65536ul) _snprintf_s(g_identNote, _TRUNCATE, "CONFIG ERROR model_identity_timer='%ls' (0 to 65536): 0", v);
+		else g_identEvery = (uint32_t)x;
+	}
 	// ticket 0788 (see g_mHold): the environment variable C5_SHELL_MODEL_HOLD=0 alone turns the hold off (a diagnostic
 	// switch, no ini key: MC #16446)
 	v[0] = 0;
@@ -1209,8 +1265,9 @@ static void OnResourceWritten(ID3D11Resource* r)
 // ---- the Unmap copy: buffers a family draw read (marked at the draw), copied at each Unmap of a WRITE map ----
 // bytes: the buffer's size; need: the end of the part the family draws read so far (a high-water mark, only grows): an
 // Unmap copies [0, need + need/4 + 1 KB) of the buffer, at most its size (live load 1, 2026-11-18: copying whole
-// buffers read about 440 KB of upload memory per frame at about 158 MB/s, 2.8 ms per frame). A draw past the copy passes
-// (no_shadow) and raises the mark for the next frame: never a drop without its record.
+// buffers read about 440 KB of upload memory per frame at about 158 MB/s, 2.8 ms per frame). A draw past the copy raises
+// the mark for the next frame and reads the cached map's staging (ticket 5776, StageCovers); without one it passes
+// (no_shadow): never a drop without its record.
 // pal (ticket 5234): a skinned draw bound this buffer at VS t27 (model_palette_route=direct leaves its maps to the EXE)
 struct Interest { void* volatile res; uint32_t bytes; volatile LONG need; volatile LONG pal; };
 static const unsigned kInterest = 256;
@@ -1324,7 +1381,8 @@ struct Shadow { void* volatile res; volatile LONG ci; uint8_t* data; uint32_t by
 	uint32_t lastPages, lastMapBytes; uint8_t lastCached;   // verify diagnostics: the last Unmap's written pages, length, path
 	void* rgnRes; uint32_t rgnWc;      // ticket 0878: DirectIsWc's answer for this buffer (rgnRes == res: asked); ticket 0943:
 	                                   // bit 0 VirtualQuery flagged it, bit 1 it is read as write-combined (flagged or under Wine)
-	uint8_t* cst; uint32_t cstCap; };  // ticket 0925: a constant buffer's staging (64-byte aligned), forwarded whole
+	uint8_t* cst; uint32_t cstCap;     // ticket 0925: a constant buffer's staging (64-byte aligned), forwarded whole
+	uint32_t stageEnd; };              // ticket 5776: [0, stageEnd) of stage is what the last map of the buffer left (0: a direct map)
 static const unsigned kShadows = 1024;
 static Shadow g_sh[kShadows];
 static SRWLOCK g_shLock = SRWLOCK_INIT;
@@ -1333,7 +1391,22 @@ static SRWLOCK g_shLock = SRWLOCK_INIT;
 // immediate context's copy: PendingIds) holds it shared. Every other read of a copy is made on its own context's thread, or
 // at placement on the render thread (the immediate context's copies), and takes no lock.
 static SRWLOCK g_copyLock = SRWLOCK_INIT;
+// Ticket 5776: the staging (Shadow::stage) is freed only by StageEnsure, under the same lock: a deferred draw may read it too.
 static volatile LONG g_nSh, g_shFull, g_omFull, g_shNomem;
+// Ticket 5776: the copy ends at the draws' mark + 25 % + 1 KB, but the cached map's staging holds the whole buffer from its
+// Unmap to the next Map. A draw past the copy (the stream grew) reads the staging, so it has its record in the frame of the
+// growth; its mark makes the next copy long enough. No memory and no copy more than before; a direct map has no staging
+// (stageEnd 0): that draw passes, as before (no_shadow). g_stageReads counts the sources read so.
+static volatile LONG g_stageReads;
+static inline bool StageCovers(const Shadow* sh, uint64_t end) { return sh->stage && end <= sh->stageEnd; }
+// where bytes [0, end) of a buffer are read (the copy, else its staging); null: nowhere
+static const uint8_t* ShadowBase(const Shadow* sh, uint64_t end)
+{
+	if (end <= sh->bytes) return sh->data;
+	if (!StageCovers(sh, end)) return nullptr;
+	InterlockedIncrement(&g_stageReads);
+	return sh->stage;
+}
 static volatile LONGLONG g_copyBytes, g_copyQpc;
 static volatile LONG g_immCi = -1;          // the immediate context's slot
 
@@ -1522,13 +1595,19 @@ static bool StageEnsure(Shadow* sh, uint32_t size)
 	// stand-in, 2026-11-23: two pages "written outside a map" in the split case; harmless after DISCARD, but noise)
 	memset(p, 0, need);
 	ResetWriteWatch(p, need);
-	if (sh->stage)
+	uint8_t* const old = sh->stage;
+	const uint32_t oldCap = sh->stageCap;
+	AcquireSRWLockExclusive(&g_copyLock);   // ticket 5776: no deferred draw reads the old staging while it goes (PendingIds)
+	sh->stageEnd = 0;
+	sh->stage = p; sh->stageCap = need;
+	ReleaseSRWLockExclusive(&g_copyLock);
+	if (old)
 	{
-		VirtualFree(sh->stage, 0, MEM_RELEASE);
-		InterlockedExchangeAdd64(&g_stageBytes, -(LONGLONG)sh->stageCap);
+		VirtualFree(old, 0, MEM_RELEASE);
+		InterlockedExchangeAdd64(&g_stageBytes, -(LONGLONG)oldCap);
 	}
 	free(sh->pages);
-	sh->stage = p; sh->stageCap = need; sh->pages = pg;
+	sh->pages = pg;
 	InterlockedExchangeAdd64(&g_stageBytes, need);
 	return true;
 }
@@ -1696,6 +1775,7 @@ static void Forward(UfOpenMap& m)
 		}
 		sh->lastPages = (uint32_t)n;   // verify diagnostics (sh->pages holds them until the next forward)
 	}
+	sh->stageEnd = m.size;   // ticket 5776: the staging holds what this map wrote
 	InterlockedExchangeAdd64(&g_fwdBytes, (LONGLONG)fwd);
 	InterlockedExchangeAdd64(&g_unwrittenBytes, (LONGLONG)(m.bytes - written));
 	InterlockedExchangeAdd64(&g_fwdQpc, QpcNow() - t0);
@@ -1774,6 +1854,7 @@ static void OnUnmap(ID3D11DeviceContext* c, ID3D11Resource* r)
 		Shadow* sh = ShadowMake(r, SlotIndex(s));
 		if (sh)
 		{
+			if (m.data == driver) sh->stageEnd = 0;   // ticket 5776: a direct map: the EXE wrote past the staging
 			if (sh->cap < m.bytes || g_copyMove)
 			{
 				AcquireSRWLockExclusive(&g_copyLock);   // ticket 5221: no deferred draw reads this copy while it moves
@@ -1885,6 +1966,7 @@ struct MList
 	uint32_t* ht; uint32_t capht, nht;
 };
 
+static volatile LONG g_listGrows;            // ticket 5987: arrays made larger (the "modelfilter lists totals" line)
 static bool Grow(void** p, uint32_t* cap, uint32_t need, size_t elem)
 {
 	if (need <= *cap) return true;
@@ -1893,6 +1975,7 @@ static bool Grow(void** p, uint32_t* cap, uint32_t need, size_t elem)
 	void* q = realloc(*p, (size_t)nc * elem);
 	if (!q) return false;
 	*p = q; *cap = nc;
+	InterlockedIncrement(&g_listGrows);
 	return true;
 }
 
@@ -1927,6 +2010,38 @@ static void ListRecycle(MList* l)
 	ReleaseSRWLockExclusive(&g_listPoolLock);
 	if (!kept) ListFree(l);
 }
+// ticket 5987: the bytes of a list's arrays
+static uint64_t ListBytes(const MList* l)
+{
+	return (uint64_t)l->capd * sizeof(VPModelTapDraw) + (uint64_t)l->capr * 16 + (uint64_t)l->capref * sizeof(MRef) +
+	       (uint64_t)l->capk * sizeof(VPModelTapConst) + (uint64_t)l->capkh * 8 + (uint64_t)l->capht * 4;
+}
+static uint32_t g_poolFreed, g_poolFreedKb;   // render thread: lists freed at a new map and the KB of their arrays
+// Ticket 5987: the lists take turns, so every one meets a heavy frame in time and keeps its largest arrays (upstream-13810-terrain-memory.md
+// 9.5.4: up to 2 MB each, in the 32-bit process). At a new map all lists in the pool are freed and the next frames make new ones. Only
+// lists in the pool: one that a context records into, a command list carries or the worker reads is not there, so no reader loses
+// its arrays. Never in play: a list's turns differ in size, so a limit per list could free and grow arrays again and again there.
+static void ListPoolEmpty()
+{
+	MList* v[kListPool];
+	AcquireSRWLockExclusive(&g_listPoolLock);
+	const uint32_t n = g_listPoolN;
+	memcpy(v, g_listPool, n * sizeof(v[0]));
+	g_listPoolN = 0;
+	ReleaseSRWLockExclusive(&g_listPoolLock);
+	uint64_t bytes = 0;
+	for (uint32_t i = 0; i < n; ++i) { bytes += ListBytes(v[i]); ListFree(v[i]); }
+	g_poolFreed += n; g_poolFreedKb += (uint32_t)(bytes / 1024);
+}
+// the camera block's gridSeq changed: the composite counts it up when the EXE's map grid goes (the old map's end) and again when the
+// new one is there, both before the new map's first model draw; what the worker held at the first is in the pool at the second
+static void ListPoolAtNewMap(const VPShellHeader* hdr)
+{
+	static uint32_t s_gridSeq;
+	if (!hdr || VPSHELL_CAMERA(hdr)->gridSeq == s_gridSeq) return;
+	s_gridSeq = VPSHELL_CAMERA(hdr)->gridSeq;
+	ListPoolEmpty();
+}
 
 static int ListTarget(MList* l, const uint32_t t6[6])
 {
@@ -1959,36 +2074,66 @@ static uint32_t g_presentNo;
 // a droppable draw whose mesh key was not droppable in the frame before is passed once more (the EXE draws it) and
 // recorded with VPMTAP_DRAW_HELD; from the next frame on it is dropped, and the server draws the HELD record of the tap
 // it pairs then. Keys, not instances: an instance entering the EXE's cull under a key already dropped is 0709's keep.
-// The environment variable C5_SHELL_MODEL_HOLD=0 (diagnostic only, no ini key) restores the old rule (g_mHold).
-struct HoldEntry { uint64_t h; uint32_t last, prev; };   // the two newest Presents (frame numbers) the key was droppable in
+// Ticket 5774 (city-renderer.md 10.11): the hold alone left frames in which both sides drew a key, and rare ones in which neither
+// did: the server judged by the tap's old flags, and a draw without a record is seen by neither rule. Now the compositor
+// decides and says it. A key is the SERVER'S in frame P when, in frame P - 1, one of its draws was droppable and none of its
+// draws was lost (latched, in the set, but without a record, or passed because the bound shaders are not the tracked ones), and it is in P's set under P's latch. Then:
+// - the compositor drops every draw of it in P, one whose record is lost in P too (the server draws P from the tap of P - 1;
+//   the loss makes the key the game's in P + 1); every other draw is held or passed.
+//   A shader mismatch passes a draw always: in the first frame of one, while the key is still the server's, both draw it once;
+// - every record of a key that is NOT the server's in the next frame is published with VPMTAP_DRAW_EXE_NEXT (PubWrite), and
+//   the frame's header says that the rule is in force (VPMTAP_RULE_NEXT).
+// Both use HoldServers with the same frame number, set and latch, so the two sides cannot disagree.
+// The environment variable C5_SHELL_MODEL_HOLD=0 (diagnostic only, no ini key) restores the rule before 0788 (g_mHold): no
+// hold, no flag, no header bit.
+struct HoldEntry { uint64_t h; uint32_t last, prev, lost, lostPrev; };   // the two newest Presents (frame numbers) the key was droppable in; a draw of it was lost in
 static const uint32_t kHoldCap = 16384, kHoldProbe = 32;
 static HoldEntry g_hold[kHoldCap];
 static SRWLOCK g_holdLock = SRWLOCK_INIT;
-static volatile LONG g_holdFull;   // a key with no free entry in its probe range: dropped without a hold (the old rule)
+static volatile LONG g_holdFull;   // a key with no free entry in its probe range: it stays the game's (5774; was: dropped without a hold)
+static volatile LONG g_holdLost, g_dropNoRec, g_exeNext;   // ticket 5774: draws lost; of them dropped; records published with EXE_NEXT
 
-// The key hash h is droppable in this frame (g_presentNo); true when it was droppable in the frame before as well.
-static bool HoldSeenBefore(uint64_t h)
+enum HoldAns { HOLD_HOLD, HOLD_SERVERS, HOLD_FULL };
+
+static bool HoldIn(const HoldEntry& e, uint32_t frame) { return (e.last == frame || e.prev == frame) && e.lost != frame && e.lostPrev != frame; }
+
+// A draw of the key h in this frame (g_presentNo) that the set and the latch allow to be dropped: with its record (droppable),
+// or lost (no record, or passed for a shader mismatch). HOLD_SERVERS: the key is the server's in this frame, the draw is dropped.
+static HoldAns HoldNote(uint64_t h, bool lost)
 {
 	const uint32_t now = g_presentNo;
-	bool before = true;
+	HoldAns r = HOLD_HOLD;
 	AcquireSRWLockExclusive(&g_holdLock);
 	HoldEntry* hit = nullptr; HoldEntry* free_ = nullptr;
-	for (uint32_t i = (uint32_t)h & (kHoldCap - 1), n = 0; n < kHoldProbe; ++n, i = (i + 1) & (kHoldCap - 1))
+	for (uint32_t i = (uint32_t)h & (kHoldCap - 1), n = 0; n < kHoldProbe && !g_holdTestFull; ++n, i = (i + 1) & (kHoldCap - 1))
 	{
 		HoldEntry& e = g_hold[i];
 		if (e.h == h) { hit = &e; break; }
-		if (!free_ && (!e.h || now - e.last > 2)) free_ = &e;   // empty, or not droppable for two frames: reusable
+		if (!free_ && (!e.h || (now - e.last > 2 && now - e.lost > 2))) free_ = &e;   // empty, or not seen for two frames: reusable
 		if (!e.h) break;
 	}
-	if (hit)
-	{
-		before = hit->last + 1 == now || (hit->last == now && hit->prev + 1 == now);
-		if (hit->last != now) { hit->prev = hit->last; hit->last = now; }
-	}
-	else if (free_) { free_->h = h; free_->last = now; free_->prev = now - 3; before = false; }
-	else InterlockedIncrement(&g_holdFull);
+	if (hit) r = HoldIn(*hit, now - 1) ? HOLD_SERVERS : HOLD_HOLD;
+	else if (free_) { hit = free_; hit->h = h; hit->last = hit->prev = hit->lost = hit->lostPrev = now - 3; }
+	else { InterlockedIncrement(&g_holdFull); r = HOLD_FULL; }
+	if (hit && lost && hit->lost != now) { hit->lostPrev = hit->lost; hit->lost = now; }
+	if (hit && !lost && hit->last != now) { hit->prev = hit->last; hit->last = now; }
 	ReleaseSRWLockExclusive(&g_holdLock);
-	return before;
+	return r;
+}
+
+// After the last draw of `frame`: is the key h the server's in the frame after it (as far as the hold table says)? Also
+// answered while that next frame is already drawn (the publication's worker): an entry keeps its two newest frames.
+static bool HoldServers(uint64_t h, uint32_t frame)
+{
+	bool r = false;
+	AcquireSRWLockShared(&g_holdLock);
+	for (uint32_t i = (uint32_t)h & (kHoldCap - 1), n = 0; n < kHoldProbe; ++n, i = (i + 1) & (kHoldCap - 1))
+	{
+		if (g_hold[i].h == h) { r = HoldIn(g_hold[i], frame); break; }
+		if (!g_hold[i].h) break;
+	}
+	ReleaseSRWLockShared(&g_holdLock);
+	return r;
 }
 
 // ---- the identity set (the server's): key -> bits, class; swapped whole at a Present, old tables kept 8 Presents ----
@@ -2009,9 +2154,8 @@ static void SetRetire(SetTable* t)
 	SetFree(g_retire[o]); g_retire[o] = t; g_retireAt[o] = g_presentNo;
 }
 
-static const SetEntry* SetLookup(const VPModelKey& k)
+static const SetEntry* SetLookup(const SetTable* t, const VPModelKey& k)
 {
-	SetTable* t = g_set;
 	if (!t || !t->cap) return nullptr;
 	for (uint32_t i = (uint32_t)VPModelHash64(&k, sizeof(k)) & (t->cap - 1), n = 0; n < t->cap; ++n, i = (i + 1) & (t->cap - 1))
 	{
@@ -2020,6 +2164,18 @@ static const SetEntry* SetLookup(const VPModelKey& k)
 		if (!memcmp(&e.key, &k, sizeof(k))) return &e;
 	}
 	return nullptr;
+}
+
+// The class bit of a key drawn as class cls, 0 = none known; setBits: its bits in the set t (0: not in it, or not as cls).
+// model_filter_set=all (TEST ONLY, the live P5 check without a server): every fully hashed key counts as in the set, under its
+// class's bit (skinned: landmarks)
+static uint8_t KeyBit(const SetTable* t, const VPModelKey& key, uint8_t cls, uint8_t& setBits)
+{
+	const SetEntry* se = SetLookup(t, key);
+	setBits = se && (se->cls == VPMODEL_CLASS_NONE || se->cls == cls) ? se->bits : 0;
+	if (g_mSetAll) setBits = g_mPairBit[cls] ? g_mPairBit[cls] : (uint8_t)VPMODE_LANDMARKS;
+	if (g_mPairBit[cls]) return g_mPairBit[cls];
+	return (setBits == VPMODE_CITIES || setBits == VPMODE_LANDMARKS) ? setBits : 0;   // skinned: exactly one bit
 }
 
 // ---- one family colour draw (a DROP pair bound, an indexed entry) ----
@@ -2040,7 +2196,8 @@ static uint32_t BufBytes(ID3D11Buffer* b) { if (!b) return 0; D3D11_BUFFER_DESC 
 
 // The content of `res` bytes [0, end) as this draw sees it: the draw's own context's copy (a deferred context that mapped
 // it since its last FinishCommandList) or the immediate context's. pending: a deferred draw reading the immediate
-// context's copy, which is taken when the list is placed (its ExecuteCommandList). null: no copy covers it (yet).
+// context's copy, which is taken when the list is placed (its ExecuteCommandList). null: no copy covers it (yet). Covered
+// (ticket 5776): by the copy or by the cached map's staging; the bytes are then at ShadowBase(sh, end).
 static const Shadow* SourceSh(UfCtx* s, void* res, uint32_t end, bool& pending)
 {
 	pending = false;
@@ -2048,17 +2205,17 @@ static const Shadow* SourceSh(UfCtx* s, void* res, uint32_t end, bool& pending)
 	if (s->deferred == 1)
 	{
 		Shadow* own = ShadowFind(res, SlotIndex(s));
-		if (own && own->epoch == s->epoch && own->version && own->bytes >= end) return own;
+		if (own && own->epoch == s->epoch && own->version && (own->bytes >= end || StageCovers(own, end))) return own;
 	}
 	Shadow* im = ShadowFind(res, g_immCi);
-	if (!im || !im->version || im->bytes < end) return nullptr;
+	if (!im || !im->version || (im->bytes < end && !StageCovers(im, end))) return nullptr;
 	pending = s->deferred == 1;
 	return im;
 }
 static const uint8_t* Source(UfCtx* s, void* res, uint32_t end, bool& pending)
 {
 	const Shadow* sh = SourceSh(s, res, end, pending);
-	return sh ? sh->data : nullptr;
+	return sh ? ShadowBase(sh, end) : nullptr;
 }
 
 static bool Reserve(LONG bytes)
@@ -2541,8 +2698,9 @@ static __declspec(noinline) bool PendingIds(const Shadow* sh, uint32_t off, uint
 	__try
 	{
 		InterlockedIncrement(&g_skinPendReads);
-		const uint8_t* const p = sh->data;
-		const uint32_t b = sh->bytes;
+		const uint32_t end = off + 4u * inst;
+		const uint8_t* const p = ShadowBase(sh, end);   // ticket 5776: the copy, else the staging
+		const uint32_t b = p ? end : 0;
 		for (volatile uint32_t k = 0; k < g_readSpin; ++k) YieldProcessor();   // TEST ONLY: the window widened (model_test_read_spin)
 		ok = IdsScan(p, b, off, inst, palFirst, palEnd, id0);
 	}
@@ -2553,6 +2711,7 @@ static __declspec(noinline) bool PendingIds(const Shadow* sh, uint32_t off, uint
 // before a drop the bound shaders are read back (the units' rule: a stale track may pass a draw, never drop one)
 static bool BoundShadersTracked(ID3D11DeviceContext* c, const UfCtx* s)
 {
+	if (g_holdTestStale && s->deferred == 1) return false;
 	ID3D11PixelShader* bps = nullptr; ID3D11VertexShader* bvs = nullptr;
 	c->PSGetShader(&bps, nullptr, nullptr);
 	c->VSGetShader(&bvs, nullptr, nullptr);
@@ -2562,15 +2721,59 @@ static bool BoundShadersTracked(ID3D11DeviceContext* c, const UfCtx* s)
 	return same;
 }
 
+// Ticket 6013: one draw of the identity timer. t[]: the clock before the target question's end, twice (IDT_NULL), after the
+// binds are asked, after the identities, after the set, before the release
+struct IdentTimer
+{
+	bool timed, keep, keyed;   // this draw is timed; its binds are kept for the next one, which is; it got as far as a key
+	int64_t t[6];
+	IdentBind b;
+};
+
+// the draw's end, outside every timed part: its parts into the context's counters, its binds compared and kept
+static __declspec(noinline) void IdentDone(UfCtx* s, const IdentTimer& it, int64_t t0, int64_t t1)
+{
+	volatile uint32_t* const o = s->idt;
+	if (it.timed && !it.keyed) o[IDT_VOID]++;
+	if (it.timed && it.keyed)
+	{
+		const uint32_t all = (uint32_t)(t1 - t0), ident = (uint32_t)(it.t[3] - it.t[2]);
+		o[IDT_ALL] += all;
+		o[IDT_TARGET] += (uint32_t)(it.t[0] - t0);
+		o[IDT_NULL] += (uint32_t)(it.t[1] - it.t[0]);
+		o[IDT_ASK] += (uint32_t)(it.t[2] - it.t[1]);
+		o[IDT_IDENT] += ident;
+		o[IDT_SET] += (uint32_t)(it.t[4] - it.t[3]);
+		o[IDT_REST] += (uint32_t)(it.t[5] - it.t[4]);
+		o[IDT_RELEASE] += (uint32_t)(t1 - it.t[5]);
+		if (s->idtBindOk)
+		{
+			o[IDT_CMP]++;
+			if (!memcmp(&it.b, &s->idtBind, sizeof(it.b))) { o[IDT_SAME]++; o[IDT_SAME_IDENT] += ident; o[IDT_SAME_ALL] += all; }
+		}
+		o[IDT_N]++;
+	}
+	s->idtBindOk = 0;
+	if (it.keep && it.keyed) { s->idtBind = it.b; s->idtBindOk = 1; }
+}
+
 static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uint8_t cls)
 {
 	const LONG dropBits = g_mDropBits, tapBits = g_mTapBits, tapAll = g_mTapAll;
 	if (!dropBits && !tapBits && !tapAll) { s->mc[MC_IDLE]++; return false; }
 	if (!a.indexed) { s->mc[MC_ENTRY]++; return false; }
+	IdentTimer it; it.timed = it.keep = it.keyed = false;   // ticket 6013
+	if (g_identEvery)
+	{
+		const uint32_t k = s->idtTick = s->idtTick + 1 < g_identEvery ? s->idtTick + 1 : 0;   // 0: the timed one
+		it.timed = k == 0;
+		it.keep = k + 1 == g_identEvery;
+	}
 	const int64_t t0 = QpcNow();
 	KnowType(c, s);
 	MGot g; memset(&g, 0, sizeof(g));
 	bool drop = false, held = false;   // held: ticket 0788
+	bool noTarget = false;             // ticket 5774: the draw's target is not known yet, so it has no record
 	do
 	{
 		// 1. the target: only a draw into a target with a depth view (the scene, the reflection; the mask pass has none)
@@ -2586,26 +2789,31 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 			// answered from the composite's record, never by GetResource: the back buffer's AddRef, QueryInterface and Release
 			// are the swap chain's, in dxgi, and RTSS writes its jump over them while the game runs (0895's race).
 			const int bbAns = g.rtv ? Shell_BackBufferTarget(g.rtv, s->lastTarget) : 0;
-			if (bbAns < 0) { InterlockedIncrement(&g_tgtBbWait); memset(s->lastTarget, 0, sizeof(s->lastTarget)); s->mc[MC_BOUND]++; break; }
-			if (bbAns > 0) InterlockedIncrement(&g_tgtBb);
-			else if (g.rtv)
+			if (bbAns < 0) { InterlockedIncrement(&g_tgtBbWait); memset(s->lastTarget, 0, sizeof(s->lastTarget)); s->mc[MC_BOUND]++; noTarget = true; }
+			else
 			{
-				InterlockedIncrement(&g_tgtProbe);
-				g.rtv->GetResource(&rr);
-				if (rr && SUCCEEDED(rr->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2)
-					{ t2->GetDesc(&td); s->lastTarget[0] = td.Width; s->lastTarget[1] = td.Height; s->lastTarget[2] = td.SampleDesc.Count; s->lastTarget[3] = td.Format; t2->Release(); t2 = nullptr; }
+				if (bbAns > 0) InterlockedIncrement(&g_tgtBb);
+				else if (g.rtv)
+				{
+					InterlockedIncrement(&g_tgtProbe);
+					g.rtv->GetResource(&rr);
+					if (rr && SUCCEEDED(rr->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2)
+						{ t2->GetDesc(&td); s->lastTarget[0] = td.Width; s->lastTarget[1] = td.Height; s->lastTarget[2] = td.SampleDesc.Count; s->lastTarget[3] = td.Format; t2->Release(); t2 = nullptr; }
+				}
+				if (rr) { rr->Release(); rr = nullptr; }
+				g.dsv->GetResource(&rr);
+				if (rr && SUCCEEDED(rr->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2) { t2->GetDesc(&td); s->lastTarget[4] = td.Width; s->lastTarget[5] = td.Height; t2->Release(); }
+				if (rr) rr->Release();
+				s->lastRtv = g.rtv; s->lastDsv = g.dsv; s->lastTargetOk = 1;
 			}
-			if (rr) { rr->Release(); rr = nullptr; }
-			g.dsv->GetResource(&rr);
-			if (rr && SUCCEEDED(rr->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2) { t2->GetDesc(&td); s->lastTarget[4] = td.Width; s->lastTarget[5] = td.Height; t2->Release(); }
-			if (rr) rr->Release();
-			s->lastRtv = g.rtv; s->lastDsv = g.dsv; s->lastTargetOk = 1;
 		}
+		if (it.timed) { it.t[0] = QpcNow(); it.t[1] = QpcNow(); }   // ticket 6013
 		// 2. the key (4870's rule): IB from index 1, VB slot 0, the range, t0 / t1
 		DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN; UINT ibOff = 0, strides[2] = {}, offs[2] = {};
 		c->IAGetIndexBuffer(&g.ib, &fmt, &ibOff);
 		c->IAGetVertexBuffers(0, 2, g.vb, strides, offs);
 		c->PSGetShaderResources(0, 5, g.srv);
+		if (it.timed) it.t[2] = QpcNow();   // ticket 6013
 		VPModelKey key; memset(&key, 0, sizeof(key));
 		bool unhashed = false;
 		uint32_t kind; uint64_t h0, h16, h32;
@@ -2636,6 +2844,7 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 			}
 		}
 		key.t0 = tid[0]; key.t1 = tid[1];
+		if (it.timed) it.t[3] = QpcNow();   // ticket 6013
 		static volatile LONG s_uhLogged;
 		if (unhashed && InterlockedIncrement(&s_uhLogged) <= 3)
 		{
@@ -2660,13 +2869,15 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 			     (void*)g.vb[0], vi ? "in" : "miss", kv, strides[0], offs[0], (unsigned)vbd.Usage, vbd.ByteWidth, tx[0], tx[1]);
 		}
 		// 3. the identity set and the class's bit
-		const SetEntry* se = unhashed ? nullptr : SetLookup(key);
-		uint8_t setBits = se && (se->cls == VPMODEL_CLASS_NONE || se->cls == cls) ? se->bits : 0;
-		// model_filter_set=all (TEST ONLY, the live P5 check without a server): every fully hashed key counts as in the set,
-		// under its class's bit (skinned: landmarks)
-		if (g_mSetAll && !unhashed) setBits = g_mPairBit[cls] ? g_mPairBit[cls] : (uint8_t)VPMODE_LANDMARKS;
-		uint8_t bit = g_mPairBit[cls];
-		if (!bit) bit = (setBits == VPMODE_CITIES || setBits == VPMODE_LANDMARKS) ? setBits : 0;   // skinned: exactly one bit
+		uint8_t setBits = 0;
+		const uint8_t bit = unhashed ? g_mPairBit[cls] : KeyBit(g_set, key, cls, setBits);
+		if (it.timed) it.t[4] = QpcNow();   // ticket 6013
+		if (it.timed || it.keep)
+		{
+			it.keyed = true;
+			it.b = { { g.ib, g.vb[0], g.srv[0], g.srv[1], g.srv[2], g.srv[3], g.srv[4] }, (uint32_t)fmt, ibOff, strides[0], offs[0],
+			         s->deferred == 1 ? s->epoch : g_presentNo };   // the same list: since the context's last FinishCommandList, or the same frame
+		}
 		const bool inSet = bit && (setBits & bit);
 		const bool latched = bit && (dropBits & bit);
 		const LONG anyBit = bit ? bit : (VPMODE_CITIES | VPMODE_LANDMARKS);
@@ -2688,6 +2899,20 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		if (latched && !inSet) s->mc[unhashed ? MC_UNHASHED : MC_NOTINSET]++;
 		else if (!bit && (dropBits & anyBit)) s->mc[unhashed ? MC_UNHASHED : MC_NOTINSET]++;
 		if (!wantTap) break;
+		// ticket 5774: a draw of a key in the set that gets no record. Its key is the game's in the next frame (HoldNote); in this
+		// one the draw is dropped all the same when the key is the server's, which draws it from the tap of the frame before
+		const auto lost = [&]()
+		{
+			const bool could = wantDrop;
+			wantDrop = false;
+			if (!g_mHold || !inSet) return;
+			InterlockedIncrement(&g_holdLost);
+			if (HoldNote(VPModelHash64(&key, sizeof(key)), true) != HOLD_SERVERS || !could) return;
+			if (!BoundShadersTracked(c, s)) { s->mc[MC_MISMATCH]++; return; }
+			InterlockedIncrement(&g_dropNoRec);
+			s->mc[MC_DROP_C + bi]++;
+			drop = true;
+		};
 		// ticket 5234, model_palette_route=exe (TEST ONLY): a skinned draw is not tapped (passed, no record; its palette never
 		// enters the interest table); counted as incomplete for the landmark box (IncompleteSinceLast)
 		if (cls == VPMODEL_CLASS_SKINNED && g_palRoute == PAL_EXE) { InterlockedIncrement(&g_palExe); wantDrop = false; break; }
@@ -2696,17 +2921,19 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		// and as incomplete for the landmark box, as exe's
 		if (cls == VPMODEL_CLASS_SKINNED && g_palRoute == PAL_DROP_ONLY)
 		{
-			InterlockedIncrement(&g_palDropOnly);
+			InterlockedIncrement(&g_palDropOnly);   // (no record and no HoldNote: the key never becomes the server's, 5774)
 			if (wantDrop && !BoundShadersTracked(c, s)) { s->mc[MC_MISMATCH]++; wantDrop = false; }
 			if (wantDrop) { s->mc[MC_DROP_C + bi]++; drop = true; }
 			wantDrop = false;
 			break;
 		}
-		// 4. the record: its rows and constants must all be available (now, or at placement), else the draw passes
+		// 4. the record: its rows and constants must all be available (now, or at placement), else the draw is lost (passed, or
+		// dropped by the rule above)
+		if (noTarget) { lost(); break; }
 		MList* l = s->deferred == 1 ? s->list : g_immList;
-		if (!l) { l = ListNew(); if (!l) { s->mc[MC_NOMEM]++; wantDrop = false; break; } if (s->deferred == 1) s->list = l; else g_immList = l; }
+		if (!l) { l = ListNew(); if (!l) { s->mc[MC_NOMEM]++; lost(); break; } if (s->deferred == 1) s->list = l; else g_immList = l; }
 		uint32_t inst = a.instanceCount ? a.instanceCount : 1;
-		if (inst > VPSHELL_MODELTAP_MAX_INSTANCES) { s->mc[MC_BOUND]++; wantDrop = false; break; }
+		if (inst > VPSHELL_MODELTAP_MAX_INSTANCES) { s->mc[MC_BOUND]++; lost(); break; }
 		const uint32_t rowsPer = cls == VPMODEL_CLASS_SKINNED ? VPSHELL_MODELTAP_PALETTE_ROWS : VPSHELL_MODELTAP_INST_ROWS;
 		const uint32_t instRows = inst * rowsPer;   // total; the record carries rowsPer (per instance)
 		// the instance source
@@ -2750,7 +2977,7 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		if (complete)
 		{
 			instSh = SourceSh(s, instRes, instOff + instBytes, instPend);
-			instSrc = instSh ? instSh->data : nullptr;
+			instSrc = instSh ? ShadowBase(instSh, instOff + instBytes) : nullptr;
 			if (!instSrc) complete = false;
 		}
 		const uint8_t* vsCbSrc = nullptr; const uint8_t* psCbSrc = nullptr; bool vsCbPend = false, psCbPend = false;
@@ -2768,13 +2995,13 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 			// bounds taken again inside it. The draw's own context's copy (not pending) is written only by this thread.
 			uint64_t palEnd = 0;
 			const bool idsOk = instPend ? PendingIds(instSh, instOff, inst, palFirst, palEnd, skinId0)
-			                            : IdsScan(instSrc, instSh->bytes, instOff, inst, palFirst, palEnd, skinId0);
+			                            : IdsScan(instSrc, instOff + instBytes, instOff, inst, palFirst, palEnd, skinId0);
 			if (instPend) instSrc = nullptr;   // never read after the lock: a pending copy's rows are resolved at placement (MRef)
 			if (!idsOk) complete = false;
 			InterestNeed(palRes, palEnd > 0xFFFFFFF0ull ? 0xFFFFFFF0u : (uint32_t)palEnd);
 			palSh = SourceSh(s, palRes, 16, palPend);
-			if (!palSh || palEnd > palSh->bytes) complete = false;
-			else palSrc = palSh->data;
+			palSrc = palSh ? ShadowBase(palSh, palEnd) : nullptr;
+			if (!palSrc) complete = false;
 			// Ticket 5234 (fork #52; research/05-graphics-composition/unit-draw-filter.md 8.2a): the ids pending (the immediate
 			// context's, known only at the list's ExecuteCommandList) and the palette this deferred context's own (its next
 			// Map may rewrite that copy before then): no copy holds this draw's pair, so it passes (no drop without an exact
@@ -2784,28 +3011,39 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		if (!complete)
 		{
 			s->mc[MC_NOSHADOW]++;
-			wantDrop = false;
+			lost();
 			// the draw is still tapped (a passed record without rows) only for the test key; a record needs its rows
 			break;
 		}
 		const uint32_t nConst = (g.cb[1] ? 1u : 0u) + (g.pcb1 && g.pcb1 != g.cb[1] ? 1u : 0u);
 		const uint32_t newRows = instRows + vsCbBytes / 16 + (g.pcb1 != g.cb[1] ? psCbBytes / 16 : 0);
 		if (!Reserve((LONG)(sizeof(VPModelTapDraw) + 16u * newRows + sizeof(VPModelTapConst) * nConst)))
-			{ s->mc[MC_BUDGET]++; wantDrop = false; break; }
+			{ s->mc[MC_BUDGET]++; lost(); break; }
 		if (!Grow((void**)&l->d, &l->capd, l->nd + 1, sizeof(VPModelTapDraw)) || !Grow((void**)&l->r, &l->capr, l->nr + newRows, 16) ||
 		    !Grow((void**)&l->ref, &l->capref, l->nref + 4 + inst, sizeof(MRef)) || !Grow((void**)&l->k, &l->capk, l->nk + 2, sizeof(VPModelTapConst)) ||
 		    !Grow((void**)&l->kh, &l->capkh, l->nk + 2, 8))
-			{ s->mc[MC_NOMEM]++; wantDrop = false; break; }
+			{ s->mc[MC_NOMEM]++; lost(); break; }
 		const int target = ListTarget(l, s->lastTarget);
-		if (target < 0) { s->mc[MC_BOUND]++; wantDrop = false; break; }
+		if (target < 0) { s->mc[MC_BOUND]++; lost(); break; }
 		// 5. before a drop the bound shaders are read back (the units' rule: a stale track may pass a draw, never drop one)
-		if (wantDrop && !BoundShadersTracked(c, s)) { s->mc[MC_MISMATCH]++; wantDrop = false; }
+		// ticket 5774: passed with its record, so its key is the game's in the next frame, whatever its other draws do
+		if (wantDrop && !BoundShadersTracked(c, s))
+		{
+			s->mc[MC_MISMATCH]++; wantDrop = false;
+			if (g_mHold) HoldNote(VPModelHash64(&key, sizeof(key)), true);
+		}
 		// ticket 5234 v3, model_palette_route=both (TEST ONLY): a skinned draw the set drops is passed and recorded HELD (the
 		// EXE and the server both draw it), counted (pal_both) and as held
 		if (wantDrop && cls == VPMODEL_CLASS_SKINNED && g_palRoute == PAL_BOTH)
 			{ InterlockedIncrement(&g_palBoth); wantDrop = false; held = true; s->mc[MC_HELD]++; }
-		// ticket 0788: the first frame a key is droppable its draw is held (passed, recorded HELD); see HoldSeenBefore
-		if (wantDrop && g_mHold && !HoldSeenBefore(VPModelHash64(&key, sizeof(key)))) { wantDrop = false; held = true; s->mc[MC_HELD]++; }
+		// ticket 0788: while the key is not the server's yet its draw is held (passed, recorded HELD); ticket 5774: a key without
+		// an entry in the hold table is the game's for good (passed, no HELD: nobody else draws it)
+		if (wantDrop && g_mHold)
+		{
+			const HoldAns ha = HoldNote(VPModelHash64(&key, sizeof(key)), false);
+			if (ha != HOLD_SERVERS) wantDrop = false;
+			if (ha == HOLD_HOLD) { held = true; s->mc[MC_HELD]++; }
+		}
 		// the record
 		VPModelTapDraw& d = l->d[l->nd];
 		memset(&d, 0, sizeof(d));
@@ -2886,8 +3124,11 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		const LONG pb = g_mPairBit[cls] ? (LONG)g_mPairBit[cls] : (dropBits & VPMODE_LANDMARKS ? VPMODE_LANDMARKS : dropBits & VPMODE_CITIES);
 		if (dropBits & pb) s->mc[pb == VPMODE_LANDMARKS ? MC_PSET_L : MC_PSET_C]++;
 	}
+	if (it.timed) it.t[5] = QpcNow();   // ticket 6013
 	GotRelease(g);
-	InterlockedExchangeAdd64(&g_mDrawQpc, QpcNow() - t0);
+	const int64_t t1 = QpcNow();
+	InterlockedExchangeAdd64(&g_mDrawQpc, t1 - t0);
+	if (it.timed || it.keep) IdentDone(s, it, t0, t1);
 	return drop;
 }
 
@@ -2900,10 +3141,11 @@ static void ResolveRefs(MList* l)
 		const Shadow* sh = ShadowFind(f.res, g_immCi);
 		if (f.kind == MREF_COPY)
 		{
-			if (sh && sh->data && (uint64_t)f.srcOff + f.bytes <= sh->bytes)
+			const uint8_t* const src = sh ? ShadowBase(sh, (uint64_t)f.srcOff + f.bytes) : nullptr;   // ticket 5776: the copy, else the staging
+			if (src)
 			{
-				memcpy(l->r[f.row], sh->data + f.srcOff, f.bytes);
-				if (g_mapCache == 2) VerifyRead(sh->data + f.srcOff, f.bytes);   // ticket 0719, TEST ONLY
+				memcpy(l->r[f.row], src + f.srcOff, f.bytes);
+				if (g_mapCache == 2) VerifyRead(src + f.srcOff, f.bytes);   // ticket 0719, TEST ONLY
 			}
 			else { memset(l->r[f.row], 0, f.bytes); InterlockedIncrement(&g_placeMiss); }
 			continue;
@@ -2914,15 +3156,17 @@ static void ResolveRefs(MList* l)
 		{
 			float (*dst)[4] = &l->r[f.row + k * VPSHELL_MODELTAP_PALETTE_ROWS];
 			uint32_t id = 0;
-			const bool idOk = ownIds || (sh && sh->data && (uint64_t)f.srcOff + 4ull * (k + 1) <= sh->bytes);
+			const uint8_t* const ids = !ownIds && sh ? ShadowBase(sh, (uint64_t)f.srcOff + 4ull * (k + 1)) : nullptr;
+			const bool idOk = ownIds || ids;
 			if (ownIds) memcpy(&id, dst, 4);   // the id the draw read (ticket 5234)
-			else if (idOk) memcpy(&id, sh->data + f.srcOff + 4 * k, 4);
+			else if (idOk) memcpy(&id, ids + f.srcOff + 4 * k, 4);
 			const uint64_t at = ((uint64_t)f.first + (uint64_t)VPSHELL_MODELTAP_PALETTE_ROWS * id) * 16;
-			if (idOk && !ownIds && g_mapCache == 2) VerifyRead(sh->data + f.srcOff + 4 * k, 4);   // ticket 0719, TEST ONLY
-			if (idOk && pal && pal->data && at + VPSHELL_MODELTAP_PALETTE_ROWS * 16 <= pal->bytes)
+			if (idOk && !ownIds && g_mapCache == 2) VerifyRead(ids + f.srcOff + 4 * k, 4);   // ticket 0719, TEST ONLY
+			const uint8_t* const bones = idOk && pal ? ShadowBase(pal, at + VPSHELL_MODELTAP_PALETTE_ROWS * 16) : nullptr;
+			if (bones)
 			{
-				memcpy(dst, pal->data + at, VPSHELL_MODELTAP_PALETTE_ROWS * 16);
-				if (g_mapCache == 2) VerifyRead(pal->data + at, VPSHELL_MODELTAP_PALETTE_ROWS * 16);
+				memcpy(dst, bones + at, VPSHELL_MODELTAP_PALETTE_ROWS * 16);
+				if (g_mapCache == 2) VerifyRead(bones + at, VPSHELL_MODELTAP_PALETTE_ROWS * 16);
 			}
 			else { memset(dst, 0, VPSHELL_MODELTAP_PALETTE_ROWS * 16); InterlockedIncrement(&g_placeMiss); }
 		}
@@ -3700,6 +3944,7 @@ static void TapFail(uint32_t fail, const char* why)
 	static uint32_t s_fail; s_fail = fail;
 	CtlWrite([](VPShellModelTapControl* c) { c->state = VPMTAP_FAILED; c->failReason = s_fail; });
 	ULOG("model_filter: LOUD: the tap failed (%s): nothing is dropped from now on, the model filter is OFF", why);
+	if (!g_mTapWhy[0]) _snprintf_s(g_mTapWhy, _TRUNCATE, "the tap failed (%s)", why);   // ticket 5663 (main thread only, before the turn-off)
 	MTurnOff("tap failed", VPMFILTER_R_TAP_FAILED);
 }
 
@@ -3927,6 +4172,10 @@ struct PubJob
 	uint32_t latched, want;
 	uint32_t setGen, setKeys, setRes, setReads;
 	uint32_t boxFlags, boxCalls; int16_t box[2][4];
+	bool rule;               // ticket 5774: the records get VPMTAP_DRAW_EXE_NEXT, judged by
+	uint32_t frame;          // the frame's number in the hold table,
+	const SetTable* set;     // the set the next frame's drops use (a retired one is kept for 8 Presents)
+	uint32_t next;           // and that frame's latch
 };
 static MList g_pubList;                        // the worker's lists (swapped with g_frame at each hand-off)
 static PubJob g_pubJob;
@@ -3947,6 +4196,15 @@ static void MergeQueue(MList& f, ListQ& q)
 	if (f.lost) { InterlockedExchangeAdd((volatile LONG*)&g_lostDropped, (LONG)f.lost); f.lost = 0; }
 	InterlockedExchangeAdd(&g_mergeN, (LONG)q.n);
 	InterlockedExchangeAdd64(&g_mergeQpc, QpcNow() - t0);
+}
+
+// Ticket 5774: in the frame after the one these records are of, the game draws the key of d too: the server leaves the record
+static bool ExeDrawsNext(const VPModelTapDraw& d, const PubJob& j)
+{
+	if (d.cls == VPMODEL_CLASS_SKINNED && g_palRoute == PAL_BOTH) return false;   // TEST ONLY: both sides draw it on purpose
+	uint8_t setBits = 0;
+	const uint8_t bit = (d.flags & VPMTAP_DRAW_UNHASHED) ? (uint8_t)0 : KeyBit(j.set, d.key, d.cls, setBits);
+	return !bit || !(setBits & bit) || !(j.next & bit) || !HoldServers(VPModelHash64(&d.key, sizeof(d.key)), j.frame);
 }
 
 // write one frame into its slot, then the control block (the main thread with model_publish_async=0, else the worker)
@@ -3982,6 +4240,14 @@ static void PubWrite(const MList& f, const PubJob& j)
 	h->dropped[0] = nd ? f.dropped[0] : 0; h->dropped[1] = nd ? f.dropped[1] : 0; h->passedTapped = nd ? f.passedTapped : 0; h->truncated = truncated;
 	h->boxFlags = j.boxFlags; memcpy(h->box, j.box, sizeof(h->box)); h->boxCalls = j.boxCalls;   // ticket 0792 (taken at the Present)
 	if (nd) memcpy(v + drawOff, f.d, (size_t)nd * sizeof(VPModelTapDraw));
+	if (j.rule && !truncated)   // ticket 5774; a frame published empty says nothing about its keys
+	{
+		VPModelTapDraw* o = (VPModelTapDraw*)(v + drawOff);
+		uint32_t n = 0;
+		for (uint32_t i = 0; i < nd; ++i) if (ExeDrawsNext(f.d[i], j)) { o[i].flags |= VPMTAP_DRAW_EXE_NEXT; ++n; }
+		h->boxFlags |= VPMTAP_RULE_NEXT;
+		if (n) InterlockedExchangeAdd(&g_exeNext, (LONG)n);
+	}
 	if (nr) memcpy(v + rowOff, f.r, (size_t)nr * 16);
 	if (nk) memcpy(v + constOff, f.k, (size_t)nk * sizeof(VPModelTapConst));
 	if (nt) memcpy(v + targetOff, f.t, (size_t)nt * sizeof(VPModelTapTarget));
@@ -4007,7 +4273,7 @@ static void PubWrite(const MList& f, const PubJob& j)
 }
 
 // the main thread's part: what this Present decides (false = nothing to publish)
-static bool PubPrepare(const UnitFilterEnv& e, uint32_t latchedBits, uint32_t wantBits, PubJob& j)
+static bool PubPrepare(const UnitFilterEnv& e, uint32_t latchedBits, uint32_t wantBits, uint32_t clearedBits, uint32_t nextBits, PubJob& j)
 {
 	if (!g_ctl || ModelsOff()) return false;
 	if (g_dataPending || !EnsureData()) return false;   // ticket 5659: made and mapped once; a refused map is retried at the Present
@@ -4016,12 +4282,13 @@ static bool PubPrepare(const UnitFilterEnv& e, uint32_t latchedBits, uint32_t wa
 	j.presentCount = (uint64_t)e.presentCount;
 	j.latched = latchedBits; j.want = wantBits;
 	const SetTable* t = g_set;
+	j.rule = g_mHold != 0; j.frame = g_presentNo - 1; j.set = t; j.next = nextBits;   // ticket 5774 (g_presentNo is the next frame's already)
 	j.setGen = t ? t->generation : 0; j.setKeys = t ? t->count : 0; j.setRes = g_setResult; j.setReads = g_setReads;
 	{   // ticket 0792: the landmark cull box of this frame (landmark_box.cpp read it at this Present)
 		uint32_t bf = 0, bc = 0;
 		LandmarkBox_TapBox(&bf, j.box, &bc);
-		if (IncompleteSinceLast() && bf) bf |= VPMTAP_BOX_INCOMPLETE;
-		j.boxFlags = bf; j.boxCalls = bc;
+		if (IncompleteSinceLast()) bf |= VPMTAP_BOX_INCOMPLETE;   // ticket 5979: without a box too (the mark is about the draws)
+		j.boxFlags = bf | (clearedBits << VPMTAP_LATCH_CLEARED_SHIFT); j.boxCalls = bc;   // ticket 5728: the clearing's mark
 	}
 	return true;
 }
@@ -4078,11 +4345,11 @@ static void PubJoin()
 
 // the frame just ended: published by the worker (model_publish_async=1) or here; g_frame is cleared by the caller, the
 // placement queue (ticket 0876 step 2) recycled by the caller when it was not handed to the worker
-static void Publish(const UnitFilterEnv& e, uint32_t latchedBits, uint32_t wantBits)
+static void Publish(const UnitFilterEnv& e, uint32_t latchedBits, uint32_t wantBits, uint32_t clearedBits, uint32_t nextBits)
 {
 	PubJoin();   // the previous hand-off (written long before this: the camera publish joins it)
 	PubJob j;
-	if (!PubPrepare(e, latchedBits, wantBits, j)) return;
+	if (!PubPrepare(e, latchedBits, wantBits, clearedBits, nextBits, j)) return;
 	if (g_pubAsync && PubEnsureThread())
 	{
 		MList t = g_pubList; g_pubList = g_frame; g_frame = t;   // the lists change owner; the caller clears g_frame
@@ -4190,18 +4457,27 @@ static void ModelOnPresent(const UnitFilterEnv& e, uint32_t word, bool live, uin
 	// the frame just ended: its last immediate draws, then the publication (only while something is tapped)
 	if (g_dataPending && !ModelsOff()) EnsureData();   // ticket 5659: the retry, also at a Present that publishes nothing
 	const uint32_t frameBits = (uint32_t)g_mDropBits, frameWant = (uint32_t)g_mTapBits;
+	const uint32_t frameCleared = (uint32_t)InterlockedExchange(&g_mClearedBits, 0) & (VPMODE_CITIES | VPMODE_LANDMARKS);   // ticket 5728
 	const int64_t tPub = QpcNow();   // ticket 0876: the main thread's publication step (pub_main_ms)
 	if (MergeQueued() || g_placeQ.n) EnqueueImm(); else Place(g_immList);   // ticket 0876 step 2: resolved and queued
 	InterlockedExchangeAdd((volatile LONG*)&g_lostDropped, (LONG)g_frame.lost);   // before the lists may go to the worker
 	g_frame.lost = 0;
-	if (g_frame.nd || g_placeQ.nd || g_mTapBits || g_mTapAll) Publish(e, frameBits, frameWant);
+	// the latch for the next frame (set below; ticket 5774: the publication names the keys the game draws under it)
+	const auto nextLatch = [&]() -> uint32_t
+	{
+		const bool o = !ModelsOff() && e.modelMode != UF_MODE_OFF && e.hookModels && e.hookUnits;
+		// ticket 5659: while the data section's map is retried no frame can carry a record, so nothing is dropped
+		return o && !g_dataPending ? (e.modelMode == UF_MODE_ON ? (VPMODE_CITIES | VPMODE_LANDMARKS) : (word & (VPMODE_CITIES | VPMODE_LANDMARKS))) : 0u;
+	};
+	if (g_frame.nd || g_placeQ.nd || g_mTapBits || g_mTapAll) Publish(e, frameBits, frameWant, frameCleared, nextLatch());
 	QRecycle(g_placeQ);   // step 2: lists not handed to the worker (nothing published, the filter off, or merged here)
 	InterlockedExchangeAdd64(&g_pubMainQpc, QpcNow() - tPub);
 	if (g_lostDropped && !g_lostLogged) { g_lostLogged = true; ULOG("model_filter: LOUD: %u dropped draws lost their records (no memory or the slot)", g_lostDropped); }
 	if (g_placeMiss && !g_missLogged) { g_missLogged = true; ULOG("model_filter: LOUD: %ld rows of deferred records could not be resolved at their placement (written as 0)", g_placeMiss); }
 	static bool s_holdFullLogged;   // ticket 0788
-	if (g_holdFull && !s_holdFullLogged) { s_holdFullLogged = true; ULOG("model_filter: LOUD: the hold table had no free entry for a key (%ld so far): such a key is dropped without its one-frame hold", g_holdFull); }
+	if (g_holdFull && !s_holdFullLogged) { s_holdFullLogged = true; ULOG("model_filter: LOUD: the hold table had no free entry for a key (%ld so far): the game keeps drawing such a key", g_holdFull); }
 	ListClear(&g_frame);
+	ListPoolAtNewMap(e.hdr);   // ticket 5987
 	ReadBackPresent(e.dev, g_presentNo);   // the read-back of key parts missing from the creation table
 	GeomPresent(e.dev, g_presentNo);       // ticket 4879: the CPU-built meshes' copies into the geometry section
 	// command lists never executed (8 Presents old): their records are freed (their draws were never drawn either)
@@ -4212,8 +4488,7 @@ static void ModelOnPresent(const UnitFilterEnv& e, uint32_t word, bool live, uin
 	for (int i = 0; i < 8; ++i) if (g_retire[i] && g_presentNo - g_retireAt[i] > 8) { SetFree(g_retire[i]); g_retire[i] = nullptr; }
 	// the latch for the next frame
 	const bool on = !ModelsOff() && e.modelMode != UF_MODE_OFF && e.hookModels && e.hookUnits;
-	// ticket 5659: while the data section's map is retried no frame can carry a record, so nothing is dropped
-	const uint32_t drop = on && !g_dataPending ? (e.modelMode == UF_MODE_ON ? (VPMODE_CITIES | VPMODE_LANDMARKS) : (word & (VPMODE_CITIES | VPMODE_LANDMARKS))) : 0u;
+	const uint32_t drop = nextLatch();
 	InterlockedExchange(&g_mDropBits, (LONG)drop);
 	InterlockedExchange(&g_mTapBits, on ? (LONG)(drop | want) : 0);
 	InterlockedExchange(&g_mTapAll, on && e.modelTapPassed ? 1 : 0);
@@ -4237,9 +4512,14 @@ static void ModelOnPresent(const UnitFilterEnv& e, uint32_t word, bool live, uin
 			if (!g_mUnableLogged[b])
 			{
 				g_mUnableLogged[b] = true;
+				// ticket 5663: the text follows the reason; g_mUnableWhy only for path 2's own reasons (before 5663 it was printed
+				// for every reason once set, so a tap failure after "model path 2 skipped" named the skip, not the tap)
+				const char* why = r == VPMFILTER_R_NO_SET ? "no identity set of this server is applied"
+				                : r == VPMFILTER_R_TAP_FAILED && g_mTapWhy[0] ? g_mTapWhy
+				                : (r == VPFILTER_R_PATH2_REFUSED || r == VPFILTER_R_PATH2_NOT_RUN) && g_mUnableWhy[0] ? g_mUnableWhy
+				                : kMReasonNames[r < VPMFILTER_R_COUNT ? r : 0];
 				ULOG("model_filter: LOUD: the latch asks for drops (%s) but the model filter cannot drop the EXE's %s draws: %s; they are drawn "
-				     "by the EXE as well (filterState2 0x%X)", e.modelMode == UF_MODE_ON ? "model_filter=on" : names[b], b ? "landmark" : "city",
-				     r == VPMFILTER_R_NO_SET ? "no identity set of this server is applied" : g_mUnableWhy[0] ? g_mUnableWhy : kMReasonNames[r < VPMFILTER_R_COUNT ? r : 0], w2);
+				     "by the EXE as well (filterState2 0x%X)", e.modelMode == UF_MODE_ON ? "model_filter=on" : names[b], b ? "landmark" : "city", why, w2);
 			}
 		}
 	}
@@ -4318,6 +4598,56 @@ static uint32_t FilterState(const UnitFilterEnv& e)
 	return VPFILTER_CAN_DROP;
 }
 
+// The server's liveness by the latch's rule (issue 4761, correction of 4752 found live by 4757 #4248): with handover=ring the
+// ring sink writes magic, serverPid, state and heartbeatQpc only into the frame section's server block and the main header's
+// magic stays 0, so ring reads that block (the fields ring_source.cpp's serverOk reads, plus the heartbeat); v3 reads the main
+// header as before. Ticket 5889: one function for the latch (OnPresent, the render thread's last thaw) and the control tick
+// (whether a kept latch still holds, the control thread's own thaw). hdr is not null; the mode block's writerPid is read here.
+static int Liveness(VPShellHeader* hdr, int ring, const VPFrameServer* frameSrv, int staleMs, int64_t qpcFreq, int64_t thawQpc,
+                    int compositeOn, uint32_t* spidOut)
+{
+	int reason = UFL_LIVE;
+	const uint32_t wpid = VPSHELL_MODE(hdr)->writerPid;
+	uint32_t magic = 0, spid = 0, srvState = VPFS_READY;
+	volatile int64_t* hbAt = nullptr;
+	bool magicOk = false;
+	if (ring)
+	{
+		if (!frameSrv) reason = UFL_NOSECTION;
+		else
+		{
+			magic = frameSrv->magic;
+			MemoryBarrier();
+			magicOk = magic == VPFRAME_MAGIC && frameSrv->version == VPFRAME_VERSION;
+			spid = frameSrv->serverPid;
+			srvState = frameSrv->state;
+			hbAt = const_cast<volatile int64_t*>(&frameSrv->heartbeatQpc);
+		}
+	}
+	else
+	{
+		magic = hdr->magic;
+		magicOk = magic == VPSHELL_MAGIC;
+		spid = hdr->serverPid;
+		hbAt = &hdr->heartbeatQpc;
+	}
+	if (reason == UFL_NOSECTION) {}   // ring: the frame section not mapped yet
+	else if (!magicOk) reason = UFL_NOTINIT;
+	else if (!spid || wpid != spid) reason = UFL_PID;
+	else if (srvState == VPFS_FAILED || srvState == VPFS_STOPPED) reason = UFL_SRVSTATE;
+	else
+	{
+		LARGE_INTEGER now; QueryPerformanceCounter(&now);
+		const int64_t hb = InterlockedCompareExchange64((volatile LONGLONG*)hbAt, 0, 0);
+		// ticket 0997: the age from max(heartbeat, the last thaw): a system sleep is not a stale server
+		const int64_t ref = hb > thawQpc ? hb : thawQpc;
+		if (!qpcFreq || (double)(now.QuadPart - ref) * 1000.0 / (double)qpcFreq > (double)staleMs) reason = UFL_STALE;
+		else if (!compositeOn) reason = UFL_NOTCOMPOSITE;
+	}
+	*spidOut = spid;
+	return reason;
+}
+
 static void OnPresent(const UnitFilterEnv& e)
 {
 	MaybeFault(UFF_PRESENT);
@@ -4359,48 +4689,7 @@ static void OnPresent(const UnitFilterEnv& e)
 		m = VPSHELL_MODE(e.hdr);
 		raw = m->word;
 		MemoryBarrier();
-		const uint32_t wpid = m->writerPid;
-		// The server's liveness (issue 4761, correction of 4752 found live by 4757 #4248): with handover=ring the ring sink
-		// writes magic, serverPid, state and heartbeatQpc only into the frame section's server block and the main header's
-		// magic stays 0, so ring reads that block (the fields ring_source.cpp's serverOk reads, plus the heartbeat); v3 reads
-		// the main header as before.
-		uint32_t magic = 0, spid = 0, srvState = VPFS_READY;
-		volatile int64_t* hbAt = nullptr;
-		bool magicOk = false;
-		if (e.ring)
-		{
-			if (!e.frameSrv) reason = UFL_NOSECTION;
-			else
-			{
-				magic = e.frameSrv->magic;
-				MemoryBarrier();
-				magicOk = magic == VPFRAME_MAGIC && e.frameSrv->version == VPFRAME_VERSION;
-				spid = e.frameSrv->serverPid;
-				srvState = e.frameSrv->state;
-				hbAt = const_cast<volatile int64_t*>(&e.frameSrv->heartbeatQpc);
-			}
-		}
-		else
-		{
-			magic = e.hdr->magic;
-			magicOk = magic == VPSHELL_MAGIC;
-			spid = e.hdr->serverPid;
-			hbAt = &e.hdr->heartbeatQpc;
-		}
-		if (reason == UFL_NOSECTION) {}   // ring: the frame section not mapped yet
-		else if (!magicOk) reason = UFL_NOTINIT;
-		else if (!spid || wpid != spid) reason = UFL_PID;
-		else if (srvState == VPFS_FAILED || srvState == VPFS_STOPPED) reason = UFL_SRVSTATE;
-		else
-		{
-			LARGE_INTEGER now; QueryPerformanceCounter(&now);
-			const int64_t hb = InterlockedCompareExchange64((volatile LONGLONG*)hbAt, 0, 0);
-			// ticket 0997: the age from max(heartbeat, the composite's last thaw): a system sleep is not a stale server
-			const int64_t ref = hb > e.thawQpc ? hb : e.thawQpc;
-			if (!e.qpcFreq || (double)(now.QuadPart - ref) * 1000.0 / (double)e.qpcFreq > (double)e.staleMs) reason = UFL_STALE;
-			else if (!e.compositeOn) reason = UFL_NOTCOMPOSITE;
-		}
-		liveSpid = spid;
+		reason = Liveness(e.hdr, e.ring, e.frameSrv, e.staleMs, e.qpcFreq, e.thawQpc, e.compositeOn, &liveSpid);   // ticket 5889: shared
 	}
 	const uint32_t word = reason == UFL_LIVE ? raw : 0;
 	if (reason != UFL_LIVE && (raw & VPMODE_UNITS)) g_ignored[reason]++;
@@ -4413,6 +4702,18 @@ static void OnPresent(const UnitFilterEnv& e)
 	InterlockedExchange(&g_dropNow, drop ? 1 : 0);
 	InterlockedExchange(&g_maskSetNow, maskSet ? 1 : 0);
 	InterlockedExchange(&g_maskDropNow, maskDrop ? 1 : 0);
+	// ticket 5889: what this latch relies on, for the control tick; before g_latchQpc, so a tick that reads this latch's time
+	// reads its premises too (a premise that ends during this Present, before here, is this latch's past)
+	g_lvHdr = e.hdr;
+	g_lvFrameSrv = e.frameSrv;
+	InterlockedExchange(&g_lvRing, e.ring);
+	InterlockedExchange(&g_lvStaleMs, e.staleMs);
+	InterlockedExchange(&g_latchCompositeOn, e.compositeOn);
+	InterlockedExchange(&g_latchMode, e.mode);
+	InterlockedExchange(&g_latchModelMode, e.modelMode);
+	InterlockedExchange(&g_latchHookModels, e.hookModels);
+	InterlockedExchange(&g_latchHookUnits, e.hookUnits);
+	InterlockedExchange(&g_latchPremSeq, g_premSeq);
 	LARGE_INTEGER q; QueryPerformanceCounter(&q); InterlockedExchange64(&g_latchQpc, q.QuadPart);
 	if (set) g_framesSet++;
 	if (drop) g_framesDrop++;
@@ -4472,10 +4773,30 @@ static void OnPresent(const UnitFilterEnv& e)
 	}
 }
 
+// Ticket 5670 (unit_filter.h): any thread; the render thread takes it at its next Present.
+void UnitFilter_SetCaptureStaging(int on)
+{
+	InterlockedExchange(&g_capStageNext, on ? 1 : 0);
+}
+
+int UnitFilter_CaptureStaging(void) { return g_capStage; }
+
 void UnitFilter_OnPresent(const UnitFilterEnv& env)
 {
 	g_log = env.log;
 	EnsureInit();
+	if (g_capStageNext >= 0)
+	{
+		// Ticket 5670: between two frames (no map of this frame is open: a map made a staging or not and its Unmap reads the
+		// record it made, so a switch only decides the maps from here on)
+		const LONG next = InterlockedExchange(&g_capStageNext, -1);
+		if (next >= 0 && next != g_capStage)
+		{
+			g_capStage = (int)next;
+			ULOG("model_filter: model_capture_staging=%d from this frame (a live change: VP64Options.ini [Performance] "
+			     "ModelCaptureStaging, ticket 5670)%s", g_capStage, g_mapCache == 0 ? "; it has no effect: model_map_cache=0" : "");
+		}
+	}
 	static bool noteLogged;
 	if (!noteLogged)
 	{
@@ -4489,6 +4810,10 @@ void UnitFilter_OnPresent(const UnitFilterEnv& env)
 		if (g_mfault) ULOG("model_filter: model_filter_fault=%d (TEST ONLY: one access violation in that model path)", g_mfault);
 		if (g_copyMove || g_readSpin)   // ticket 5221
 			ULOG("model_filter: model_test_copy_move=%d model_test_read_spin=%u (TEST ONLY: the copy race of fork #50)", g_copyMove ? 1 : 0, g_readSpin);
+		if (g_identNote[0]) ULOG("model_filter: %s", g_identNote);   // ticket 6013
+		if (g_identEvery)
+			ULOG("model_filter: model_identity_timer=%u - one model draw in %u of each context is timed by part (the \"modelfilter ident\" lines; log only)",
+			     g_identEvery, g_identEvery);
 		if (g_mapCacheNote[0]) ULOG("model_filter: %s", g_mapCacheNote);   // ticket 0719
 		if (g_pubAsyncNote[0]) ULOG("model_filter: %s", g_pubAsyncNote);   // ticket 0876
 		if (!g_pubAsync) ULOG("model_filter: model_publish_async=0 - the model publication runs on the main thread in the Present hook (the path before 0876)");
@@ -4559,22 +4884,101 @@ void UnitFilter_OnPresent(const UnitFilterEnv& env)
 	ParticleTap_OnPresent(env.dev, env.presentCount);   // ticket 4788: the staging two frames back, the ring section (no-op while off)
 }
 
-void UnitFilter_ControlTick(void (*log)(const char* fmt, ...))
+// Ticket 5889 (unit_filter.h): a premise of the latch ended; any thread
+void UnitFilter_PremiseEnded(const char* why)
 {
-	if (log && !g_log) g_log = log;
-	if ((!g_dropNow && !g_mDropBits) || !g_freq) return;
+	g_premWhy = why ? why : "";
+	MemoryBarrier();
+	InterlockedIncrement(&g_premSeq);
+}
+
+// Ticket 5889, condition 1: every draw that reached the filter's draw hooks (all contexts, the untracked ones too)
+static uint32_t DrawCount()
+{
+	uint32_t n = (uint32_t)g_untracked;
+	const LONG k = g_nCtx < kCtx ? g_nCtx : kCtx;
+	for (LONG i = 0; i < k; ++i)
+		for (int e = 0; e < UF_E_COUNT; ++e) n += g_ctxs[i].entry[e];
+	return n;
+}
+
+// Ticket 5889, condition 4: the server's liveness by the latch's rule from the control thread, with the last latch's
+// inputs; the heartbeat's age counts from the later of the heartbeat and this thread's own thaw. A mapping closed under
+// the read (the composite announces it with UnitFilter_PremiseEnded first) reads as no section.
+static int TickLiveness(int compositeOn)
+{
+	VPShellHeader* hdr = g_lvHdr;
+	if (!hdr) return UFL_NOSECTION;
+	uint32_t spid = 0;
+	__try { return Liveness(hdr, (int)g_lvRing, g_lvFrameSrv, (int)g_lvStaleMs, g_freq, g_tickThaw.at, compositeOn, &spid); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); t_excHave = false; }
+	return UFL_NOSECTION;
+}
+
+static const char* const kTickClearNames[] = { "none", "drawing", "target", "switched", "server" };
+
+void UnitFilter_ControlTick(const UnitFilterTick& t)
+{
+	if (t.log && !g_log) g_log = t.log;
+	if (!g_freq) return;
 	LARGE_INTEGER q; QueryPerformanceCounter(&q);
-	if ((double)(q.QuadPart - g_latchQpc) * 1000.0 / (double)g_freq > 1000.0)
+	g_tickThaw.Note(q.QuadPart, g_freq);
+	// condition 1's record, every tick: did the draw counters move since the last tick with no latch between?
+	const LONGLONG latch = InterlockedCompareExchange64(&g_latchQpc, 0, 0);
+	const uint32_t draws = DrawCount();
+	const bool moved = draws != g_tickDraws, latched = latch != g_tickLatch;
+	g_tickDraws = draws;
+	g_tickLatch = latch;
+	g_tickDrawRun = moved && !latched ? g_tickDrawRun + 1 : 0;
+	if ((!g_dropNow && !g_mDropBits) || !latch) return;
+	const double ageMs = (double)(q.QuadPart - latch) * 1000.0 / (double)g_freq;
+	if (ageMs <= 1000.0) return;   // the first condition, as since epic 0040
+	// the latch is older than 1 s: cleared only when what it relies on has ended
+	int why = TCW_NONE, live = UFL_LIVE;
+	const char* premWhy = "";
+	const LONG premSeq = g_premSeq;
+	if (g_tickDrawRun >= 3) why = TCW_DRAWING;
+	else if (premSeq != g_latchPremSeq) { why = TCW_PREMISE; premWhy = g_premWhy; }
+	else if (t.compositeOn != g_latchCompositeOn || t.mode != g_latchMode || t.modelMode != g_latchModelMode
+	         || t.hookModels != g_latchHookModels || t.hookUnits != g_latchHookUnits) why = TCW_SWITCHED;
+	else if ((live = TickLiveness(t.compositeOn)) != UFL_LIVE) why = TCW_SERVER;
+	else if (g_premSeq != premSeq) { why = TCW_PREMISE; premWhy = g_premWhy; }   // a section closed under the read
+	if (why == TCW_NONE)
 	{
-		InterlockedExchange(&g_mDropBits, 0);   // ticket 4874: the model bits as the unit bit
-		if (!g_dropNow) return;
-		InterlockedExchange(&g_dropNow, 0);
-		InterlockedExchange(&g_setNow, 0);
-		InterlockedExchange(&g_maskDropNow, 0);   // ticket 4785
-		InterlockedExchange(&g_maskSetNow, 0);
-		g_clearedByTick++;
-		ULOG("unit_filter: no Present of the target for 1 s: the latch is cleared (every draw passes until the next Present)");
+		if (latch != g_keptLatch)
+		{
+			g_keptLatch = latch;
+			InterlockedIncrement(&g_keptByTick);
+			if (g_keptLines < 20)
+			{
+				g_keptLines++;
+				ULOG("unit_filter: no Present of the target for %.1f s, the latch kept: the target, the hooks and the server unchanged "
+				     "(units %s, model bits 0x%lX; ticket 5889)%s", ageMs / 1000.0, g_dropNow ? "dropped" : "pass", g_mDropBits,
+				     g_keptLines == 20 ? " (the last such line of this process)" : "");
+			}
+		}
+		return;
 	}
+	if (InterlockedCompareExchange64(&g_latchQpc, 0, 0) != latch) return;   // a Present latched meanwhile: its own premises
+	// Ticket 5728: the mark for the tap's header, before and after the clearing: a Present between the two takes the first,
+	// and a mark on a frame whose latch holds says nothing (the server reads it only for an empty tap without the latch)
+	InterlockedOr(&g_mClearedBits, g_mDropBits);
+	InterlockedOr(&g_mClearedBits, InterlockedExchange(&g_mDropBits, 0));   // ticket 4874: the model bits as the unit bit
+	InterlockedExchange(&g_dropNow, 0);
+	InterlockedExchange(&g_setNow, 0);
+	InterlockedExchange(&g_maskDropNow, 0);   // ticket 4785
+	InterlockedExchange(&g_maskSetNow, 0);
+	InterlockedIncrement(&g_clearedByTick);
+	InterlockedExchange(&g_tickClearLive, live);
+	InterlockedExchange(&g_tickClearWhy, why);
+	char because[200];
+	if (why == TCW_DRAWING)
+		_snprintf_s(because, _TRUNCATE, "the filter's draws went on for three ticks without a Present of the target (the Present hook lost, frames presented elsewhere)");
+	else if (why == TCW_PREMISE) _snprintf_s(because, _TRUNCATE, "%s", premWhy);
+	else if (why == TCW_SWITCHED) _snprintf_s(because, _TRUNCATE, "the composite, the filter or its hooks were switched since the latch");
+	else _snprintf_s(because, _TRUNCATE, "the server is not live (%s)", kLiveNames[live < UFL_COUNT ? live : 0]);
+	ULOG("unit_filter: no Present of the target for %.1f s: the latch is cleared: %s (every draw passes until the next Present; ticket 5889)",
+	     ageMs / 1000.0, because);
 }
 
 // ===========================================================================
@@ -4628,14 +5032,17 @@ static void LogSum(void (*log)(const char*, ...), const char* what, const UfSum&
 	log("unitfilter %s: el=%.0fms mode=%s latched=0x%X drop_now=%ld off=%ld%s%s path2=%s presents=%u frames_set=%u frames_drop=%u frames_unable=%u filter_state=%u filter_reason=%u "
 	    "ignored_nosection=%u ignored_notinit=%u ignored_pid=%u ignored_stale=%u ignored_notcomposite=%u ignored_srvstate=%u dropped=%u passed_set=%u mismatch=%u "
 	    "untracked=%u ctx=%ld hashed=%u dii=%u di=%u d=%u dinst=%u diiind=%u dinstind=%u dauto=%u mask_drop_now=%ld frames_mask_drop=%u "
-	    "dropped_mask=%u passed_set_mask=%u progs %s",
+	    "dropped_mask=%u passed_set_mask=%u kept_by_tick=%ld cleared_by_tick=%ld tick_clear=%s%s%s progs %s",
 	    what, el, g_lastMode >= 0 ? kUnitFilterModeNames[g_lastMode] : "-", g_lastLatched == 0xFFFFFFFFu ? 0u : g_lastLatched, g_dropNow, g_off,
 	    g_off ? " off_why=" : "", g_off ? g_offWhy : "", g_path2, s.presents, s.framesSet, s.framesDrop, s.unable,
 	    fs & VPFILTER_STATE_MASK, (fs & VPFILTER_REASON_MASK) >> VPFILTER_REASON_SHIFT,
 	    s.ignored[UFL_NOSECTION], s.ignored[UFL_NOTINIT], s.ignored[UFL_PID], s.ignored[UFL_STALE], s.ignored[UFL_NOTCOMPOSITE], s.ignored[UFL_SRVSTATE],
 	    dropped, s.passedSet, s.mismatch, s.untracked, g_nCtx, s.hashed,
 	    s.entry[UF_E_DII], s.entry[UF_E_DI], s.entry[UF_E_D], s.entry[UF_E_DINST], s.entry[UF_E_DIIIND], s.entry[UF_E_DINSTIND], s.entry[UF_E_DAUTO],
-	    g_maskDropNow, s.framesMaskDrop, droppedMask, s.passedSetMask, progs);
+	    g_maskDropNow, s.framesMaskDrop, droppedMask, s.passedSetMask,
+	    g_keptByTick, g_clearedByTick, kTickClearNames[g_tickClearWhy <= TCW_SERVER ? g_tickClearWhy : 0],   // ticket 5889
+	    g_tickClearWhy == TCW_SERVER ? "-" : "", g_tickClearWhy == TCW_SERVER ? kLiveNames[g_tickClearLive < UFL_COUNT ? g_tickClearLive : 0] : "",
+	    progs);
 }
 
 // ticket 4874: "modelfilter 1s:" and "modelfilter totals:" (the model counters, the tap's, per model program)
@@ -4690,32 +5097,80 @@ static void MLog(void (*log)(const char*, ...), const char* what, const MfSum& s
 	const double f = (double)(g_freq ? g_freq : 1);
 	const uint32_t fs2 = g_filterState2 == 0xFFFFFFFFu ? 0u : g_filterState2;
 	const SetTable* t = g_set;
+	// Ticket 6013: two lines, because one was cut at the log's 2047 characters (the "totals" line lost the end of progs in
+	// every game). The first holds what the readers of the 1 s lines use, the second ("modelfilter more 1s:", "modelfilter more
+	// totals:") the rest and progs; each fits with every number at its widest (test_model_lines_6013). No key is in both.
 	log("modelfilter %s: el=%.0fms drop_bits=0x%lX tap_bits=0x%lX tap_all=%ld off=%ld%s%s path2=%s filter_state2=0x%X set_gen=%u set_keys=%u set_result=%u "
-	    "set_reads=%u published=%u frame_seq=%llu truncated=%u unacked=%u frames_unable_c=%u frames_unable_l=%u%s buf_init=%u buf_noinit=%u tex_init=%u "
-	    "tex_noinit=%u tex_noid=%u hash_kb=%llu hash_ms=%.2f copy_kb=%llu copy_ms=%.2f draw_ms=%.2f publish_ms=%.2f place_miss=%u budget_fail=%u "
-	    "om_full=%u sh_full=%u int_full=%u cl_full=%u cl_stale=%u res_full=%u lost=%u rb_new=%u rb_hashed=%u rb_failed=%u rb_full=%u rb_notkeyable=%u rb_pending=%u rb_kb=%llu write_cleared=%u "
-	    "map_cache=%d map_cached=%u map_direct=%u fwd_kb=%llu fwd_ms=%.2f unwritten_kb=%llu tail_kb=%llu stage_kb=%llu stage_fail=%u ww_fail=%u verify_kb=%llu "
-	    "verify_bad=%u late_pages=%u rec_kb=%llu rec_diff=%u rec_noold=%u tail_read=%s tail_ms=%.3f tail_vkb=%llu tail_diff=%u "
-	    "map_direct_wc=%u direct_kb=%llu direct_ms=%.3f direct_read=%s%s direct_vq=%u direct_vkb=%llu direct_diff=%u "
-	    "pub_async=%d pub_async_n=%u pub_kb=%llu pub_main_ms=%.3f pub_join_ms=%.3f pub_join_waits=%u place_ms=%.3f place_n=%u merge_async=%d merge_ms=%.3f merge_n=%u merge_diff=%u "
-	    "capture_staging=%d map_cb=%u map_cb_staged=%u map_noover=%u cb_fwd_kb=%llu tail_fwd_kb=%llu progs %s",
+	    "set_reads=%u published=%u frame_seq=%llu truncated=%u unacked=%u frames_unable_c=%u frames_unable_l=%u%s "
+	    "hash_kb=%llu hash_ms=%.2f copy_kb=%llu copy_ms=%.2f draw_ms=%.2f publish_ms=%.2f place_miss=%u budget_fail=%u "
+	    "om_full=%u sh_full=%u int_full=%u cl_full=%u res_full=%u lost=%u map_cache=%d map_cached=%u map_direct=%u fwd_kb=%llu fwd_ms=%.2f "
+	    "unwritten_kb=%llu tail_kb=%llu stage_kb=%llu verify_bad=%u late_pages=%u tail_ms=%.3f map_direct_wc=%u direct_kb=%llu direct_ms=%.3f "
+	    "pub_main_ms=%.3f pub_join_ms=%.3f place_ms=%.3f merge_ms=%.3f map_cb_staged=%u",
 	    what, el, g_mDropBits, g_mTapBits, g_mTapAll, (LONG)ModelsOff(), ModelsOff() ? " off_why=" : "", ModelsOff() ? (g_exc ? "exception" : g_moffWhy) : "",
 	    g_mpath2, fs2, t ? t->generation : 0u, t ? t->count : 0u, g_setResult, s.setReads, s.published, (unsigned long long)g_frameSeq, s.truncated, s.unacked,
-	    g_mFramesUnable[0], g_mFramesUnable[1], mc, s.bufInit, s.bufNoInit, s.texInit, s.texNoInit, s.texNoId,
+	    g_mFramesUnable[0], g_mFramesUnable[1], mc,
 	    (unsigned long long)(s.hashBytes / 1024), (double)s.hashQpc * 1000.0 / f, (unsigned long long)(s.copyBytes / 1024), (double)s.copyQpc * 1000.0 / f,
-	    (double)s.drawQpc * 1000.0 / f, (double)s.pubQpc * 1000.0 / f, s.placeMiss, s.budgetFail, s.omFull, s.shFull, s.intFull, s.clFull, s.clStale,
-	    s.resFull, g_lostDropped, s.rbNew, s.rbHashed, s.rbFailed, s.rbFull, s.rbNotKeyable, s.rbPending, (unsigned long long)(s.rbBytes / 1024), s.writeCleared,
-	    g_mapCache, s.mapCached, s.mapDirect, (unsigned long long)(s.fwdBytes / 1024), (double)s.fwdQpc * 1000.0 / f, (unsigned long long)(s.unwrittenBytes / 1024), (unsigned long long)(s.tailBytes / 1024),
-	    (unsigned long long)(g_stageBytes / 1024), s.stageFail, s.wwFail, (unsigned long long)(s.verifyBytes / 1024), s.verifyBad, s.latePages,
-	    (unsigned long long)(s.recBytes / 1024), s.recDiff, s.recNoOld, kTailReadNames[g_tailLevel], (double)s.tailQpc * 1000.0 / f,
-	    (unsigned long long)(s.tailVBytes / 1024), s.tailDiff,
-	    s.mapDirectWc, (unsigned long long)(s.directBytes / 1024), (double)s.directQpc * 1000.0 / f, kTailReadNames[g_directLevel],   // ticket 0878
-	    g_directAll ? "/all" : g_directWine ? "/wine" : "", s.directVq, (unsigned long long)(s.directVBytes / 1024), s.directDiff,
-	    g_pubAsync && !g_pubThreadFailed ? 1 : 0, s.pubAsyncN, (unsigned long long)(s.pubBytes / 1024), (double)s.pubMainQpc * 1000.0 / f,   // ticket 0876
-	    (double)s.pubJoinQpc * 1000.0 / f, s.pubJoinWaits, (double)s.placeQpc * 1000.0 / f, s.placeN,
-	    MergeQueued() ? g_mergeAsync : 0, (double)s.mergeQpc * 1000.0 / f, s.mergeN, s.mergeDiff,   // ticket 0876 step 2
-	    g_mapCache ? g_capStage : 0, s.mapCb, s.mapCbStaged, s.mapNoover, (unsigned long long)(s.cbFwdBytes / 1024),   // ticket 0925
+	    (double)s.drawQpc * 1000.0 / f, (double)s.pubQpc * 1000.0 / f, s.placeMiss, s.budgetFail, s.omFull, s.shFull, s.intFull, s.clFull,
+	    s.resFull, g_lostDropped, g_mapCache, s.mapCached, s.mapDirect, (unsigned long long)(s.fwdBytes / 1024), (double)s.fwdQpc * 1000.0 / f,
+	    (unsigned long long)(s.unwrittenBytes / 1024), (unsigned long long)(s.tailBytes / 1024), (unsigned long long)(g_stageBytes / 1024), s.verifyBad, s.latePages,
+	    (double)s.tailQpc * 1000.0 / f, s.mapDirectWc, (unsigned long long)(s.directBytes / 1024), (double)s.directQpc * 1000.0 / f,   // ticket 0878
+	    (double)s.pubMainQpc * 1000.0 / f, (double)s.pubJoinQpc * 1000.0 / f, (double)s.placeQpc * 1000.0 / f, (double)s.mergeQpc * 1000.0 / f,   // ticket 0876
+	    s.mapCbStaged);   // ticket 0925
+	log("modelfilter more %s: buf_init=%u buf_noinit=%u tex_init=%u tex_noinit=%u tex_noid=%u cl_stale=%u rb_new=%u rb_hashed=%u rb_failed=%u rb_full=%u "
+	    "rb_notkeyable=%u rb_pending=%u rb_kb=%llu write_cleared=%u stage_fail=%u ww_fail=%u verify_kb=%llu rec_kb=%llu rec_diff=%u rec_noold=%u "
+	    "tail_read=%s tail_vkb=%llu tail_diff=%u direct_read=%s%s direct_vq=%u direct_vkb=%llu direct_diff=%u "
+	    "pub_async=%d pub_async_n=%u pub_kb=%llu pub_join_waits=%u place_n=%u merge_async=%d merge_n=%u merge_diff=%u "
+	    "capture_staging=%d map_cb=%u map_noover=%u cb_fwd_kb=%llu tail_fwd_kb=%llu progs %s",
+	    what, s.bufInit, s.bufNoInit, s.texInit, s.texNoInit, s.texNoId, s.clStale, s.rbNew, s.rbHashed, s.rbFailed, s.rbFull,
+	    s.rbNotKeyable, s.rbPending, (unsigned long long)(s.rbBytes / 1024), s.writeCleared, s.stageFail, s.wwFail, (unsigned long long)(s.verifyBytes / 1024),
+	    (unsigned long long)(s.recBytes / 1024), s.recDiff, s.recNoOld, kTailReadNames[g_tailLevel], (unsigned long long)(s.tailVBytes / 1024), s.tailDiff,
+	    kTailReadNames[g_directLevel], g_directAll ? "/all" : g_directWine ? "/wine" : "", s.directVq, (unsigned long long)(s.directVBytes / 1024), s.directDiff,
+	    g_pubAsync && !g_pubThreadFailed ? 1 : 0, s.pubAsyncN, (unsigned long long)(s.pubBytes / 1024), s.pubJoinWaits, s.placeN,   // ticket 0876
+	    MergeQueued() ? g_mergeAsync : 0, s.mergeN, s.mergeDiff,   // ticket 0876 step 2
+	    g_mapCache ? g_capStage : 0, s.mapCb, s.mapNoover, (unsigned long long)(s.cbFwdBytes / 1024),   // ticket 0925
 	    (unsigned long long)(s.tailFwdBytes / 1024), progs);
+}
+
+// Ticket 6013: "modelfilter ident 1s:" and "modelfilter ident totals:", only while model_identity_timer is on: the parts of the
+// timed draws as the clock gave them (IDT_*, nothing taken off), and the clock's own cost beside them: null_ms, in place, and
+// clock_ns, the median of five loops of 200 reads made here
+static void IdentLine(void (*log)(const char*, ...), const char* what, const uint64_t* v, double clockNs)
+{
+	const double f = 1000.0 / (double)(g_freq ? g_freq : 1);
+	log("modelfilter ident %s: timed_1_in=%u timed=%llu void=%llu clock_ns=%.1f all_ms=%.4f target_ms=%.4f null_ms=%.4f ask_ms=%.4f ident_ms=%.4f "
+	    "set_ms=%.4f rest_ms=%.4f release_ms=%.4f compared=%llu same=%llu same_ident_ms=%.4f same_all_ms=%.4f",
+	    what, g_identEvery, v[IDT_N], v[IDT_VOID], clockNs, (double)v[IDT_ALL] * f, (double)v[IDT_TARGET] * f, (double)v[IDT_NULL] * f, (double)v[IDT_ASK] * f,
+	    (double)v[IDT_IDENT] * f, (double)v[IDT_SET] * f, (double)v[IDT_REST] * f, (double)v[IDT_RELEASE] * f, v[IDT_CMP], v[IDT_SAME],
+	    (double)v[IDT_SAME_IDENT] * f, (double)v[IDT_SAME_ALL] * f);
+}
+static void IdentStatsLines(void (*log)(const char*, ...))
+{
+	if (!g_identEvery) return;
+	static uint32_t s_seen[kCtx][IDT_COUNT];
+	static uint64_t s_tot[IDT_COUNT];
+	uint64_t d[IDT_COUNT] = {};
+	const LONG n = g_nCtx;
+	for (LONG i = 0; i < n; ++i)
+		for (int k = 0; k < IDT_COUNT; ++k)
+		{
+			const uint32_t x = g_ctxs[i].idt[k];
+			d[k] += (uint32_t)(x - s_seen[i][k]);   // mod 2^32
+			s_seen[i][k] = x;
+		}
+	for (int k = 0; k < IDT_COUNT; ++k) s_tot[k] += d[k];
+	int64_t run[5];
+	for (int r = 0; r < 5; ++r)
+	{
+		const int64_t q0 = QpcNow();
+		int64_t q = q0;
+		for (int i = 0; i < 200; ++i) q = QpcNow();
+		int at = r;
+		for (; at > 0 && run[at - 1] > q - q0; --at) run[at] = run[at - 1];
+		run[at] = q - q0;
+	}
+	const double clockNs = (double)run[2] * 1e9 / (double)(g_freq ? g_freq : 1) / 200.0;
+	IdentLine(log, "1s", d, clockNs);
+	IdentLine(log, "totals", s_tot, clockNs);
 }
 static void ModelStatsLines(void (*log)(const char*, ...), double el, const UfSum& cur, const UfSum& d)
 {
@@ -4739,6 +5194,7 @@ static void ModelStatsLines(void (*log)(const char*, ...), double el, const UfSu
 	MLog(log, "1s", dd, d, el);
 	MLog(log, "totals", c, cur, el);
 	prev = c;
+	IdentStatsLines(log);   // ticket 6013
 	if (g_copyMove || g_readSpin)   // ticket 5221 (TEST ONLY keys set)
 		log("modelfilter race totals: skin_pend_reads=%ld copy_moves=%ld", g_skinPendReads, g_copyMoves);
 	{
@@ -4753,6 +5209,26 @@ static void ModelStatsLines(void (*log)(const char*, ...), double el, const UfSu
 	}
 	if (g_skinMixedIds || g_skinMixedPal)   // ticket 5234
 		log("modelfilter skinned totals: mixed_ids=%ld mixed_pal=%ld", g_skinMixedIds, g_skinMixedPal);
+	{
+		// ticket 5987: the record lists' arrays, logged only in a stats tick in which they changed
+		static uint32_t s_last[5];
+		uint32_t now[5] = { (uint32_t)g_listGrows, 0, 0, g_poolFreed, g_poolFreedKb };
+		uint64_t bytes = 0;
+		AcquireSRWLockShared(&g_listPoolLock);
+		now[1] = g_listPoolN;
+		for (uint32_t i = 0; i < g_listPoolN; ++i) bytes += ListBytes(g_listPool[i]);
+		ReleaseSRWLockShared(&g_listPoolLock);
+		now[2] = (uint32_t)(bytes / 1024);
+		if (now[0] != s_last[0] || now[3] != s_last[3])
+		{
+			log("modelfilter lists totals: grows=%u pooled=%u pooled_kb=%u freed=%u freed_kb=%u", now[0], now[1], now[2], now[3], now[4]);
+			memcpy(s_last, now, sizeof(s_last));
+		}
+	}
+	if (g_stageReads)   // ticket 5776: sources past their copy, read from the staging (a buffer grew, or its first frame)
+		log("modelfilter growth totals: staging_reads=%ld", g_stageReads);
+	if (g_mHold && (g_exeNext || g_holdLost || g_holdFull))   // ticket 5774
+		log("modelfilter owner totals: exe_next=%ld lost=%ld dropped_lost=%ld hold_full=%ld", g_exeNext, g_holdLost, g_dropNoRec, g_holdFull);
 	if (g_palRoute != PAL_STAGING)   // ticket 5234 (TEST ONLY key set)
 		log("modelfilter palette totals: route=%s pal_direct_maps=%ld pal_exe=%ld pal_drop_only=%ld pal_both=%ld",
 		    g_palRoute == PAL_DIRECT ? "direct" : g_palRoute == PAL_EXE ? "exe" : g_palRoute == PAL_DROP_ONLY ? "drop_only" : "both",

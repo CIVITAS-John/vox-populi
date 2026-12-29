@@ -86,6 +86,35 @@
 // game therefore switches the options from the next AI player on. Each change of the read state is one log line
 // ("pacing: D246: ..."); counters in SkipCountersLine ("animations on N (...)"). The TEST variable of option 4
 // (VP64_PACING_TEST_DRAIN_ANY_MOVEMENT=1) waives the Quick Movement half of this rule for both options.
+//
+// The quick tick after End Turn (ticket 5642: epic 5628 child C10, item R5 of the multithreaded AI build), [Performance]
+// EndTurnQuickTick (ticket 5645, off by default, live; the environment variable VP64_END_TURN_QUICK_TICK of a test wins): option 3's replacement also answers the option's tick for up to kEndTurnWindowMs after the DLL's
+// ICvEngineUtility1::sendTurnComplete returned (the human's End Turn, or the DLL's own end of the human's turn), while
+// the AI-turn byte is 0 and the hold is 0, so that the frame asks for the next Update (the one that ends the human's
+// turn and starts the AI players) on its next frame instead of after the EXE's 0.1 s tick. The window ends at the AI-turn
+// byte not 0 (option 3's own rule from then on), the hold, the DLL's sendTurnUnready, the active player's turn
+// start (PublishActivePlayerTurnStart) or change (GameplayActivePlayerChanged), a failed crossing, and the unload. One
+// window at a time (a send while one runs opens none). The window is timed until the AI-turn byte leaves 0: that age is
+// the hand-back latency in the counters line, also in the mode measure (VP64_END_TURN_QUICK_TICK=measure: nothing
+// answered; the stock latency for a comparison). Off: the key off, host=headless (no frame), option 3 not active
+// (nothing installed: nothing answers), and a multiplayer game (network or hot seat: the DLL's pregame, read after each
+// Update while the key is on; no window opens, an open one ends). The hooks are hand-written EngHook_ functions of the
+// four engine calls (proxy_pacing.cpp, found by gen_runtime.py's scan). Adapted from OberjarlMagnus's build "VP64
+// Multithreaded AI" v0.1.0-beta (github.com/OberjarlMagnus/Experimental-Build-VP64-5.5.1-, runtime/64bit
+// proxy/src/proxy_pacing.cpp and proxy/gen/gen_runtime.py: there on by default, with the cancels inserted by the
+// generator; its turn-start cancel never matched our model's interface name). The human's units' mission timers count
+// Updates (why option 3 stays out of the human's turn): in the window they run faster on screen, for at most
+// kEndTurnWindowMs; research/08-performance/mt-ai-c10.md.
+//
+// VP64_END_TURN_QUICK_TICK = until (ticket 5793): as on, but the tick is answered until the window ends (the AI-turn
+// byte, the hold, a cancel) instead of for 350 ms, with two limits: at most kEndTurnUntilUpdates Updates begun in the
+// window and kEndTurnUntilMs. The Updates counted are ALL that begin in the window after sendTurnComplete's return,
+// whoever asked for them (a quick tick or the EXE's own), not only those a quick tick began: the DLL gives the human's
+// busy units 600 Updates when the turn ends (SetBusyUnitUpdatesRemaining) and every Update uses one up, so the limit
+// must count what that budget counts. Past a limit the EXE's tick runs; the window stays open, is timed and the limit is
+// counted once. An unknown value of the key is off, with one log line.
+// The trace (5793): with the key on, until or measure, one line per window ("pacing: end-turn trace: ...", EndTurnTrace),
+// written at the first Update after the human's next turn start (or after the window's end when no AI turn came).
 #pragma once
 #include <windows.h>
 #include <stddef.h>
@@ -216,6 +245,68 @@ State CurrentState();
 // "state active, site calls N (shortened N, stock N, other thread N), other callers N, checks N, installs N"
 void CountersLine(char* out, size_t cap);
 
+// ---- the quick tick after End Turn (ticket 5642; the paragraph above #pragma once) -------------------------------
+const DWORD kEndTurnWindowMs = 350;  // the build's value
+// The limits of the mode until (ticket 5793): Updates begun in the window by any tick, and ms after the return. The 60th
+// Update may still be begun by a quick tick, the 61st not: the frame that gets the answer makes its request at once, the
+// request sets the pending count on the main thread, and while an Update is pending every request is skipped until its end
+// (game-core-thread.md 6.2 skip 1), so no second quick request lies between an answer and the count at its begin. The tick is answered at 9,999 ms and no longer at 10,000.
+const LONG kEndTurnUntilUpdates = 60;
+const DWORD kEndTurnUntilMs = 10000;
+// Why a window ended (the counters).
+enum EndTurnWhy
+{
+	kEndTurnAi = 0,        // the AI-turn byte not 0 (1: option 3's own rule from here)
+	kEndTurnHold,          // the hold set
+	kEndTurnUnready,       // sendTurnUnready (the human took the End Turn back)
+	kEndTurnStart,         // ICvUserInterface2's PublishActivePlayerTurnStart
+	kEndTurnPlayer,        // GameplayActivePlayerChanged
+	kEndTurnFailed,        // the crossing of sendTurnComplete failed
+	kEndTurnMultiplayer,   // the game is multiplayer
+	kEndTurnSwitchedOff,   // configured off
+	kEndTurnUnload,        // the proxy's unload
+	kEndTurnWhyCount
+};
+// The mode for this proxy load (OnUpdate decides once: the key, not headless, option 3 not off). Off ends a window.
+// Measure: the windows open and their hand-back latency is counted, but nothing is answered (the stock latency).
+enum EndTurnMode
+{
+	kEndTurnOff = 0,
+	kEndTurnMeasure = 1,
+	kEndTurnOn = 2,
+	kEndTurnUntil = 3  // ticket 5793: as on, until the AI-turn byte, with the two limits above
+};
+// The key's text (NULL or "" = not set): 1, on, until, measure, 0 and off are known; anything else is off with *unknown
+// true (the caller logs it once).
+int EndTurnParse(const char* value, bool* unknown);
+// Ticket 5645: the mode asked for: the variable's (EndTurnParse) when it is set, else the option's (on or off).
+int EndTurnAsked(const char* variable, bool option, bool* unknown);
+// The mode of this load: the key's, but off under host=headless (no frame) and with option 3 off (tickMs < 0).
+int EndTurnModeFor(int key, bool headless, int tickMs);
+const char* EndTurnModeName(int mode);
+void EndTurnConfigure(int mode);
+int EndTurnMode();
+// The game is multiplayer (network or hot seat): no window opens; true ends an open one.
+void EndTurnSetMultiplayer(bool multiplayer);
+// Before the EXE's sendTurnComplete: the id of the window it opens (0 = none: off, multiplayer, or one already open).
+long EndTurnSend();
+// After it returned: the window runs from now (nothing for id 0, or when a cancel ended it during the call).
+void EndTurnReturn(long id);
+// Ends an open window (why: EndTurnWhy). kEndTurnStart also closes the trace of the window before (the human's next turn).
+void EndTurnCancel(int why);
+// Top of each Update (the game-core thread, before anything else of it): counts the Update in an open window, marks its
+// begin in the trace and logs a finished trace. Nothing when off (one read).
+void EndTurnUpdateBegin();
+// After each outermost Update: marks its end. Nothing when off.
+void EndTurnUpdateEnd();
+// Before and after the DLL's post-turn AutoSave crossing (proxy_bgsave_hook.cpp). Nothing when off.
+void EndTurnSaveMark(bool end);
+// "end-turn quick tick counters: on, windows N (...), frames answered N, frames after 350 ms N; hand-backs N, ms from
+// sendTurnComplete's return to the AI-turn byte: mean N, max N; ended by ..." With until: "frames past a limit N" in
+// place of "frames after 350 ms N", and at the end "; windows that met the limit of 60 Updates N, of 10000 ms N". Last in
+// every mode: "; turn starts seen N" (a turn start after the window has ended is in no other count).
+void EndTurnCountersLine(char* out, size_t cap);
+
 // ---- option 2 (ticket 4665) -------------------------------------------------------------------------------------
 // Top of each Update: off = nothing at all (decided at the first call of the load); pending = the install (its failure
 // is a boot failure); active = the AI-turn byte's sample for this Update; stopped = nothing.
@@ -242,6 +333,27 @@ bool DrainRestore(const char* why, char* line, size_t cap);
 // Movement off N, settings unknown N, held N, flag bit 1 N, queue changing N; records walked N (max N), N us (max N us)"
 void DrainCountersLine(char* out, size_t cap);
 
+// ---- ticket 5670: a live change (research/06-tooling-and-workflows/live-options.md 5.2) -------------------------------
+// Called by the proxy's apply step (proxy_live_sinks.cpp) on the game-core thread at the top of BeforeUpdate, before
+// OnUpdate: no Update runs, so option 2's sample and option 4's byte are between two Updates. Each returns 1 (applied: the
+// state a start with the value would reach at that Update) or 0 (refused), with one clause in text.
+// Option 3 (the core): off -> on = pending (the next Update installs, with the start's checks); on -> off = the vptr put
+// back (as Restore) and off; on -> another tick = the replacement answers it from its next call; pending: the tick its
+// install will use; stopped (a check failed in this load) = refused until the next start. Before the first Update: taken
+// by the first Update.
+int TickLive(int tickMs, char* text, size_t cap);
+// Options 2 and 4 (the core): the same values = nothing; else option 4's byte set back first (as at an Update's top) and
+// both decided again by the next SkipBefore from c, as at a start (option 2 installs again with its checks). Option 2
+// stopped = refused; option 4 stopped in this load stays stopped (one LOUD line at the decision).
+int SkipLive(const SkipConfig& c, char* text, size_t cap);
+// The glue (the product): the configuration's values updated, the EXE's main thread found when option 3 comes on, the
+// quick tick after End Turn decided again; a value before the first OnUpdate is kept for it.
+int LiveTick(int tickMs, char* text, size_t cap);
+int LiveSkip(int skip, int drain, char* text, size_t cap);
+int LiveEndTurn(bool on, char* text, size_t cap);  // ticket 5645: [Performance] EndTurnQuickTick, decided again
+// The DLL's CvPreGame (ICvPreGame1): 1 = a network or hot seat game, 0 = neither, -1 = it could not be asked.
+int LiveNetworkGame();
+
 // ---- option 2 value 2 (ticket 0571) -------------------------------------------------------------------------------
 // "option 2 value 2 counters: gaps N (to the EXE's gate N; written: at most 100 records N, queue changing N);
 // undispatched records at a gap max N (all gaps N); walks N us (max N us); option 4 at gated gaps: cleared N, not
@@ -260,6 +372,25 @@ ULONG_PTR LastReturnAddress();
 ULONG_PTR CopyVptr();
 long SiteCalls();
 long Shortened();
+// The quick tick after End Turn (ticket 5642).
+long EndTurnOpened();
+long EndTurnBusy();
+long EndTurnRefusedMp();
+long EndTurnShortened();   // frames the window answered (also counted in Shortened)
+long EndTurnLate();        // frames of a window older than kEndTurnWindowMs (stock), mode on
+long EndTurnLatencies();   // windows ended by the AI-turn byte (hand-backs timed)
+long EndTurnLatencyMax();  // their longest, ms
+long EndTurnEnded(int why);
+long EndTurnStarts();        // turn starts that reached EndTurnCancel, a window open or not (ticket 5793)
+long EndTurnLimitUpdates();  // windows that met the limit of kEndTurnUntilUpdates (until; counted once per window)
+long EndTurnLimitTime();     // windows that met the limit of kEndTurnUntilMs
+long EndTurnUpdatesInWindow();  // Updates begun in the current (or last) window, any tick
+long EndTurnTraces();        // trace lines written
+bool EndTurnOpen();
+// The trace's clock in 0.1 ms (QueryPerformanceCounter; NULL = back to it).
+void SetEndTurnTraceClock(LONGLONG (*now)());
+// The clock the window reads (GetTickCount; NULL = back to it).
+void SetEndTurnClock(DWORD(WINAPI* now)());
 long SiteStock();
 long SiteOtherThread();
 long OtherCallers();

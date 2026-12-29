@@ -430,6 +430,21 @@ static void TestLuaStat()
 	const StatTest::LuaStat over = StatTest::LuaStatRead(StatTest::kLuaStatOver, 1, 0);
 	Check("luastat (negative): an id past the table counts under the overflow row, a phase past 2 as unknown",
 	      over.calls == 1 && over.ticks == 1);
+	// Ticket 5605: the lean column (proxy-lua-calls.tsv lean_calls): a kRt_LuaCallLean counts in its function's row as a
+	// kRt_LuaCall would, and in lean besides; never in would.
+	for (int i = 0; i < 100; ++i) StatTest::LuaStatAdd(30, 1, 2, 10, 24, 4, false, i % 4 == 0);
+	before = g_locked;
+	StatTest::LuaStatAdd(30, 15, 2, 10, 24, 4, false, true);
+	const long leanNoChan = g_locked - before;
+	const StatTest::LuaStat lc = StatTest::LuaStatRead(30, 1, 2), la = StatTest::LuaStatRead(30, 2, 2);
+	sprintf(detail, "core %lld calls, %lld lean, %lld would; aux %lld calls, %lld lean; interlocked adds without a channel %ld",
+	        lc.calls, lc.lean, lc.would, la.calls, la.lean, leanNoChan);
+	Check("luastat (5605): lean calls count in their row and in the lean column (25 of 100), never as would",
+	      lc.calls == 100 && lc.lean == 25 && lc.would == 0 && lc.ticks == 1000 && la.calls == 1 && la.lean == 1, detail);
+	Check("luastat (5605): a lean call from a thread without a channel adds interlocked (5 adds: calls, ticks, in, out, lean)",
+	      leanNoChan == 5, detail);
+	Check("luastat (5605): calls without the lean flag leave the lean column at 0",
+	      StatTest::LuaStatRead(10, 0, 1).lean == 0 && StatTest::LuaStatRead(20, 2, 2).lean == 0);
 }
 
 int main(int argc, char** argv)

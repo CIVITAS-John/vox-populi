@@ -26,7 +26,10 @@ its side effects.
    (`CvPlayer.cpp`:41749-41770). For a major civ they read `CvGame::m_cityDistancePlots`, whose getters run `Update()`
    when the map is dirty (`CvDistanceMap.cpp`:123-168); for a minor civ they use the capital and `plotDistance` (no map).
    `CvDistanceMapByPlots::Update()` (226-266) reads only the alive players, their city lists (ids, plots) and
-   `isMajorCiv`. Every change of those calls `SetClosestCityMapDirty()` **after** the change: `initCity`
+   `isMajorCiv` (and, **corrected 2026-12-20, 5871**, the owner of each plot, which decides between cities at the same
+   distance; a change of an owner called nothing until 5871's mend, so until then a map refreshed early and one refreshed
+   late in the turn could differ; the guard below replays the same call and is not touched by this:
+   `03-dll-engine-boundary/save-determinism.md` 2k). Every change of the others calls `SetClosestCityMapDirty()` **after** the change: `initCity`
    (`CvPlayer.cpp`:2923, after `addCity` and `init`), `deleteCity` (41719; `acquireCity` and city death go through it),
    loading (45957); a player's death follows the deletion of its last city, a rebirth an `initCity`. So outside the
    inside of `initCity` (between `addCity()` and its `SetClosestCityMapDirty()`), a read returns the current state
@@ -52,7 +55,11 @@ its side effects.
    and adjacency flags (`CvPlot.h`:977-980), memo bits of terrain facts. `[I]` none of them changes what a later call
    returns; the identity runs (section 6) are the check.
 4. *An original defect, harmless to the removal:* `goodPlots.top()` after the last `pop()` reads an empty priority
-   queue (`CvPlayerAI.cpp`:3433) when fewer candidates than 5 exist: a read of freed or unused memory, no write.
+   queue (`CvPlayerAI.cpp`:3433) whenever the last candidate is taken without a 30 % drop before it: a read of the
+   vector's still-allocated buffer past its size (it returns the candidate just taken), no write, no fault in our builds,
+   the same list as with a check. Upstream #13885 adds the check (ticket 5631, 2026-12-16, `[C]` + stand-in `[L]`:
+   [upstream-take-13885.md](../03-dll-engine-boundary/upstream-take-13885.md) 3). (Corrected 2026-12-16 by 5631; was
+   "when fewer candidates than 5 exist: a read of freed or unused memory".)
 
 **The speed path** (`CvPlayerAI::IsNicePlotForCitadel`, `VP64_SPEED_P3`): with `MOD_EVENTS_PLOT` off, keep the once per
 player per turn test on `m_iCurrentCitadelTargetsTurn` (set it as the original does), run the guard of item 1, return
@@ -927,6 +934,12 @@ in such a window. Files `oldpc-grade/grade-{G,L}.txt` (ref pin), `grade-{G,L}-ta
 2. **TA11: DROP.** With TA11 the turn is slower than without it: G +1.34 %, L +2.46 % (+2.10 % windowed), significant
    in both games. Its define stays out of product builds; its code can stay behind `VP64_SPEED_P3_TA11` (off) or be
    left out when the pin batch re-makes the package.
+   **Done 2026-12-18 (ticket 5627): TA11's code is removed from the x64 line**, VP64 branch `x64-0.1b10a-retire-ta11`,
+   one commit `af3e0f51f` on the pin `1ce8dcba5`: the define, the recorder, the replay and TA11's part of the counting
+   build (counters `P3_TA11*`); DG8's count under `VP64_SPEED_P3_COUNT` and everything else of P3 stay. Product source
+   unchanged after the preprocessor `[C]` (`upstream-dll-takes.md` section 41). The code can still be read at `1ce8dcba5`
+   and on `perf/speed-p3-55-ta17`. Its exact key did not track new scoring inputs by itself: whoever tries such a reuse
+   again has to extend the key with every input a later scoring change reads.
 3. **TA17 (`VP64_SPEED_P3_TA17`)**: it changes only the headless host (tests, timing, the server's own headless runs),
    never a player's game; turning it on is a matter for the headless tooling, not for the product. It stays OFF in
    product builds until the MC's word.

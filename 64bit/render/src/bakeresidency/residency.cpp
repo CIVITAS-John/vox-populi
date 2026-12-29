@@ -127,6 +127,54 @@ struct Residency::Impl {
     std::vector<Tile> t;
     std::vector<uint32_t> visible, order;
     DrawLaps laps;                 // ticket 5537: the last beforeDraw's laps (counters only)
+    std::vector<WalkEvent>* walkTrace = nullptr;   // ticket 5612: traceWalks (tests)
+    bool fullWalk = false;                         // ticket 5612: setFullWalk (tests)
+    // Ticket 5612 (epic 0686): beforeDraw's two walks (the draw copies, the hand-over) visit rings 0 and 1 (near1), the
+    // visible set and the tiles marked since the last walk, in ascending index (the order of the walk over every tile, so
+    // the draw ids from the free list and the setTileCache calls come in the same order). Marked: every tile set dirty, the
+    // tiles that leave rings 0 and 1 (they may hold draw copies), every tile the near machine is told about or that its
+    // frame may change (its nearShown key may change). markAll (a field, a release, a restored near state): every tile.
+    std::vector<uint8_t> marked;   // per tile: in marks
+    std::vector<uint32_t> marks;
+    bool markAll = true;
+    void mark(size_t i) {
+        if (i >= marked.size() || marked[i]) return;
+        marked[i] = 1;
+        marks.push_back(static_cast<uint32_t>(i));
+    }
+    void setDirty(size_t i) {
+        t[i].dirty = true;
+        mark(i);
+    }
+    // The walk's list: the marks with rings 0 and 1 and the visible set added, ascending. Again after the draw copies'
+    // walk, whose out-of-memory path can mark tiles (an eviction) that the hand-over must visit.
+    size_t sortedN = 0;   // marks[0, sortedN) is the last sorted list (nothing added since when the size is the same)
+    void gatherWalk() {
+        for (uint32_t i : near1) mark(i);
+        for (uint32_t i : visible) mark(i);
+        if (marks.size() != sortedN) {
+            std::sort(marks.begin(), marks.end());
+            sortedN = marks.size();
+        }
+    }
+    void clearMarks() {
+        for (uint32_t i : marks)
+            if (i < marked.size()) marked[i] = 0;
+        marks.clear();
+        sortedN = 0;
+        markAll = false;
+    }
+    void traceWalk(size_t i, uint8_t what, int32_t a, int32_t b, uint32_t key = 0, uint32_t gen = 0) {
+        if (!walkTrace) return;
+        WalkEvent e;
+        e.tile = static_cast<uint32_t>(i);
+        e.what = what;
+        e.a = a;
+        e.b = b;
+        e.key = key;
+        e.generation = gen;
+        walkTrace->push_back(e);
+    }
     // ticket 5586: at radius -1 a visible-set change sets rings 0 and 1 only (nearRings; near1 lists every tile whose dist
     // is 0 or 1) and leaves the full rings and the bake order stale until a reader needs them (ensureRings). noBakeDue:
     // a scan found no tile that needs a bake; cleared by anything that can make one need it.
@@ -136,6 +184,14 @@ struct Residency::Impl {
     bool noBakeDue = false;
     size_t cursor = 0;
     size_t staleCursor = 0;        // issue 0365: idle()'s stale pass (ResidencyOptions::staleFirst); reset with cursor
+    // ticket 5643 (ResidencyOptions::freshFirst, balancedBake; adapted from OberjarlMagnus's "VP64 Multithreaded AI"
+    // v0.1.0-beta): the fresh pass's cursor (reset with cursor), the admitted attempts of the pass (0..kFreshAttempts; the
+    // last one is the visible re-bake's slot), and the two as in force (init: radius -1 only)
+    size_t freshCursor = 0;
+    static constexpr unsigned kFreshAttempts = 7;
+    unsigned freshAttempts = 0;
+    bool freshFirst = false, balanced = false;
+    bool freshLogged = false, balancedLogged = false;
     bool haveView = false;
     double tokens = 0, gpuTokens = 0, lastIdleMs = -1, aheadStartMs = 0;
     int radius = -1;
@@ -169,6 +225,9 @@ struct Residency::Impl {
     std::vector<ID3D11ShaderResourceView*> nearSrv[4];   // issue 0371: the draw's view of each pool texture (full chain)
     std::vector<uint8_t> listed;                          // issue 0371: terrain::exeTileClass3 per tile (the EXE's list rule)
     std::vector<uint32_t> nearNext;                       // ticket 0712: the last nearFrame's NearFrameResult::next
+    // ticket 5884: the last nearFrame's list (1 per listed tile, tile count; and its tiles, to clear the marks)
+    std::vector<uint8_t> nearPrevListed;
+    std::vector<uint32_t> nearPrevList;
     float vp[16] = {};
     static int nearIdx(uint32_t size) { return size == 64 ? 0 : size == 128 ? 1 : size == 256 ? 2 : size == 512 ? 3 : -1; }
     void releaseNearTextures() {
@@ -227,8 +286,10 @@ struct Residency::Impl {
         key = (psize << 20) | static_cast<uint32_t>(nearM.entry(static_cast<uint32_t>(i), 0) + 1);
         return true;
     }
-    // One frame of the near machine (before the visible bakes); returns the frame's up-res attempts.
-    uint32_t nearFrame(const ResidencyView& v) {
+    // One frame of the near machine (before the visible bakes); returns the frame's up-res attempts. Ticket 5680: lapLod
+    // and lapNear, when given, take the QPC ms at the end of the EXE's visible list and of the near machine's frame
+    // (counters only, DrawLaps::upresLod / upresNear / upresBake; nothing reads them back).
+    uint32_t nearFrame(const ResidencyView& v, double* lapLod = nullptr, double* lapNear = nullptr) {
         std::vector<NearVisibleTile> list;
         // issue 0371: the EXE's visible list of the main view (0x7BA820 / 0x4AD810: class-3 tiles whose bounding sphere is
         // in the frustum, terrain::exeFrameLod), not this residency's own wider set: the up-res pass of the EXE walks that
@@ -240,7 +301,15 @@ struct Residency::Impl {
                            terrain::exeFrameLod(samplesX, samplesY, sx, sy, sz, ox, oy, vp, v.width, 4, 2, lf, listed.data(),
                                                 &exeList).ok();
         const std::vector<uint32_t>& src = exeOk ? exeList : visible;
+        if (lapLod) *lapLod = qpcMs();   // ticket 5680
         list.reserve(src.size());
+        // ticket 5612: NearCaches::frame changes only the tiles of the list it is given (nearcache.cpp at 608d9b3ac: the
+        // switch on x.state at 152-166 and the up-res at 205-261 write t_[tile] for listed tiles only, the state-1 pass at
+        // 264-267 runs over the same list; take() / give() move pool entries between the free lists and the tile asking,
+        // never another tile's), so every tile of the list is walked this frame for its near key (0667's drop gives a pair
+        // back without an up-res); the up-res tiles are marked again by setDirty below. onContentChanged changes only the
+        // generation, which drawsNear, nearSize and entry do not read.
+        for (uint32_t i : src) mark(i);
         // the near plane of the view (column 2 of the row-vector ViewProj), normalised by its xyz length
         const float pl[4] = {vp[2], vp[6], vp[10], vp[14]};
         const float len = std::sqrt(pl[0] * pl[0] + pl[1] * pl[1] + pl[2] * pl[2]);
@@ -258,7 +327,28 @@ struct Residency::Impl {
             list.push_back(n);
         }
         const NearFrameResult r = nearM.frame(list.data(), list.size(), !v.moving);
+        // ticket 5884: what the frame before named each up-res: 0 hinted (its next), 1 listed (its list), 2 fresh; counted
+        // where nearUpres is (ResidencyStats::nearUpresHinted / Listed / Fresh; log only)
+        std::vector<uint8_t> named(r.upres.size(), 2);
+        if (nearPrevListed.size() != t.size()) {
+            nearPrevListed.assign(t.size(), 0);
+            nearPrevList.clear();
+        }
+        for (size_t k = 0; k < r.upres.size(); ++k) {
+            const uint32_t tile = r.upres[k].tile;
+            if (std::find(nearNext.begin(), nearNext.end(), tile) != nearNext.end())
+                named[k] = 0;
+            else if (tile < nearPrevListed.size() && nearPrevListed[tile])
+                named[k] = 1;
+        }
+        for (uint32_t i : nearPrevList) nearPrevListed[i] = 0;
+        nearPrevList.clear();
+        for (const NearVisibleTile& n : list) {
+            nearPrevListed[n.tile] = 1;
+            nearPrevList.push_back(n.tile);
+        }
         nearNext = r.next;   // ticket 0712: the next frames' up-res (nextBakes)
+        if (lapNear) *lapNear = qpcMs();   // ticket 5680
         s.nearShort += r.failed;
         for (const NearUpres& u : r.upres) {
             ID3D11Texture2D* tex[2] = {nullptr, nullptr};
@@ -278,14 +368,26 @@ struct Residency::Impl {
                 continue;
             }
             s.nearUpres++;
-            t[u.tile].dirty = true;
+            {   // ticket 5884
+                const uint8_t nm = named[static_cast<size_t>(&u - r.upres.data())];
+                if (nm == 0) s.nearUpresHinted++;
+                else if (nm == 1) s.nearUpresListed++;
+                else s.nearUpresFresh++;
+            }
+            setDirty(u.tile);
             if (t[u.tile].visible) visibleChanged = true;
         }
         s.nearLastAttempts = r.attempts;
         return r.attempts;
     }
 
+    int drawFail = -1;   // ticket 5612 (tests): failDrawCopiesAfter
     Status allocDraw(int32_t& id) {
+        if (drawFail == 0) {
+            drawFail = -1;
+            return Status::fail(Err::OutOfMemory, "draw copy: the test's failure (failDrawCopiesAfter)");
+        }
+        if (drawFail > 0) drawFail--;
         if (freeDraw.empty()) {
             DrawTex d;
             D3D11_TEXTURE2D_DESC td = {};
@@ -327,10 +429,12 @@ struct Residency::Impl {
     }
     void releaseDrawCopies(Tile& x) {
         if (x.draw[0] < 0 && x.draw[1] < 0) return;
+        const size_t i = static_cast<size_t>(&x - t.data());
+        traceWalk(i, 2, x.draw[0], x.draw[1]);
         freeDraw1(x.draw[0]);
         freeDraw1(x.draw[1]);
         x.drawGen = 0;
-        x.dirty = true;
+        setDirty(i);
     }
     // Copies a slot into a draw texture (all mips).
     void copyOut(int32_t slot, int32_t id) {
@@ -339,8 +443,18 @@ struct Residency::Impl {
                                        D3D11CalcSubresource(m, slotSlice(slot), mips), nullptr);
     }
     // Arrays on: the tiles within one ring of the view get a draw copy of their current bake; the others give theirs back.
-    void updateDrawCopies() {
-        for (size_t i = 0; i < t.size(); ++i) {
+    // Ticket 5612: over the first n tiles of list (ascending; read by index: the out-of-memory path below only appends
+    // marks after n, so entries 0..n-1 stay as they are), or every tile when list is null. A tile outside the list holds
+    // no draw copy and is not within one ring, so the walk over every tile does nothing there. An allocation out of
+    // memory at tile i (onOutOfMemory: ensureRings, a lower radius, evictOutside) cannot add work after i outside the
+    // list: ensureRings rebuilds rings 0-1 from the same visible list (5586's ringSeed; at radius >= 0 they were eager
+    // already), so near1 keeps its tiles; evictOutside drops only tiles with a bake beyond the new radius, through
+    // dropTile, which gives their draw copies back and marks them (for the hand-over); a dropped tile outside near1 held
+    // no draw copies, and one inside it (radius 1 -> 0 drops ring 1) is in the list and seen after i in its new state,
+    // as the full walk sees it.
+    void updateDrawCopies(const std::vector<uint32_t>* list, size_t n) {
+        for (size_t at = 0; at < n; ++at) {
+            const size_t i = list ? (*list)[at] : at;
             Tile& x = t[i];
             const bool nearView = x.dist >= 0 && x.dist <= 1 && x.has();
             if (!nearView) {
@@ -365,10 +479,11 @@ struct Residency::Impl {
                 }
                 copyOut(x.slot[k], x.draw[k]);
                 s.drawCopies++;
+                traceWalk(i, 1, k, x.draw[k]);
             }
             if (x.draw[0] >= 0) {
                 x.drawGen = x.bakedGen;
-                x.dirty = true;
+                setDirty(i);
             }
         }
     }
@@ -469,6 +584,7 @@ struct Residency::Impl {
     uint32_t slotSlice(int32_t slot) { return static_cast<uint32_t>(slot % o.arrayChunk); }
 
     void releaseAll() {
+        markAll = true;   // ticket 5612
         for (size_t i = 0; i < t.size(); ++i) dropTile(i, false);
         releaseNearTextures();
         for (auto& d : pool) {
@@ -495,6 +611,10 @@ struct Residency::Impl {
     void dropTile(size_t i, bool markDirty, bool keepNear = false) {
         Tile& x = t[i];
         noBakeDue = false;   // ticket 5586
+        // ticket 5612: marked before onEvict and before the return below: a tile with a near pair and no bake changes its
+        // near key here without a dirty mark (only from scanTile and releaseAll, both markAll events, as evictOutside
+        // drops only tiles with a bake; the mark keeps it exact either way)
+        mark(i);
         if (nearOn && !keepNear && i < nearM.tileCount()) nearM.onEvict(static_cast<uint32_t>(i));
         if (!x.has()) return;
         releaseDrawCopies(x);
@@ -514,7 +634,7 @@ struct Residency::Impl {
         x.bytes = 0;
         x.bakedGen = 0;
         if (markDirty) {
-            x.dirty = true;
+            setDirty(i);
             if (x.visible) visibleChanged = true;
         }
     }
@@ -538,6 +658,40 @@ struct Residency::Impl {
         const Tile& x = t[i];
         return x.land && x.bakedGen != x.gen && x.failedGen != x.gen && inRadius(i);
     }
+
+    // Ticket 5643: the fresh pass's next entry of the order from `from`: a land tile that needs a bake and has none (it
+    // would draw the fallback colour; a stale one still draws its older bake). order.size() when the pass is off or over:
+    // freshFirst not in force, a radius in force (an out-of-memory drop), the bake-ahead done, every land tile resident.
+    size_t nextFirstBake(size_t from) const {
+        if (!freshFirst || radius >= 0 || s.aheadDone || s.resident >= s.land) return order.size();
+        while (from < order.size() && (t[order[from]].has() || !needsBake(order[from]))) ++from;
+        return from;
+    }
+    // Ticket 5643: the next visible tile with a stale bake from `from`. The order begins with ring 0, the visible land
+    // tiles (computeRings), so the walk ends at the first tile that is not visible.
+    size_t nextVisibleRebake(size_t from) const {
+        while (from < order.size()) {
+            const uint32_t i = order[from];
+            if (!t[i].visible) break;
+            if (t[i].has() && needsBake(i)) return from;
+            ++from;
+        }
+        return order.size();
+    }
+    static unsigned nextFreshAttempts(unsigned a) { return a == kFreshAttempts ? 0 : a + 1; }
+    // Ticket 5643: the first time per field that every land tile holds a bake (both orders; the measure of the fresh pass)
+    void noteCover() {
+        if (s.coverMs >= 0 || !haveField || !s.land || s.resident < s.land) return;
+        s.coverMs = qpcMs() - aheadStartMs;
+        s.coverBakes = s.bakes - coverBakes0;
+        s.coverRebakes = s.rebakes - coverRebakes0;
+        logf("residency: every land tile has a bake: %u tiles %.0f ms after the field (load %u; %lld bakes, %lld of them "
+             "re-bakes, since the field; fresh first %d, balanced %d: %lld fresh-pass bakes and %lld visible re-bakes "
+             "in its slots since init)", s.resident, s.coverMs, loadSeq, static_cast<long long>(s.coverBakes),
+             static_cast<long long>(s.coverRebakes), static_cast<int>(freshFirst), static_cast<int>(balanced),
+             static_cast<long long>(s.freshFirstBakes), static_cast<long long>(s.balancedRebakes));
+    }
+    int64_t coverBakes0 = 0, coverRebakes0 = 0;   // ticket 5643: s.bakes and s.rebakes at the field
 
     // One tile's field inputs (onField's loop body, shared with onFieldRegion since ticket 4909 so both give the same
     // bits): class, land, drawn z bounds, the hash of its samples and materials; same: compared with the last field (a
@@ -599,6 +753,7 @@ struct Residency::Impl {
         const size_t n = t.size();
         std::vector<uint32_t> q;
         q.reserve(n);
+        for (uint32_t i : near1) mark(i);   // ticket 5612: they may leave rings 0 and 1 (and give their draw copies back)
         for (auto& x : t) x.dist = -1;
         if (haveView) {
             for (uint32_t i : seeds ? *seeds : visible)
@@ -637,6 +792,7 @@ struct Residency::Impl {
             if (t[i].land && t[i].dist < 0) order.push_back(i);
         cursor = 0;
         staleCursor = 0;
+        freshCursor = 0;   // ticket 5643
         // ticket 5586: the walk's rings 0 and 1 (its first entries: q is in ring order)
         near1.clear();
         for (uint32_t i : q) {
@@ -654,7 +810,10 @@ struct Residency::Impl {
     // on the huge save (auto-cycle-pan-cost.md 20.4).
     void nearRings() {
         for (uint32_t i : near1)
-            if (i < t.size()) t[i].dist = -1;
+            if (i < t.size()) {
+                t[i].dist = -1;
+                mark(i);   // ticket 5612: it may leave rings 0 and 1 (and give its draw copies back)
+            }
         near1.clear();
         for (uint32_t i : visible)
             if (t[i].dist != 0) {
@@ -731,6 +890,7 @@ struct Residency::Impl {
         evictOutside();
         cursor = 0;
         staleCursor = 0;
+        freshCursor = 0;   // ticket 5643
         logf("residency: out of memory (%s) with %u tiles resident: radius %d -> %d, %u tiles evicted, %u resident (%.1f MB "
              "of caches, %.1f MB of arrays)", why.c_str(), before, was, now, before - s.resident, s.resident,
              s.cacheBytes / 1048576.0, s.arrayBytes / 1048576.0);
@@ -904,11 +1064,12 @@ struct Residency::Impl {
         }
         x.bytes = bytes;
         x.bakedGen = out.contentGeneration ? out.contentGeneration : rq.contentGeneration;
-        x.dirty = true;
+        setDirty(i);   // ticket 5612: marked for the walks (and for onBake below)
         s.resident++;
         s.cacheBytes += bytes;
         s.bakes++;
         if (re) s.rebakes++;
+        noteCover();   // ticket 5643
         if (nearOn) nearM.onBake(static_cast<uint32_t>(i), x.visible, srv[1] != nullptr);
         if (x.visible) visibleChanged = true;
         if (x.pendingSince >= 0 && x.bakedGen == x.gen) {
@@ -1083,6 +1244,7 @@ struct Residency::Impl {
     }
 
     void checkAhead(double nowMs) {
+        noteCover();   // ticket 5643: also when a field of the same size kept every bake
         if (s.aheadDone) return;
         if (ringsStale) {
             // ticket 5586: the deferred order holds every land tile and its rebuild puts the cursor at its first, so the
@@ -1136,6 +1298,16 @@ Status Residency::init(TileBaker* baker, const ResidencyOptions& o, ResidencyLog
     p.nearOn = o.nearCaches;
     p.one = cacheBytes(o.sizeClass);
     p.mips = cacheMips(o.sizeClass);
+    // ticket 5643: the fresh pass at radius -1 only (the author's rule: a radius keeps only near tiles, whose order is the
+    // ring order already); balanced only with it
+    p.freshFirst = o.freshFirst && o.radius == -1;
+    p.balanced = p.freshFirst && o.balancedBake;
+    p.freshAttempts = 0;
+    p.freshLogged = p.balancedLogged = false;
+    if (o.freshFirst || o.balancedBake)
+        p.logf("residency: fresh first (ticket 5643) requested %d, in force %d; balanced requested %d, in force %d (every %u. "
+               "idle bake of the pass a visible re-bake); radius %d", static_cast<int>(o.freshFirst), static_cast<int>(p.freshFirst),
+               static_cast<int>(o.balancedBake), static_cast<int>(p.balanced), Impl::kFreshAttempts + 1, o.radius);
     return Status::Ok();
 }
 
@@ -1163,11 +1335,14 @@ Status Residency::onField(ID3D11Device* dev, const heightfield::HeightGrid& g, u
     if (!same) {
         p.releaseAll();
         p.t.assign(static_cast<size_t>(tx) * ty, Impl::Tile());
+        p.clearMarks();   // ticket 5612: the old map's marks
+        p.marked.assign(p.t.size(), 0);
         p.s.resident = 0;
         p.s.cacheBytes = 0;
         p.tx = tx;
         p.ty = ty;
     }
+    p.markAll = true;   // ticket 5612: the first draw of a field walks every tile (every resident tile is handed again)
     p.dev = dev;
     p.samplesX = g.samplesX;
     p.samplesY = g.samplesY;
@@ -1185,7 +1360,7 @@ Status Residency::onField(ID3D11Device* dev, const heightfield::HeightGrid& g, u
             if (q.cls == 1) c1++;
             else if (q.cls == 2) c2++;
             else c3++;
-            if (same && q.has()) q.dirty = true;   // the renderer dropped its caches in setHeightField
+            if (same && q.has()) p.setDirty(static_cast<size_t>(y) * tx + x);   // the renderer dropped its caches in setHeightField
         }
     if (p.nearOn && (!same || p.nearM.tileCount() != tx * ty)) C5R_TRY(p.nearM.init(tx * ty, p.o.nearOptions));
     if (p.nearOn) {   // issue 0371: the EXE's list rule (height class 3 by its own window) for the up-res pass's visible list
@@ -1203,10 +1378,18 @@ Status Residency::onField(ID3D11Device* dev, const heightfield::HeightGrid& g, u
     p.s.fieldChangedTiles += changed;
     p.haveField = true;
     p.nearNext.clear();   // ticket 0712: of the last field
+    p.nearPrevListed.clear();   // ticket 5884: the next near frame has no frame before it
+    p.nearPrevList.clear();
     p.aheadStartMs = qpcMs();
     p.s.aheadDone = false;
     p.s.aheadMs = -1;
     p.s.aheadTiles = 0;
+    p.s.coverMs = -1;   // ticket 5643
+    p.s.coverBakes = p.s.coverRebakes = 0;
+    p.coverBakes0 = p.s.bakes;
+    p.coverRebakes0 = p.s.rebakes;
+    p.freshAttempts = 0;
+    p.freshLogged = p.balancedLogged = false;
     p.drawsSinceField = 0;
     p.loadSeq = loadSeq;
     p.s.firstDrawUnbaked = -1;
@@ -1311,6 +1494,7 @@ Status Residency::onFieldRegion(ID3D11Device* dev, const heightfield::HeightGrid
     // The scheduling state (tokens, bake-ahead, first-draw counters) is kept: the same load's field, edited (onField
     // restarts them for a load). The rings and the bake order follow the land classes, as onField's.
     p.computeRings();
+    p.markAll = true;   // ticket 5612: an edit is rare; the next draw walks every tile, as before
     rs.tilesChanged = changed;
     rs.landChanged = landMoved;
     rs.ms = qpcMs() - t0;
@@ -1363,6 +1547,8 @@ bool Residency::raiseTile(uint32_t x, uint32_t y, double signalMs) {
     Impl& p = *p_;
     if (!p.haveField || x >= p.tx || y >= p.ty) return false;
     Impl::Tile& q = p.t[static_cast<size_t>(y) * p.tx + x];
+    // ticket 5643: a tile whose first bake failed at this generation needs one again: it may lie before the fresh cursor
+    if (p.freshFirst && q.land && q.failedGen == q.gen && !q.has()) p.freshCursor = 0;
     q.gen++;
     q.failedGen = 0;
     if (q.pendingSince < 0) q.pendingSince = signalMs >= 0 ? signalMs : qpcMs();
@@ -1377,12 +1563,15 @@ bool Residency::raiseTile(uint32_t x, uint32_t y, double signalMs) {
 void Residency::onPlotsChanged(const uint32_t* plotIndices, size_t count, double signalMs) {
     Impl& p = *p_;
     if (!p.haveField || !plotIndices) return;
-    const uint32_t plotsX = p.tx, plotsY = p.ty >= 4 ? p.ty - 4 : 0;   // the grid has 2 + 2 margin rows [I]
+    // the grid has 2 + 2 margin rows [I], and on a map that does not wrap 2 + 2 margin columns (ticket 5850,
+    // heightfield::marginCols; fog-of-war.md 15.2 [C]): the DLL's plot x is the grid's column x + marginLeft
+    const uint32_t mc = heightfield::marginCols(p.wrap), ml = heightfield::marginLeft(p.wrap);
+    const uint32_t plotsX = p.tx > mc ? p.tx - mc : 0, plotsY = p.ty >= 4 ? p.ty - 4 : 0;
     for (size_t k = 0; k < count; ++k) {
         const uint32_t pi = plotIndices[k];
         if (!plotsX || pi >= plotsX * plotsY) continue;
         p.s.plotsChanged++;
-        const int px = static_cast<int>(pi % plotsX), py = static_cast<int>(pi / plotsX) + 2;
+        const int px = static_cast<int>(pi % plotsX + ml), py = static_cast<int>(pi / plotsX) + 2;
         for (int dy = -3; dy <= 3; ++dy)
             for (int dx = -2; dx <= 2; ++dx) {
                 int x = px + dx;
@@ -1412,9 +1601,17 @@ void Residency::beforeDraw(ID3D11DeviceContext* ctx, terrain::Renderer& r, const
     const double l1 = qpcMs();
     L.cull = (l1 - l0) - L.rings;
     // issue 0332: the up-res pass runs first in the EXE's cull and its attempts count against the frame's bake budget
-    const int nearUsed = (p.nearOn && !p.nearHold && !p.stopped && p.nearM.tileCount()) ? static_cast<int>(p.nearFrame(v)) : 0;
+    double lapLod = -1, lapNear = -1;   // ticket 5680: the up-res pass's own laps
+    const int nearUsed = (p.nearOn && !p.nearHold && !p.stopped && p.nearM.tileCount())
+                             ? static_cast<int>(p.nearFrame(v, &lapLod, &lapNear))
+                             : 0;
     const double l2 = qpcMs();
     L.upres = l2 - l1;
+    if (lapLod >= 0 && lapNear >= 0) {   // the pass ran: its three parts (they add up to upres)
+        L.upresLod = lapLod - l1;
+        L.upresNear = lapNear - lapLod;
+        L.upresBake = l2 - lapNear;
+    }
     const bool firstDraw = p.drawsSinceField++ == 0;
     uint32_t unbakedBefore = 0;   // visible land tiles without any bake that this frame could bake (issue 0409)
     for (uint32_t i : p.visible)
@@ -1472,12 +1669,21 @@ void Residency::beforeDraw(ID3D11DeviceContext* ctx, terrain::Renderer& r, const
     }
     const double l4 = qpcMs();    // ticket 5537
     L.bake = l4 - l3;
-    if (p.o.arrays) p.updateDrawCopies();
+    // ticket 5612: both walks over rings 0 and 1, the visible set and the marked tiles (Impl::marks), or every tile
+    if (!(p.fullWalk || p.markAll)) p.gatherWalk();
+    if (p.o.arrays) {
+        if (p.fullWalk || p.markAll) p.updateDrawCopies(nullptr, p.t.size());
+        else p.updateDrawCopies(&p.marks, p.marks.size());
+    }
+    const bool walkAll = p.fullWalk || p.markAll;
+    if (!walkAll) p.gatherWalk();   // the marks the draw copies' walk added (an eviction out of memory), in order
+    const size_t walkN = walkAll ? p.t.size() : p.marks.size();
     const double l5 = qpcMs();
     L.copies = l5 - l4;
     uint32_t handed = 0;
     uint32_t nearDrawn[2] = {0, 0};
-    for (size_t i = 0; i < p.t.size(); ++i) {
+    for (size_t k = 0; k < walkN; ++k) {
+        const size_t i = walkAll ? k : p.marks[k];
         Impl::Tile& q = p.t[i];
         // issue 0371: a tile in state 2 or 5 with a pair is drawn from its near pair (the EXE's draw objects +0x158 /
         // +0x160), every other one from its BC1 pair; a change between the two (up-res, release, eviction) sets it again
@@ -1494,6 +1700,12 @@ void Residency::beforeDraw(ID3D11DeviceContext* ctx, terrain::Renderer& r, const
         c.second = nearNow ? nv[1] : p.o.arrays ? p.drawSrv(q, 1) : q.srv[1];
         c.generation = static_cast<uint32_t>(q.bakedGen);
         handed++;   // ticket 5537
+        if (p.walkTrace) {   // ticket 5612
+            const uint32_t ti = static_cast<uint32_t>(i);
+            if (nearNow) p.traceWalk(i, 3, p.nearM.entry(ti, 0), p.nearM.entry(ti, 1), key, c.generation);
+            else if (p.o.arrays) p.traceWalk(i, 3, q.draw[0], q.draw[1], 0, c.generation);
+            else p.traceWalk(i, 3, c.color ? 1 : 0, c.second ? 1 : 0, 0, c.generation);
+        }
         Status st = r.setTileCache(static_cast<uint32_t>(i % p.tx), static_cast<uint32_t>(i / p.tx), c);
         if (!st.ok()) {
             p.s.sinkErrors++;
@@ -1504,9 +1716,11 @@ void Residency::beforeDraw(ID3D11DeviceContext* ctx, terrain::Renderer& r, const
     p.s.nearDrawn256 = nearDrawn[0];
     p.s.nearDrawn512 = nearDrawn[1];
     p.visibleChanged = false;
+    p.clearMarks();   // ticket 5612: every marked tile was walked
     const double l6 = qpcMs();    // ticket 5537
     L.caches = l6 - l5;
     L.handed = handed;
+    L.walked = static_cast<uint32_t>(walkN);   // ticket 5612
     L.drawCopies = static_cast<uint32_t>(p.s.drawCopies - lapCopies0);
     uint32_t gray = 0, stale = 0;
     for (uint32_t i : p.visible) {
@@ -1581,16 +1795,24 @@ void Residency::idle(ID3D11DeviceContext* ctx, double budgetMs) {
         int baked = 0;
         bool yielded = false;
         while (p.tokens >= 1.0 && !p.stopped && (p.o.gpuMsPerS <= 0 || p.gpuTokens > 0)) {
+            // ticket 5643 (freshFirst): the land tiles without any bake first, in ring order; with balancedBake every
+            // (kFreshAttempts + 1)th admitted bake of that pass a visible tile with a stale bake, when there is one
+            p.freshCursor = p.nextFirstBake(p.freshCursor);
+            const bool mixed = p.balanced && p.freshCursor < p.order.size();
+            const size_t visibleRebake =
+                mixed && p.freshAttempts == Impl::kFreshAttempts ? p.nextVisibleRebake(0) : p.order.size();
+            const bool visiblePass = visibleRebake < p.order.size();
+            size_t pick = visiblePass ? visibleRebake : p.freshCursor;
+            const bool freshPass = !visiblePass && pick < p.order.size();
             // issue 0365: stale tiles (a bake older than their content) first, then the tiles without one
-            size_t pick = p.order.size();
-            if (p.o.staleFirst) {
+            if (!visiblePass && !freshPass && p.o.staleFirst) {
                 while (p.staleCursor < p.order.size() &&
                        !(p.needsBake(p.order[p.staleCursor]) && p.t[p.order[p.staleCursor]].has()))
                     p.staleCursor++;
                 pick = p.staleCursor;
             }
-            const bool stalePass = pick < p.order.size();
-            if (!stalePass) {
+            const bool stalePass = !visiblePass && !freshPass && pick < p.order.size();
+            if (!visiblePass && !freshPass && !stalePass) {
                 while (p.cursor < p.order.size() && !p.needsBake(p.order[p.cursor])) p.cursor++;
                 if (p.cursor >= p.order.size()) break;
                 pick = p.cursor;
@@ -1604,7 +1826,26 @@ void Residency::idle(ID3D11DeviceContext* ctx, double budgetMs) {
                 }
                 lastCheck = c;
             }
-            p.bakeOne(p.order[pick]);
+            // ticket 5643: an admitted attempt advances the pass's count (a yield above used no slot)
+            if (p.balanced) p.freshAttempts = mixed ? Impl::nextFreshAttempts(p.freshAttempts) : 0;
+            const uint32_t tile = p.order[pick];
+            const bool made = p.bakeOne(tile);
+            if (made && freshPass) {
+                p.s.freshFirstBakes++;
+                if (!p.freshLogged) {
+                    p.freshLogged = true;
+                    p.logf("residency: fresh first: first bake of the pass, load %u, tile (%u, %u)", p.loadSeq, tile % p.tx,
+                           tile / p.tx);
+                }
+            }
+            if (made && visiblePass) {
+                p.s.balancedRebakes++;
+                if (!p.balancedLogged) {
+                    p.balancedLogged = true;
+                    p.logf("residency: balanced: first visible re-bake in the fresh pass, load %u, tile (%u, %u)", p.loadSeq,
+                           tile % p.tx, tile / p.tx);
+                }
+            }
             if (stalePass) p.s.staleFirstBakes++;
             baked++;
             p.tokens -= 1.0;
@@ -1662,15 +1903,38 @@ void Residency::nextBakes(std::vector<Hint>& nearHints, std::vector<Hint>& ahead
             if (h.tile.x == i % p.tx && h.tile.y == i / p.tx) return;
         ahead.push_back(hint(i));
     };
+    // ticket 5643: while the fresh pass runs, beforeDraw re-bakes no visible stale tile (unless staleBeforeDraw) and idle()
+    // takes them only in balancedBake's slots (below). Whether the pass runs does not depend on the order (a stale one
+    // holds the same tiles, and its fresh cursor passed only tiles with a bake or none due).
+    size_t nextFresh = p.nextFirstBake(p.freshCursor);
+    const bool freshPass = nextFresh < p.order.size();
     for (uint32_t i : p.visible) {
         if (ahead.size() >= maxAhead) return;
-        if (i < p.t.size() && p.needsBake(i)) add(i);
+        if (i < p.t.size() && p.needsBake(i) && (!freshPass || p.o.staleBeforeDraw || !p.t[i].has())) add(i);
     }
     // ticket 5586: the order adds only tiles outside the visible set (the visible ones that need a bake are in already), so
     // a deferred order is rebuilt only when such a tile needs one; the read stays cheap in the predraw of a baked map
     if (p.ringsStale) {
         if (ahead.size() >= maxAhead || !p_->bakeDue(true)) return;
         p_->ensureRings();
+        if (freshPass) nextFresh = p.nextFirstBake(p.freshCursor);   // ticket 5643: the rebuild put the cursor at 0
+    }
+    // ticket 5643: idle()'s fresh pass as it would go on (its slot count copied, the visible re-bakes in their slots)
+    unsigned attempts = p.freshAttempts;
+    size_t visibleFrom = 0;
+    while (nextFresh < p.order.size() && ahead.size() < maxAhead) {
+        const bool reserved = p.balanced && attempts == Impl::kFreshAttempts;
+        if (p.balanced) attempts = Impl::nextFreshAttempts(attempts);
+        if (reserved) {
+            const size_t rebake = p.nextVisibleRebake(visibleFrom);
+            visibleFrom = rebake < p.order.size() ? rebake + 1 : rebake;
+            if (rebake < p.order.size()) {
+                add(p.order[rebake]);
+                continue;
+            }
+        }
+        add(p.order[nextFresh]);
+        nextFresh = p.nextFirstBake(nextFresh + 1);
     }
     if (p.o.staleFirst)
         for (size_t c = p.staleCursor; c < p.order.size() && ahead.size() < maxAhead; ++c) {
@@ -1689,6 +1953,24 @@ void Residency::release() {
 }
 
 const DrawLaps& Residency::lastDrawLaps() const { return p_->laps; }   // ticket 5537
+void Residency::traceWalks(std::vector<WalkEvent>* out) { p_->walkTrace = out; }   // ticket 5612
+void Residency::setFullWalk(bool full) { p_->fullWalk = full; }
+void Residency::failDrawCopiesAfter(int n) { p_->drawFail = n; }
+uint32_t Residency::walkAudit() const {
+    const Impl& p = *p_;
+    uint32_t bad = 0;
+    for (size_t i = 0; i < p.t.size(); ++i) {
+        const Impl::Tile& q = p.t[i];
+        ID3D11ShaderResourceView* nv[2] = {nullptr, nullptr};
+        uint32_t key = 0;
+        if (p.nearOn) p.nearDraw(i, nv, key);
+        const bool nearView = q.dist >= 0 && q.dist <= 1 && q.has();
+        const bool copies = q.draw[0] >= 0 || q.draw[1] >= 0;
+        const bool copyDue = p.o.arrays && nearView && !(q.draw[0] >= 0 && q.drawGen == q.bakedGen);
+        if (q.dirty || key != q.nearShown || (copies && !nearView) || copyDue) bad++;
+    }
+    return bad;
+}
 
 // ticket 5586 (residency.h)
 bool Residency::ringsDeferred() const { return p_->ringsStale; }
@@ -1874,6 +2156,7 @@ Status Residency::restoreNear(ID3D11DeviceContext* ctx, const uint8_t* data, siz
             img[static_cast<size_t>(m.tile) * 2 + m.second] = &m;
         }
     p.nearM = loaded;
+    p.markAll = true;   // ticket 5612: every tile's near key may have changed
     p.ctx = ctx;
     // every pair the state holds: its recorded texels when it has them, else baked with the tile's current inputs as an
     // up-res would (Impl::nearFrame)
@@ -1909,7 +2192,7 @@ Status Residency::restoreNear(ID3D11DeviceContext* ctx, const uint8_t* data, siz
             std::snprintf(m, sizeof(m), "near pair of tile (%u, %u) at %u: ", i % p.tx, i / p.tx, size2);
             return Status::fail(st.code, m + st.msg);
         }
-        p.t[i].dirty = true;
+        p.setDirty(i);
         if (p.t[i].visible) p.visibleChanged = true;
         if (pairs) (*pairs)++;
     }

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -425,6 +426,40 @@ class Fields(unittest.TestCase):
         self.assertEqual(e.exception.field, 'mods')
         with self.assertRaises(DescriptorError):
             d.mod('(')  # two match
+
+
+class UserFolder(unittest.TestCase):
+    """Ticket 5697: a path under the user folder is written %USERPROFILE%/... in the descriptor."""
+
+    def test_the_variable_is_the_user_folder(self):
+        d = descriptor.parse(with_('game_dir', '%USERPROFILE%/games/x'), 'x.json', expect_tag=TAG)
+        self.assertEqual(d.game_dir, Path.home() / 'games' / 'x')
+        self.assertEqual(d.raw['game_dir'], '%USERPROFILE%/games/x', 'raw keeps the file\'s text')
+
+    def test_the_variable_counts_at_the_start_only(self):
+        for bad in ('x/%USERPROFILE%/games', '%USERPROFILE%games', '%USERPROFILE%\\games', '%APPDATA%/games', '~/games'):
+            with self.subTest(bad), self.assertRaises(DescriptorError) as e:
+                descriptor.parse(with_('game_dir', bad), 'x.json', expect_tag=TAG)
+            self.assertIn('absolute path', str(e.exception))
+
+    def test_no_user_folder_is_a_descriptor_error(self):
+        with mock.patch.object(Path, 'home', side_effect=RuntimeError('no home')), self.assertRaises(DescriptorError) as e:
+            descriptor.parse(with_('game_dir', '%USERPROFILE%/games/x'), 'x.json', expect_tag=TAG)
+        self.assertIn('cannot be expanded', str(e.exception))
+
+    def test_committed_descriptors_name_no_user_folder(self):
+        xf.skip_without_releases()
+        for tag in descriptor.available():
+            text = descriptor.path_for(tag).read_text(encoding='utf-8')
+            self.assertNotRegex(text, r'(?i)[a-z]:[/\\]+users[/\\]', f'{tag}: write %USERPROFILE%/... instead')
+
+    def test_cli_prints_the_expanded_path(self):
+        with Folder(with_('game_dir', '%USERPROFILE%/games/x')) as rd:
+            want = (Path.home() / 'games' / 'x').as_posix()
+            rc, out, _ = Cli.run_main(self, ['--field', 'game_dir'], rd)
+            self.assertEqual((rc, out.strip()), (0, want))
+            rc, out, _ = Cli.run_main(self, [], rd)
+            self.assertEqual((rc, json.loads(out)['game_dir']), (0, want))
 
 
 class CheckFiles(unittest.TestCase):

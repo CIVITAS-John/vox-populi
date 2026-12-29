@@ -30,6 +30,7 @@ size_t g_testSize = 0;
 
 HANDLE g_map = NULL;
 vplr::Section* g_sec = NULL;
+void (*g_nextFrame)(lua_State*) = NULL;   // ticket 5734: zero before any static object runs
 uint32_t g_framesSinceTry = 0;
 bool g_triedOnce = false;
 bool g_loggedNoSection = false;
@@ -406,7 +407,11 @@ namespace ProxyLiveReload
 {
 void SetHooks(const Hooks& h) { g_hooks = h; }
 
-void OnFrame(lua_State* L)
+void SetNextFrame(void (*onFrame)(lua_State* L)) { g_nextFrame = onFrame; }
+
+namespace
+{
+void ReloadFrame(lua_State* L)
 {
 	++g_stats.frames;
 	if (!g_sec)
@@ -421,6 +426,13 @@ void OnFrame(lua_State* L)
 	if (req == s.ackSeq) return;
 	MemoryBarrier();
 	Serve(L, s, req);
+}
+}  // namespace
+
+void OnFrame(lua_State* L)
+{
+	ReloadFrame(L);
+	if (g_nextFrame) g_nextFrame(L);   // ticket 5734: the returns above never skip it
 }
 
 Stats GetStats() { return g_stats; }

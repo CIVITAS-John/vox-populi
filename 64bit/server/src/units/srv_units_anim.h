@@ -43,6 +43,7 @@
 // run's result as it grows and sets it per frame; at the fight's end the final FightMotion keeps its clock running for the
 // walk back, and the unit's frozen view is kept until its figures stand in their slots (returning()).
 #pragma once
+#include <cmath>        // 5978
 #include <deque>        // 5506
 #include <functional>   // 0685
 #include <map>
@@ -135,6 +136,9 @@ struct AnimCounters
 	uint64_t fightWalkHeld = 0;       // combat records put behind an open walk (counted again when held again)
 	uint64_t fightWalkBehind = 0;     // later ops of a waiting combat's units put behind it (feed order)
 	uint64_t fightWalkDropped = 0;    // waiting combats and ops behind them dropped by a load
+	// ticket 5794: the fights the shell let go (AnimFeed::giveUpFights): ids taken; of them ended while playing, while queued
+	// in the clock, while waiting behind a walk; ids dropped unmatched (a load, or more than kGivenUpKept kept)
+	uint64_t givenUp = 0, givenUpPlaying = 0, givenUpQueued = 0, givenUpWalk = 0, givenUpDropped = 0;
 	// ticket 5065 (mode exe, AnimFeed::setOrdersAfterWalk): a walking unit's work and fortify ops wait for its walk's end
 	uint64_t afterWalkHeld = 0;       // ops put behind an open walk
 	uint64_t afterWalkReleased = 0;   // ops given back at the walk's end (arrive, place, the unit's removal or creation)
@@ -156,6 +160,11 @@ struct AnimCounters
 	uint64_t corelessQuiet = 0;     // ended by F9's rule on the unit's positions since then (no arrival; ticket 5506: in time)
 	uint64_t corelessQuietByFight = 0;   // ticket 5515: of corelessQuiet, those ended at kWalkFightQuietMs (a combat behind)
 	uint64_t corelessAdopted = 0;   // the core opened a walk for the unit meanwhile: that walk's end gives the arrive
+	// ticket 5802 (mode exe, UnitsCore::setLateWalks): walks under way when the controller starts or the units are taken over
+	uint64_t startWalks = 0;        // the core's open walks at the controller's start: a move after the unit's create
+	uint64_t startWalksHeld = 0;    // of them, moves kept for the walk's first position (5176's hold, counted in movesHeld too)
+	uint64_t startWalksSkipped = 0; // not given: the unit not created, its root stands (5237), or no facing
+	uint64_t lateMoves = 0;         // moves of walks the core opened at a position after the controller's start (lateMove)
 	// ticket 5222 (unit-controller.md 21): the route's work given again after the arrive of a walk whose kind 12 carried
 	// SrvFeed::kEventHeadRoute (the units totals line's route_work=)
 	uint64_t routeWorkAgain = 0;
@@ -255,17 +264,24 @@ public:
 	// true with the facing a walking unit is drawn with (its last turn's, else the one it had before the walk)
 	bool facing(int32_t player, int32_t id, int& facing) const;
 	// Ticket 5508 (CombatParams::walk_home_turned, unit-combat-server.md 18.121): at a fight's end, a unit whose survivors
-	// walked home to their turned slots keeps that turned heading, as stock's does [L W348]: the facing 0..5 whose yaw is
-	// `yaw` (within 0.05 rad) is drawn, and the drawn yaw set to it at once, until the unit's next event that gives it a
-	// facing or a walk (create, move, turn, arrive, place, remove). False (nothing kept): a unit not followed, or a yaw
-	// no facing has.
+	// walked home to their turned slots keeps that turned heading, as stock's does [L W348]: `yaw` is drawn at once, until
+	// the unit's next event that gives it a facing or a walk (create, move, turn, arrive, place, remove); its facing is the
+	// nearest of the six. 5591 (18.133): any yaw, since a target off the line lies between two facings; the placement is
+	// laid at it (UnitInput::has_yaw), not turned to it (drawnYaw), so that a fight's end and the next fight's start use it
+	// too. False (nothing kept): a unit not followed, or a yaw that is not finite.
 	bool keepTurned(int64_t key, float yaw);
 	// 5508: the facing a unit keeps from its fight (keepTurned); false: none
 	bool kept(int64_t key, int& facing) const;
+	// 5591: the kept yaw where it is not that facing's own; false: none
+	bool keptYaw(int64_t key, float& yaw) const;
 	size_t walking() const;
 	// every walking unit of sc drawn with its walk facing; 5508: a unit standing with a kept fight facing (keepTurned) with
-	// that one; the others keep the build's (the record's) facing
+	// that one (5591: and its yaw); the others keep the build's (the record's) facing
 	void apply(c5r::units::UnitScene& sc) const;
+	// 5591: the kept headings alone (apply ends with it). Called again after the held views: a unit whose fight has just
+	// ended keeps its view, and with it the facing from before the fight, until its figures stand in their slots; laid at
+	// that facing they would run back to the old slots and then jump to the kept ones
+	void applyKept(c5r::units::UnitScene& sc) const;
 	void clear()
 	{
 		m_h.clear();
@@ -332,7 +348,8 @@ private:
 		bool xHad = false;            // 5502: an extra gave the unit a heading in the last frame (xYaw)
 		float xYaw = 0;
 		bool xHold = false;           // 5502: the drawn yaw starts at that heading and is kept until the walk's first tangent
-		bool kept = false;            // 5508: standing at the turned facing its fight gave it (keepTurned)
+		bool kept = false;            // 5508: standing at the turned heading its fight gave it (keepTurned)
+		float keptYaw = 0;            // 5591: that heading; the facing's own yaw when it is one of the six
 	};
 	std::map<int64_t, Heading> m_h;
 	bool m_turnOn = true;
@@ -389,6 +406,17 @@ public:
 	// close, before the fight clock's frame: a record taken and not yet added gets the id in place; a fight the clock holds
 	// gets it through FightClock::setOwner (its later trigger records and its OwnerEnd carry it). Ignored until start().
 	void lateResults(const std::vector<SrvFeed::LateCombatResult>& v);
+	// Ticket 5794 (research route-s-outer-bound.md 12): EXE event ids of fights the shell let go (vp_trigger.h R10): the EXE is
+	// finished with them, its queue has moved on. At the next close, before anything is routed, each such fight ends: playing
+	// or queued in the clock (FightClock::giveUp; a playing one's figures go idle), or still waiting behind a walk (5066 (a):
+	// the combat leaves that walk's queue, the ops behind it are examined again). Its held ops come back in the DLL's order
+	// in that close, so the DLL's own ops say what becomes of its units. An id no fight has is kept (its record or its late
+	// result may still come) until a fight has it, a load, or kGivenUpKept newer ids; the EXE's ids only rise within a game,
+	// so a kept id never names a later fight. Nothing here can fail a frame or disarm anything. Ignored until start() and
+	// without a fight player.
+	static constexpr size_t kGivenUpKept = 8;
+	void giveUpFights(const std::vector<uint32_t>& eventIds);
+	size_t givenUpKept() const { return m_givenUp.size(); }
 	// kOverflow (events dropped, the table re-copied): at the next close the held set follows the table (removes of units
 	// gone, creates of units not held), counted resyncs.
 	void resync() { if(m_started) m_resync = true; }
@@ -428,6 +456,12 @@ public:
 	bool swapWaitsBehind() const { return m_swapWaitsBehind; }
 	size_t swapsWaiting() const { return m_swapWaiting.size(); }   // ticket 5470: units whose marked swap waits now
 	void arrive(int32_t owner, int32_t id);
+	// Ticket 5802 (UnitsCore::setLateWalks): the core opened the walk of a unit that walks on from before a switch to mode exe
+	// (no kind 12 of it since): a move op as a kind 12 with no path would give (the record's facing at the close, dest = the
+	// table's plot), in feed order after the ops taken so far. Ignored until start(): the start gives every walk the core
+	// holds open its move after the creates (close; counted startWalks), which is also where a kind 12 taken before the
+	// start, and dropped by take(), gets its move.
+	void lateMove(int32_t owner, int32_t id, int32_t destPlot);
 	// Ticket 5237 (UnitsCore::setWalkStops; srv_units_core.h kRootStillUnits): the EXE's root of the unit's open walk has
 	// stopped. At this close's end (before the walk's turns) the figures get an `arrive` (1000): lastLeg with the record's end
 	// facing, otherwise (a later leg of a re-ordered walk is still to play) with the facing the walk has now. The walk stays
@@ -462,6 +496,9 @@ public:
 	void keepWorkFrom(std::map<int64_t, int32_t>&& kept) { m_workKept = std::move(kept); }
 	// One drawn frame at the frame clock tMs (after UnitsCore::build). out = the frame's timeline events and step; players
 	// = the owners whose PlayerInput the controller must be given (first seen or changed) before applying it.
+	// Ticket 5819: the next closes are frames behind a leader's screen: the fight clock is not stepped, so nothing starts, goes
+	// on or ends (a step of 0 would still start a waiting fight); records are taken and held as ever. The caller's clock stands.
+	void setStand(bool on) { m_stand = on; }
 	void close(const UnitsCore& core, double tMs, int64_t frameId, c5r::unitanim::TimelineFrame& out,
 	           std::vector<c5r::units::PlayerInput>& players);
 	const AnimCounters& counters() const { return m_c; }
@@ -617,6 +654,12 @@ public:
 	// seq is after afterSeq (the winner's advance behind its combat; a melee ship's comes as a teleport); -1: none
 	int32_t heldMoveDest(int32_t owner, int32_t id, uint32_t afterSeq) const;
 	const FightClock* fights() const { return m_clock.get(); }
+	// Ticket 5731: combats taken from the feed that the clock does not have yet: behind their unit's open walk (5066 (a)), or
+	// of a batch whose frame has not closed. One may count twice for a moment: only zero or not is asked.
+	size_t combatsWaiting() const { return m_afterWalkCombats.size() + m_combats.size(); }
+	// Ticket 5806: a fight plays, is queued in the clock, waits behind a walk, or has come since the last close: the fights
+	// need the next frame even when it gets no picture (the strategic view).
+	bool fightWaits() const;
 	// Issue 4774: the fights' ends of the last close() and of every close so far (the file form: unitfeed's fights.tsv).
 	const std::vector<FightEndRecord>& lastFightEnds() const { return m_lastEnds; }
 	const std::vector<FightEndRecord>& fightEnds() const { return m_allEnds; }
@@ -674,6 +717,8 @@ private:
 		int8_t stoodFacing = -1;
 	};
 	void walkStops(const UnitsCore& core, c5r::unitanim::TimelineFrame& out);   // ticket 5237
+	// ticket 5802: at the start's close, after the creates: a move for every walk the core holds open
+	void startWalks(const UnitsCore& core, c5r::unitanim::TimelineFrame& out, std::set<int64_t>& movedNow);
 	// ticket 5196 (flying): the units given `move` for a flight; the changes asked since the last close (true: fly)
 	std::set<int64_t> m_flying;
 	std::map<int64_t, bool> m_flightWant;
@@ -701,6 +746,10 @@ private:
 	std::vector<CombatIn> m_combats;
 	std::vector<SrvFeed::LateCombatResult> m_late;   // issue 4783: applied at the next close
 	void applyLate();                                // issue 4783
+	std::vector<std::pair<uint32_t, bool>> m_givenUp;   // ticket 5794: (event id, its 'no fight' line was said)
+	void givenUpWaiting();   // ticket 5794: of m_givenUp, the combats behind a walk
+	void givenUpInClock(std::vector<OwnerEnd>& ends, c5r::unitanim::TimelineFrame& out);   // ... the clock's fights
+	void forgetGivenUp(const char* why);
 	std::vector<FightEndRecord> m_lastEnds, m_allEnds;
 	std::vector<OwnerEnd> m_lastClipEnds;   // issue 4722
 	bool m_keepEnds = false;
@@ -842,6 +891,8 @@ private:
 	void giveHeldMoves(const UnitsCore& core, c5r::unitanim::TimelineFrame& out, std::set<int64_t>& movedNow);
 	static const uint16_t kOpArrive = 0xFF01;   // issue 4755: an Op that is no feed kind (arrive())
 	double m_lastMs = 0;
+	bool m_stand = false;   // ticket 5819
+	double m_gap = 0;   // ticket 5798: the last closed frame's whole step, seconds (TimelineFrame::dt has at most 0.2 s of it)
 	int64_t m_lastFrameId = 0;
 	AnimCounters m_c;
 };
@@ -926,6 +977,11 @@ public:
 	std::string combatStrikeRule() const { return m_combatOk ? c5r::unitanim::combatStrikeRule(m_combatInfo) : std::string(); }
 	// Issue 4722: the trigger stream's tap (null: no stream, the scene as before), not owned.
 	void setTriggerTap(srveffects::AnimTriggerTap* t) { m_tap = t; }
+	// Ticket 5731: the fights' tables as the database gave them. A tap's fightArt writes the effects' projectile speeds into
+	// them, per unit type and for every later fight; after a switch of ServerCombat to 0 the fights run as after a start with
+	// 0. Only while no fight is held.
+	void restoreCombatTables() { m_combatTables = m_combatTablesLoaded; }
+	const c5r::unitanim::CombatArtTables& combatTables() const { return m_combatTables; }   // ticket 5731: the tests' read
 	// Ticket 4737 (rule A, W43): CombatParams::charge_any for the fights this runner starts (true, the default again since
 	// ticket 4743 W81, MC #11142: every approaching RunCharge attacker charges, exe-audio.md 13.3; false, the default from
 	// 4743 W46 to W81: the 4775 rush-only rule). The host's render_test_units_charge_any; the player's from a bundle's
@@ -1115,12 +1171,24 @@ public:
 	// render_units_attacker_step_hold; the player's from a bundle's render_config (absent: false).
 	void setAttackerStepHold(bool v) { m_attackerStepHold = v; }
 	bool attackerStepHold() const { return m_attackerStepHold; }
+	// Ticket 5978 (a parity fix, D255: no options-file key): true, the default: a fight across the seam of a wrapping map has
+	// its places taken to the attacker's copy of the map (srv_fight_seam.h), and each unit of it is placed there and
+	// drawn at its own root; false: the rule before 5978 (the attackers run the long way round, nobody hits). The host's
+	// render_units_fight_across_seam; the player's from a bundle's render_config (absent: false).
+	void setFightAcrossSeam(bool v) { m_fightAcrossSeam = v; }
+	bool fightAcrossSeam() const { return m_fightAcrossSeam; }
+	uint64_t fightsAcrossSeam() const { return m_fightsAcrossSeam; }   // fights with a participant taken over the seam
 	// Ticket 0886 step 2 (rule A, W202): CombatParams::answerer_holds for the fights this runner starts (true, the
 	// default: an attacker that can answer, stock's types 1 and 4, strikes from where it stands and a type 4 defender's
 	// figures come to it, unit-combat-server.md 18.54; false: such an attacker runs up under melee_reach, the rule before
 	// 0886). The host's render_units_answerer_holds; the player's from a bundle's render_config (absent: false).
 	void setAnswererHolds(bool v) { m_answererHolds = v; }
 	bool answererHolds() const { return m_answererHolds; }
+	// Ticket 5596: CombatParams::striker_own_target for the fights this runner starts (true, the default: the library's;
+	// unit-combat-server.md 18.125). No host key, bundle key or env var: only test_scene_units' fogattack_root_s_off arms
+	// (the test-only hold-end-off shape, main's numbers) set false.
+	void setStrikerOwnTarget(bool v) { m_strikerOwnTarget = v; }
+	bool strikerOwnTarget() const { return m_strikerOwnTarget; }
 	// Ticket 5079 (rule A): a unit side of a fight that was not placed in the frame before its fight starts (culled by the
 	// camera in the frame the hold named it, so the hold took no view of it and the renderer never placed it: an attacker
 	// that comes from off screen) takes its start positions from the controller's input of the unit (plot, facing, seed,
@@ -1181,8 +1249,9 @@ private:
 		uint64_t tSeq = 0;         // the frame seq whose step t already holds
 		uint64_t placedSeq = 0;    // the frame seq of its last placement (0: never)
 		bool walked = false;       // ticket 4742: a placement after the fight's end still moved a figure (residualWalks)
+		float seamX = NAN;         // ticket 5978: the attacker's centre, whose copy of the map the motion is in (NAN: no rule)
 	};
-	void setMotion(int32_t player, int32_t id, std::shared_ptr<const c5r::unitanim::FightMotion> m, double t, bool ended);
+	void setMotion(int32_t player, int32_t id, std::shared_ptr<const c5r::unitanim::FightMotion> m, double t, bool ended, float seamX);
 	void dropMotion(int32_t player, int32_t id);
 	bool returningKey(int64_t key) const;
 	std::map<int64_t, Motion> m_motions;                         // issue 4724: per unit
@@ -1223,6 +1292,7 @@ private:
 	AnimFeed* m_feed = nullptr;           // issue 4774
 	std::set<int64_t> m_fightFlags;       // issue 4774: the units whose 'held in a fight' field this runner set
 	c5r::unitanim::CombatArtTables m_combatTables;   // issue 4774
+	c5r::unitanim::CombatArtTables m_combatTablesLoaded;   // ticket 5731: as loadCombatTables gave them (restoreCombatTables)
 	bool m_combatOk = false;              // issue 4774
 	c5r::unitanim::CombatTablesInfo m_combatInfo;   // 4783 (W33, C1)
 	std::string m_combatWhy;              // issue 4774
@@ -1262,7 +1332,10 @@ private:
 	std::vector<std::string> m_walkLines;                     // 0685 (diagnostic): the scene says them
 	bool m_attackerStep = true;                               // ticket 5068 (setAttackerStep; on)
 	bool m_attackerStepHold = true;                           // ticket 0883 (setAttackerStepHold; on)
+	bool m_fightAcrossSeam = true;                            // ticket 5978 (setFightAcrossSeam; on)
+	uint64_t m_fightsAcrossSeam = 0;                          // ticket 5978
 	bool m_answererHolds = true;                              // ticket 0886 (setAnswererHolds; on)
+	bool m_strikerOwnTarget = true;                           // ticket 5596 (setStrikerOwnTarget; on)
 	bool m_unplacedFromTable = true;                          // ticket 5079 (setUnplacedFromTable; on)
 	std::vector<c5r::units::PlayerInput> m_lastPlayers;       // ticket 5079: the last apply's player rows (art resolve)
 	// ticket 5079: a unit's placement input from the controller's input and its art, as MotionPlacement records a drawn one

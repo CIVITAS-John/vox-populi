@@ -1,0 +1,93 @@
+Ticket 5907 acceptance: the deps cache's default out of %TEMP% (tools/x64-dll/thirdparty.py)
+Workstation, 2026-12-21 16:33-16:36 EST, branch task-5907-deps-cache-default, Git Bash, Python -I.
+Cache C:/c5-64bit-work/cv64-deps as lead-5672 refilled it (4 files, every entry of deps/third-party.lock);
+the old default %LOCALAPPDATA%\Temp\claude\cv64-deps does not exist on the workstation (cleared 2026-12-21).
+
+Acceptance item by item
+- default outside %TEMP%: C:/c5-64bit-work/cv64-deps where C:/c5-64bit-work exists, else
+  %LOCALAPPDATA%/c5-64bit-patch/cv64-deps; the tool's first stderr line names the root and why (check 2, 3; tests
+  DefaultFolder.*).
+- CV64_DEPS_CACHE still wins and then nothing else is read (check 4; tests test_env_wins, test_env_set_never_reads_old).
+- the old default is read only when the new one lacks a file; a hash-equal copy there is copied in with no download
+  (tests test_old_hash_equal_copy_is_used_without_download, test_old_copy_used_offline_too, test_default_hit_does_not_read_old,
+  test_old_bad_hash_is_ignored_offline_error, test_old_copy_returned_when_copy_fails; the download stand-in raises).
+- docs and comments naming the old path: deps/third-party.lock, tools/x64-dll/README.md, tools/x64-dll/lua51/fetch.py,
+  server/README.md (stale database default corrected), research/06 runbook.md section 0, research/06 upstream-export.md,
+  research/03 x64-dll-port.md. Left as they are: evidence logs (records of past runs) and the comments that already
+  say "Replaced:"/"was the copy" (proxy/tools/test_dbfp.py, server/run_server.py, tools/x64-dll/build_all.py,
+  tools/release/tests/test_descriptor_tools.py, release-driver.md), tracker history.
+- the tool's tests and one offline server build's deps step with no network: checks 1 and 2.
+
+1. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -I -m pytest tools/x64-dll/tests/test_thirdparty.py -q -p no:cacheprovider
+   ................                                                         [100%]
+   16 passed in 0.30s
+   exit=0
+
+2. env -u CV64_DEPS_CACHE python -I -X utf8 accept_5907.py . C:/c5-64bit-work/5907/deps-step
+   (script below: CV64_OFFLINE=1, socket connect/connect_ex/create_connection and thirdparty._download raise; loads
+   server/build_server.py and calls its deps step unpack_zlib(out, None, offline=True))
+   thirdparty module: <worktree>\tools\x64-dll\thirdparty.py
+   cache root C:\c5-64bit-work\cv64-deps (default: C:\c5-64bit-work exists on this machine)
+   cache root under Temp: False
+   lua: C:\c5-64bit-work\cv64-deps\lua-5.1.4.tar.gz
+   sqlite: C:\c5-64bit-work\cv64-deps\sqlite-amalgamation-3071700.zip
+   zlib: C:\c5-64bit-work\cv64-deps\zlib-1.2.3.tar.gz
+   zlib-helper: C:\c5-64bit-work\cv64-deps\zlib-1.3.1.tar.gz
+   server deps step unpack_zlib -> C:\c5-64bit-work\5907\deps-step\zlib\zlib-1.2.3 deflate.c present: True
+   RESULT PASS
+   exit=0
+
+3. env -u CV64_DEPS_CACHE python -I tools/x64-dll/thirdparty.py --offline
+   cache root C:\c5-64bit-work\cv64-deps (default: C:\c5-64bit-work exists on this machine)
+   lua: C:\c5-64bit-work\cv64-deps\lua-5.1.4.tar.gz
+   sqlite: C:\c5-64bit-work\cv64-deps\sqlite-amalgamation-3071700.zip
+   zlib: C:\c5-64bit-work\cv64-deps\zlib-1.2.3.tar.gz
+   zlib-helper: C:\c5-64bit-work\cv64-deps\zlib-1.3.1.tar.gz
+   exit=0
+
+4. Negative: CV64_DEPS_CACHE=C:/c5-64bit-work/5907/empty python -I tools/x64-dll/thirdparty.py zlib --offline
+   cache root C:\c5-64bit-work\5907\empty (from $CV64_DEPS_CACHE)
+   error: C:\c5-64bit-work\5907\empty\zlib-1.2.3.tar.gz missing and offline. zlib 1.2.3: get
+   https://zlib.net/fossils/zlib-1.2.3.tar.gz (sha256 1795c7d0...b05e) and pass it with --zlib-tarball
+   (server/build_server.py), or put it at C:\c5-64bit-work\5907\empty\zlib-1.2.3.tar.gz (cache root
+   C:\c5-64bit-work\5907\empty (from $CV64_DEPS_CACHE))
+   exit=1; the empty folder still holds 0 files.
+
+Not verified: the non-workstation default (%LOCALAPPDATA%/c5-64bit-patch/cv64-deps) on a real second machine (unit
+tests only); a full server build (only its deps step ran; the compile steps do not read the cache).
+
+accept_5907.py (kept here; it was run from the session scratchpad):
+----
+import importlib.util, os, socket, sys
+from pathlib import Path
+repo, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
+os.environ.pop('CV64_DEPS_CACHE', None)
+os.environ['CV64_OFFLINE'] = '1'
+def refuse(*a, **k):
+    raise AssertionError(f'network or download attempted: {a!r}')
+socket.socket.connect = refuse
+socket.socket.connect_ex = refuse
+socket.create_connection = refuse
+spec = importlib.util.spec_from_file_location('build_server_5907', repo / 'server' / 'build_server.py')
+bs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bs)
+tp = bs.thirdparty
+tp._download = refuse
+print('thirdparty module:', tp.__file__)
+print(tp.cache_root_reason())
+under_temp = 'temp' in [p.lower() for p in tp.cache_root().parts]
+print('cache root under Temp:', under_temp)
+rc = 0
+for name in sorted(tp.read_lock()):
+    p = tp.ensure(name, offline=True)
+    print(f'{name}: {p}')
+    if Path(p).parent != tp.cache_root():
+        print('  FAIL: not from the cache root'); rc = 1
+src = bs.unpack_zlib(out, None, True)
+ok = (src / 'deflate.c').is_file()
+print('server deps step unpack_zlib ->', src, 'deflate.c present:', ok)
+if under_temp or not ok:
+    rc = 1
+print('RESULT', 'PASS' if rc == 0 else 'FAIL')
+sys.exit(rc)
+----

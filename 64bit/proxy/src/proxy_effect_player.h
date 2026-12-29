@@ -21,8 +21,9 @@
 //   - owners (R7): a fight's OwnerEnd stops the fight's lasting effects that the server has not stopped (an orphan,
 //     counted) and forgets its one-shots (they end by themselves in the EXE); a ClipEnded does the same for that clip
 //     instance; no effect of an ended fight starts later;
-//   - the watchdog: a fight with no record for kSilentMs has its lasting effects stopped (LOUD); a lasting effect older
-//     than kLastingCapMs is stopped (LOUD): no orphan outlives the 20 s fight limit by more than a few seconds;
+//   - the watchdog: a fight with no record within the bounds of proxy_fight_bounds.h (5798) has its lasting effects stopped
+//     (LOUD); a lasting effect older than kLastingFightMs / kLastingRunMs there is stopped (LOUD): no orphan outlives the
+//     20 s fight limit by more than a few seconds of fight time;
 //   - R7's unit-owned form (owner 0 and fightSeq 0: the server's victory tail) is no fight (ticket 4732): its effects are
 //     posted without a fight entry, so no fight watchdog and no after-end applies to them; a fight OwnerEnd in that form
 //     is a bad record (the server sends none);
@@ -46,17 +47,17 @@
 #include <windows.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "proxy_fight_bounds.h"   // 5798
 
 namespace ProxyEffectPlayer
 {
 const int kMaxEffects = 1024;        // effects known at once (lasting, and one-shots until kOneShotForgetMs); 512 before
                                      // ticket 0795 (the server's props share it: at most 768 of them, srv_walk_effects.h)
 const int kMaxFights = 64;           // fights known at once (live and recently ended), as the hold's table
-const DWORD kSilentMs = 22000;       // a fight with no record for this long is ended by the watchdog (4723's value)
-const DWORD kLastingCapMs = 25000;   // a lasting effect older than this is stopped (the 20 s limit plus 5 s); ticket 0795:
-                                     // a unit-owned one (owner 0, fightSeq 0: the server's props, which last as long as
-                                     // their figure stands) counts it from its LAST record instead (the server sends a
-                                     // move at least every 5 s), so a prop is never cut while the server keeps it
+// The lasting cap is proxy_fight_bounds.h's (5798). Ticket 0795: a unit-owned effect (owner 0, fightSeq 0: the server's props,
+// which last as long as their figure stands) counts it from its LAST record instead (the server sends a move at least every
+// 5 s), so a prop is never cut while the server keeps it.
+const DWORD kEndedForgetMs = 22000;  // an ended fight is forgotten this long after its end (the clock on the wall)
 const DWORD kOneShotForgetMs = 10000;  // a one-shot is forgotten this long after its last record (no stop is sent)
 const int64_t kStaleFrames = 3;      // a one-shot start more than this many frames before the frame shown is dropped
 const int64_t kStaleLastingFrames = 90;  // a lasting start more than this (3 s at the 30-fps cap) is dropped
@@ -136,6 +137,9 @@ bool PropsOn();
 // Main thread, once per frame: frameShown = the frame id G being shown (vp_frame.h), < 0 = none yet (only the
 // watchdogs then).
 void Step(int64_t frameShown);
+// Ticket 5783, main thread: the hold gave the fight of this event id up (its end was lost) while route S goes on: its
+// lasting effects stop and none of it starts later. Nothing when the fight is not known or ended.
+void EndLostFight(uint32_t eventId);
 
 // "effect player: records N (starts N, moves N, stops N, owner ends N, sounds ignored N, bad N), posted N (one-shot N,
 //  lasting N, move N, stop N), refused N, ..."

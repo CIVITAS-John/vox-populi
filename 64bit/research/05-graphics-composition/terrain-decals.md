@@ -296,6 +296,36 @@ So **P6 holds** for every class but the river, floodplain and model-ground decal
 here needs the job order: every random class has a `rand()` or a random placement upstream. The consequence stands
 as the brief put it: only a tap of the joined session's own records can equal that session's picture.
 
+### 3.1.1 The railway curves differ at every load: stock's own doing (ticket 6031, 2026-12-23, offline)
+
+Ticket 6001 saw the railway curves at one place of the huge save S5674LATE drawn another way at every load. **Stock was compared on another huge
+save, over its whole map, not at that place.** The kept decal records of `C5H-0166-HUGE_0350` / 4930's copy (the same bytes, c499d3c6) were read again:
+three stock loads (4101's census, 4930's L1 and L2) and three loads with the patch, whose decal tap copies the EXE's records.
+
+| Pairs of loads | Railroad curves the same in both | Railroad curves apart, median (64 samples = a plot) |
+|---|---|---|
+| stock against stock, 3 pairs | 2 of 521, 0 of 521, 1 of 535 | 6.2, 6.4, 7.1 samples |
+| the patch against the patch, 3 pairs | 2 of 541, 2 of 541, 0 of 511 | 7.9, 5.7, 6.4 samples |
+| control: one load against itself | 535 of 535 | 0 |
+
+- Roads do the same (0 or 1 of about 590 the same per pair). "The same" = every centre-line point equal to 0.1 sample. "Apart" counts only the
+  curves with a partner over the same plots and texture band (301 to 333 railroad curves a pair).
+- By eye too [L]: 4930's stock pictures of L1 and L2 at (104,40) and (95,36), same camera: the railway takes another way, not only another bend.
+- So the patch adds no visible scatter of its own: with `RoadLayout = 0` (the default) the server draws the EXE's records, and those scatter
+  alike with and without it. Nothing here is an unordered container or a race of ours. **Still open:** what in the EXE draws the lots (3.1's [I]).
+- **Not verified:** stock at S5674LATE's place itself.
+
+**For a player who wants the same roads at every load:** `RoadLayout` (needs `EnableVisualAdditions = 1` and the server renderer; only the picture changes).
+
+| Value | Roads and railroads | From load to load |
+|---|---|---|
+| 0 (default) | as the game lays them out | another layout every load, as without the patch |
+| 1 tidy | straight from plot centre to plot centre, short curves, no rings around nothing | the same: a pure function of the revealed routes |
+| 2 all connections | every two neighbouring route plots joined, laid out as 1 | the same; `RoadJunction` and `RoadJitter` keep it so (the jitter is a fixed offset per plot) |
+
+The sameness of 1 and 2 is by design and unit tests [C] (`docs/extras/roads.md`, `extras.md` X3.1, X3.3), not compared here over live loads. A road
+built or revealed since changes them, of course. They look different from the game's own roads, so 0 stays the faithful picture.
+
 ### 3.2 P7: farm-field decals against farms on the huge save [L]
 
 `p7.py` counts, per farm plot of `plots.lua`, the farm-field decals (direct key, priority 0.5) whose rectangle centre
@@ -1487,7 +1517,8 @@ Task 4105, 2026-11-15 04:16-05:20 EST, branch `task-4105-decal-wiring` (from `ep
   `<Documents>\My Games\Sid Meier's Civilization 5\MODS` as an extra loose root above it** (`extraLooseFirst`, sorted by
   name; Documents from `C5_DOCUMENTS`, else `SHGetFolderPathW(CSIDL_PERSONAL)`, as the fog finds GraphicsSettingsDX11.ini).
   The attribute's value becomes its bare file name (`assets/Decals/Crops/Crops_Africa_03_D.dds` -> `Crops_Africa_03_D.dds`).
-  Then every name of the set (plain or resolved) must exist in that view; the pass loads them from the same view
+  Then every name of the set (plain or resolved) must exist in that view (since 5858 the decals of one that does not are left
+  out, 12.4.1); the pass loads them from the same view
   (`PipelineConfig::decalFs`), while the layer textures keep the install-only view (so the layers do not change with the
   decals). A set with a reference is copied once with the names replaced (the reader's set stays as read).
 - Live [L, 12.6]: `decals: farm_types.xml from .../MODS/(2) Vox Populi/Core Files/Core Changes/farm_types.xml: 87
@@ -1528,8 +1559,9 @@ Task 4105, 2026-11-15 04:16-05:20 EST, branch `task-4105-decal-wiring` (from `ep
   byte patterns: this EXE cannot be read) or **SEH** (an access fault: the tap is off for the life of the EXE, so no later
   decal could reach the server; treated as an install failure whenever it comes); **no decal set within the bound** after
   the first field with a valid camera grid (`gridValid = 1`), unless the tap says OFF; the decal pass not starting (the
-  EXE's TerrainDecalShader blobs; it fails the residency's init); a texture name the install and the mods' folders cannot
-  resolve, or no readable farm_types.xml (the set is refused by the residency, the previous one stays).
+  EXE's TerrainDecalShader blobs; it fails the residency's init); no readable farm_types.xml, or at least 8 and more than
+  half of the set's texture names not to be had (the set is refused by the residency, the previous one stays).
+  *(Corrected 2026-12-20, ticket 5858; until then one name that did not resolve was enough. 12.4.1.)*
 - **The bound: 20 s** after the field and a valid camera grid. Why: the tap publishes once its change signal has been
   still for 2 Presents or 500 ms (9.1), and the composite needs at most 0.93 s of wall time from the first read to READY
   on the huge save (9.4); the tap reads only while the camera block says `gridValid`, which is also when the server's
@@ -1541,6 +1573,72 @@ Task 4105, 2026-11-15 04:16-05:20 EST, branch `task-4105-decal-wiring` (from `ep
   retries), a bake with decals that fails (the tile keeps its last bake; `decal_bakes_failed`).
 - **OFF** (the composite's `decal_tap=0`, a test switch): LOUD once, no decals, no bound, not fatal; so the parity pair
   of done D can run with the tap off.
+
+### 12.4.1 One decal whose texture cannot be had is left out (ticket 5858, 2026-12-20) [C, code and tests]
+
+**The fault.** Until 5858 one texture name that did not resolve made `ResidencySource::setDecals` refuse the whole set, and
+each of its callers in the product (`Scene::init` at a device rebuild, `decalPoll` twice, `forestDecalPoll`,
+`farmRejoinStep`, `farmDecalPoll`, `roadsDecalPoll`) then took `Scene::decalFail` -> `DecalFatalStep` -> the server's exit 5
+and the popup. Found by reading (ticket 5857's work); no player report names it. D377 is the model: one bad entry costs that
+entry, with one LOUD line; D118 stays for an install that is broken.
+
+**The ways one decal can fail** (main 0edc6f50f, read along the path) [C]:
+
+| What is wrong with one entry | Before 5858 | Since 5858 |
+|---|---|---|
+| a file name neither in the install nor in the mods' folders | the set refused, the game ended | its decals left out |
+| an empty name (`""`, or a folder only) | the same | the same |
+| a reference to an attribute farm_types.xml does not have, of a bad form, into another file, or with an empty value | the same | the same |
+| the file is there but cannot be read, is no .dds, is cut short, is a volume or cube texture, or has a size or format the device refuses | the set was used; **every bake of every tile under the decal failed** (`bake of tile ... failed`, LOUD; `Residency`: plain until its content changes): the ground of those tiles stayed without a bake or with the old one, for one decal; each of those bakes read the file again on the render thread | its decals left out |
+| a record past its vertices, a texture index past the table, a bad rectangle | the reader refuses the image (10.1): the last good set stays, LOUD, no game end | unchanged |
+| farm_types.xml itself missing or not XML | the set refused, the game ended | unchanged: it is the file every farm field is named in, not an entry |
+
+**How a wrong name gets there.** The server's own farm producer writes the references from the attributes of the
+farm_types.xml in force, whether or not the file they name exists, so one wrong name in a mod's farm_types.xml reaches
+`setDecals` with `ServerFarmFields` = 1 (the releases' value) [C, `render/src/farmfields/farmfields.cpp`]. The tap publishes
+the names of the handles the EXE's decals use (8.1-8.3), so a name of its that does not resolve is most likely a file the EXE
+found and the server's view lacks, for example a mod the view does not count (decal-names-and-mods.md 1) [I].
+**Stock** goes on in either case: no path of the EXE that ends the game for a missing decal texture is known. What it draws
+there was not decompiled: handle 0 stands for "no texture" and draws the 8 x 8 default, nearly nothing (8.4) [C, L]; that a
+load which fails leaves handle 0 is [I].
+
+**What happens now.** The decals that use a bad name (any of the three textures) get `Decal::pass` = `kDecalPassLeftOut`,
+a value neither pass draws (`DecalPass::draw` and `exeSelection` take `pass` 0 and 1 only). Nothing is removed: the decals,
+the names, the vertices, the grid and the walk keep their indices. At the place nothing of that decal is drawn; the ground
+and every other decal are as if it had never been there. It is not drawn with a substitute for the missing texture.
+- **LOUD once per name** and residency source (a device rebuild makes a new one): `LOUD: decals: texture 'X' is not in the
+  install or the mods' folders: looked for in '<install>' and N mod folders above it (<names>); the K decals of set
+  generation G that use it are left out (nothing is drawn there), every other decal is drawn; said once for this name
+  (ticket 5858)`; for a file that does not decode `texture 'X' is there but cannot be read or decoded (<the loader's
+  status>)`. Each set's `in use` line ends with `, K decals left out (ticket 5858)`. Counters
+  `DecalBakeCounters::namesLeftOut`, `decalsLeftOut`.
+- **The bound** (`DecalNamesBroken`): the set is refused as before when at least 8 **distinct names** and more than half of
+  the set's cannot be had. Names and not decals: one wrong road texture is one wrong entry, though most decals of a huge map
+  use it. A set holds 40 to about 240 names once a map is up, so half of them is a lost pack or folder and no mod's slip; the
+  8 keep a load's first small set, or a mod's one resource with three names, from looking like a broken install. If it is
+  broken, the next generations carry more names and reach the bound. For files that do not decode, the same bound leaves the
+  set as it is and its bakes fail LOUD, as before.
+- **Not the file's fault, so not left out:** a removed device (the rebuild route) and a texture refused for lack of memory
+  (its bakes fail and are tried again, as before).
+- **A later set** is checked afresh: nothing is remembered but which names were said. The view's index is made once per
+  residency source, so a file added while the game runs is not seen before a device rebuild or a new start (as before); a
+  file the loader failed is not read again in the pass's life.
+- **The offline player** (`Scene::loadDecalImage`) still refuses a set with one unknown name (`setDecals(..., everyName)`): a
+  replay without a recorded decal would not be the recording.
+- **Where the second check runs:** the decal pass's loader has read and tried to decode every file off the render thread
+  (terrain-bake-slow-first-use.md 7.2). `DecalPass::loadFailed(name)` gives its status out; `applyDecals` asks it once per
+  set, when the set is made, and only when the loader has failed any name. No work per frame or per bake is added, and
+  nothing is read or decoded on the render thread. The cost is below.
+
+**Results (2026-12-20, workstation, the render tests on a hidden desktop, branch task-5858-unknown-decal) [C]:** on main
+`0edc6f50f` the new cases failed, 12 of 13, with the fatal hook called once for one unknown name; with the change the whole
+render-host suite passes (413 passed, 0 failed, 0 skipped), so do `c5r_bake_test` and `c5r_decal_test`, and the new cases and
+all of `test_decal_names_mods.py` under AddressSanitizer (22 passed). The frame of one good decal under
+six bad ones is byte for byte the frame of the good one alone (`test_a_left_out_decal_leaves_the_frame_of_the_others`).
+**Cost**, the `in use` line's time on the render thread, once per set, none per frame: 2,301 decals 0.0 ms, 2,307 with six bad
+names 0.3 ms; 8,101 decals 0.0 ms, 8,107 with six bad names 0.5 ms; main 0.0 ms for both sizes (one run each, Release).
+**Not shown:** nothing was seen live in the game; that the units' walk skips such a decal is read from `exeSelection` (it takes
+`pass` 0 and 1 only), the tests' images carry no walk block.
 
 ### 12.5 Tests [C, 2026-11-15]
 
@@ -1564,6 +1662,7 @@ Task 4105, 2026-11-15 04:16-05:20 EST, branch `task-4105-decal-wiring` (from `ep
   `install failure`).
 - The epic's other suites on this branch: `server/tests/render/decal` 10 passed; `shell/tests/test_decal_tap.py` 19
   passed.
+- 2026-12-17 (ticket 5679) `[C]` cause, `[I]` stall: `test_decal_loader_modes_draw_the_same_frame` (0642; terrain-bake-slow-first-use.md 7.4) wrote 40 camera blocks in 1 s and then waited 60 s for the dump of the 20th published frame, but the server publishes only new cameras, so a render thread away for more than about 0.5 s of that second (5612 RULE A run 2: render.log took 21,029 ms to write one line, then frames 1 and 40 alone drawn; 5237's run of 2026-12-05 under build load) never reached 20: offline with the server process suspended 3 s, the old feed timed out with 3 frames drawn, the last frame 40. Fix: `_feed_until_dump` writes the same camera until the dump, bounded by progress (fails after `WAIT_S`, 60 s, 120 s under ASan, with no frame published, as 0496's waits; the run's `--seconds` stays the outer bound), and the new `test_decal_loader_frame_dump_after_a_stalled_render_thread` keeps the stall (frame 136 dumped, SHA-256 equal to the unstalled frame `e6504cf7...`; modes dump frames 20-21: the frame id does not change the picture). The 21 s stall is not explained: its logs went with the run's out folder; the System log has no disk, storage-reset or NTFS error 02:50-03:45, Defender only a signature update (03:39), and C: (pytest's temp: render.log and stdout, written synchronously by render_host_test.exe, which runs no log writer thread) had one outside writer, the System Restore scheduled checkpoint (srtasks.exe, VSS snapshot 02:54:37-02:55:00, scoping 02:55:48-03:00:05), whose overlap with the test is not known (by suite order the test more likely ran after 03:00).
 
 ### 12.6 Live: a joined load of Tiny on the product path, and a road (2026-11-15 04:55-04:59) [L]
 

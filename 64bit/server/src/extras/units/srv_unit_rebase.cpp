@@ -432,6 +432,13 @@ public:
 
 	bool animating() const override { return !m_flights.empty(); }
 
+	// ticket 5670: switched on live: a rebase made while off has landed (no flight is played)
+	void settle() override
+	{
+		m_flights.clear();
+		m_c.pending = 0;
+	}
+
 	RebaseCounts m_c;
 
 private:

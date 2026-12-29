@@ -40,6 +40,9 @@ Server only; nothing in `shell/`. Files: `server/src/render/landmarks/srv_models
   `setGeneration` is P's set; the server keeps its last 8 published sets (`ModelOwnership`). Offline (no mode block) the
   keys seen DROPPED since the load stand in for the sets and the tap's latch for the mode bits: R5 is then nearly never
   taken (a key's first drop is its hand-over), so offline differs from live only in hand-over frames (gap).
+  **Since ticket 5774 (2026-12-18, city-renderer.md 10.11)** tap C says itself which keys the server draws at P: without the flag EXE_NEXT = the server's, and the
+  store adds only keys named so. R5 and the store's own choice above decide only in frames that word is not for (an older compositor, a lag other than 1, the
+  first frame after a start, a load, a new device or a live switch).
 - **A cut tap** (header truncated > 0: the compositor published the frame empty, `unit_filter.cpp` Publish) is not
   paired while an older complete tap exists (the history, or the last complete tap kept); the store bridges otherwise.
 - **The key**: VP64Options.ini `[Renderer] ModelStore` (id 40; id 39 was 0784's HideTreadEffect, merged first, and is a reserved row since 2026-11-30, ticket 0896, D316),
@@ -52,8 +55,8 @@ Server only; nothing in `shell/`. Files: `server/src/render/landmarks/srv_models
   2026-12-06, unit-combat-server.md 18.96.1):
   `models store: on= entries= refl_entries= kb= pool= reentry= absent= cut= refl_kept= bridged= still_bridged= removed=
   evicted= handover frames= recs= inst= taps cut= skipped_cut= gen_changes= latch_changes= passed_not_in_set=
-  passed_bit_off= missed checked= inst= known= frames=`. `still_bridged` > 0 is LOUD (at most every 10 s: a fault in the
-  tap hidden from the eye, not from the log). `missed`: when tap P arrives after frame P was drawn, its DROPPED instances
+  passed_bit_off= missed checked= inst= known= frames=`. `still_bridged` > 0 gives a line of its own at most every 10 s; it is LOUD
+  only when it goes on, comes again and again, or the tap was cut (section 4b, ticket 5976, 2026-12-22; was: always LOUD). `missed`: when tap P arrives after frame P was drawn, its DROPPED instances
   whose origin lay on screen at frame P's camera and that frame P did not draw (drawn by nobody: the flash, measured in
   the server); `known` = of those, held by the store (a rule refused them).
 - **Not in the store**: skinned parts (material 6; their origin is not in their rows): R5 and the cut-tap pairing cover
@@ -169,6 +172,108 @@ refused as exact for that tap and counted. Cities keep the rebuilt box. Off: `C5
 `landmark_box=0` (composite). Counters on the `models store:` line: ` box taps= exact= patched= sweep= incomplete=
 multi= used= refused= outside= outside_max= removed_exact= missed_lm=` (`missed_lm`: of `missed`, the landmark class).
 Tests: `store_rule` (9)-(14) in `server/tests/render/cities/models_test.cpp`. The entry grows by one bool.
+
+## 4b. The still-camera line: plain at a changeover, LOUD when it goes on (ticket 5976, 2026-12-22)
+
+**The rule** [C: `server/src/render/landmarks/srv_model_store_note.h`, called by `noteStore` of `srv_model_layer_c5r.cpp` per
+frame and pass; test `server/tests/render/landmarks/test_store_note.py`]. It knows nothing of redraws, loads or jumps:
+
+| Line | When | Word |
+|---|---|---|
+| "no longer held ... normal for a few frames" | any other still frame with absent instances | plain |
+| "should have held ... it goes on, N still frames in a row" | more than 60 still frames in a row; a frame with none absent ends the row, a moving-camera frame with some neither ends nor counts | LOUD |
+| "should have held ... again and again" | more than 16 rows begun within 60 s (every 3.7 s or faster) | LOUD |
+| "should have held ... the tap was cut" | a cut tap at a still camera, from its first frame | LOUD |
+
+Each kind comes at most every 10 s per pass; the totals in the line and the `models store:` counters count every frame.
+
+**A single lost instance cannot be told from a removed one** [C]. The second complete tap that lacks an instance removes it
+(R3, `refuteTaps` 2), so it is absent for one drawn tap, whether the game took the model away or the tap lost it for good. The
+line before 5976 was LOUD once for both (0789's arm a4: one frame, one instance). Both now give the plain line, `absent=` and
+`removed=`. Rows get long only from taps that are no evidence (INCOMPLETE), one tap drawn over and over, or other instances
+lost in every frame. A sign of a real loss would be an instance removed by R3 and seen again; nothing counts that today; a reading over
+259 logs found no need for it (section 4c, ticket 5977, 2026-12-22).
+
+**Why 60 and 16** [L: 134 render.logs with the store on, 48,751 log seconds, read 2026-12-22 with
+`server/evidence/5976/perminute.py` and `runs.py`; several builds and saves]. Scene pass: 90 seconds with any such frame, at most 13 frames in
+one second and 13 in one minute. Every second with 3 or more lies beside INCOMPLETE taps, at the load; 0792 saw 30 of them
+in one sweep (`landmark-renderer.md`). A limit of 10 could therefore be LOUD at a load. No cut tap in any log. Reflection
+pass: 7 in a minute, a lower bound (it is counted only in its own lines). 5674's run3a, six live switches: 1 or 2 frames each.
+
+**What it misses** [C, case `now_and_then`]: a one-frame fault every 5 s or slower is only in the plain lines and the totals.
+
+Built 2026-12-22: server.exe (release, pin 90095357a) and the scene player; the HUGE bundle, recorded with the store on, replays equal to
+live (`server/evidence/5976/README.md`). Not verified: the line in a running game.
+
+## 4c. Are instances lost by mistake and seen again? (ticket 5977, 2026-12-22, a reading over logs)
+
+**In short.** In 18.1 hours of quiet play (2.33 million frames at a still camera, no load, switch or map change) the store
+removed nothing, so nothing was lost and came back. Elsewhere the logs give only upper bounds. Advice: no detector now.
+
+**What the logs hold** [C]. The `models store:` line comes once a second and holds counts: the stores' sizes, the totals of
+removed, absent and bridged, and `missed` (instances the compositor dropped in a frame, on screen, that the server did not
+draw). No instance, no place, no hash. So "removed, then seen again in the same place unchanged" cannot be proven from a log,
+only bounded: returned <= the smaller of the removed and the newly seen in the next 5 s. No removal means no return.
+
+**Result** [L: 259 render.logs of 2026-12-19 to 22, 36.2 h, 4.36 M checked frames; builds, choice and table by class in
+`server/evidence/5977/README.md`]:
+
+| | hours | removed | returned at most | on screen at most |
+|---|---|---|---|---|
+| quiet | 18.1 | 0 | 0 | 0 |
+| the EXE published a new decal set (a city or an improvement changed) | 0.5 | 986 | 927 | 638, in 14 of 24 events |
+| pan (up to 300 px a frame) | 1.7 | 26,034 | 22,400 | at most 161, in 5 of 544 events |
+
+- The clearest "gone, and the same number back": a store of 6,037 fell to 5,988 and was 6,037 a second later. The EXE's own
+  decal set went 11,144, 11,095, 11,144 in the same second, 49 as well: the game rebuilt something; the tap lost nothing
+  (`server/evidence/5977/cited-lines.txt`).
+- A tap that lacks an instance once and has it again (`absent` without `removed`) shows in 12 quiet seconds, 8 or 16 instances each,
+  none in the scene pass's count: the store drew them, as designed.
+- **A trap:** `entries` reads 0 and then the old number when the last drawn tap of a second held no scene (the EXE drew no model).
+  `removed` stands still. That is the gauge, not a loss.
+
+**The compositor already knows when it loses a draw** [C: `shell/composite/unit_filter.cpp` `lost`, `HoldNote`,
+`IncompleteSinceLast`]. It counts the draw, marks the tap INCOMPLETE (R3 then removes nothing) and, since 5774, gives the key to
+the game for the next frame, so the EXE draws it. In the 167 logs with a composite log it lost draws in 2,771 seconds with an
+INCOMPLETE tap within 1.5 s. The 18 lines without one (1,030 draws) are no gap (corrected 2026-12-22 18:36): each covers 4.7 to
+31.6 s in one line, and an INCOMPLETE tap lies inside that time.
+
+**Changed by ticket 5979 (2026-12-23) [C: stand-in and module tests, red without the change; not seen live; `server/evidence/5979/README.md`]:** the mark no longer needs a box
+(`if (IncompleteSinceLast())`), and `incomplete=` on the store's line counts such taps too, so it can exceed ` box taps=`. No reader takes
+"boxFlags not zero" as "there is a box". **An old tap** (a `.mtap` of a bundle, or a composite before this change) carries no mark when it has
+no box: there VALID clear and INCOMPLETE clear means "not known whether a draw was lost", and the server still counts it as evidence, as
+before. With VALID set the old and the new mark mean the same. The next paragraph describes the code before the change.
+
+**The gap before 5979: a tap without a landmark box was never marked** [C: `shell/composite/unit_filter.cpp` 4171,
+`if (IncompleteSinceLast() && bf)`]. With `bf` 0 the loss is forgotten and the server counts the tap as evidence
+(`KeepTapBox`, `srv_models_scene.h` 376; R3 then uses the box rebuilt from the camera). `bf` is 0 when `landmark_box.cpp`:
+- `ReadTapBox` finds no box yet or a bad one: the first frames of a process. In the logs 27 of 4.97 M taps, at most 5 a log, all
+  before the store's first entry; after it none (`taps_without_box.py`);
+- `ReadyCheck` refuses the EXE (an unknown build, or its byte patterns do not match: one LOUD line): then every tap of that
+  process. 0 of the 172 composite logs beside these render.logs has it.
+
+It can hide a model [I, by reading; never seen], for one frame at a time and only in the second state: two taps lose an instance's
+draw and R3 removes it; the EXE draws its key meanwhile (5774); the draw comes back while the camera has just left the instance
+outside the tap's box, but another instance of the same part is still recorded, so the key is the server's again; the camera pans
+back, and the store has no entry for the first frame. The text of a small ticket is in `server/evidence/5977/README.md`.
+
+**Would a player see it?** [I] A wrongly removed instance is gone from the second tap that lacks it until a tap has it again: at
+least one frame, 28 ms at these logs' mean of 36 frames a second. If the EXE did not issue the draw, the stock game lacks the model too;
+if the compositor lost it, the EXE draws it. What stays is a loss in the server's own reading of a tap (a part it cannot name),
+which these logs do not count per instance. The 161 in pans is an upper bound for returned
+instances, not 161 seen faults: `missed inst` also counts every model seen for the first time, and the log cannot separate them.
+
+**Advice: close as a finding.** If it is wanted later, the smallest detector: when R3 removes an entry, keep its id and Present for
+120 Presents (at most 4,096, the oldest out first, about 100 KB); when an entry is made, look its id up. The id is the part and the
+origin's bits, so a hit means "same model, same place". Cost [I, not measured]: one test per frame, a lookup per new entry only
+while the list holds something. Print `returned= returned_still= returned_max_gap=` on the store line; LOUD only when they come
+more than 16 times in a minute at a still camera, never for one (a rebuild by the game returns too). Cases: removed and back after 1,
+2 and 119 Presents counted, after 121 not; the same part elsewhere not; an INCOMPLETE tap removes nothing; a clear empties the
+list; the bound; pan and still counted apart; one rebuild plain, 17 in a minute LOUD.
+
+**What would make this wrong:** a player's report or a recording of a model that blinks at a still camera; removals in a quiet
+second of a player's log (run the script over it); a loss inside a pan, which these logs cannot exclude (scripts drove them, 1.7 h
+of pan); a server that drops parts it cannot name.
 
 ## 5. Not verified
 

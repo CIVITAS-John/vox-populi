@@ -352,6 +352,11 @@ int main(int argc, char** argv)
 		MinimapProbe_Shutdown("test resize");
 		Present(2);
 		CHECK(MinimapProbe_Stats().resolved == r0 + 2 && MinimapProbe_Stats().copies == k1 + 3);
+		// ticket 5949: 450 broadcasts use up the part's 400 ordinary lines; the faults below are written all the same
+		mk = LogMark();
+		for (int i = 0; i < 450; ++i) { WriteBlock(33, 320, 190, 3, gen); Present(1); }
+		CHECK(LogHasSince(mk, "minimap_probe: 400 ordinary lines written in this process, the limit"));
+		gen++;
 		// an unreadable table: LOUD, off for the load
 		MinimapProbe_TestViewTable((uintptr_t)reserved, kMax);
 		mk = LogMark();
@@ -562,6 +567,32 @@ int main(int argc, char** argv)
 			CHECK(MinimapServer_Stats().copies == c0 + 4 && MinimapServer_Stats().pulseCopies == p0 && L->copyState == VPMMC_LIVE);
 			L->bitCleared = 0;
 		}
+		// ticket 5729: the minimap switched off in a running game: the proxy's block says OFF while the server still publishes,
+		// even a new picture: nothing is copied over the EXE's own (the cleared target), not LIVE. On again: the newest
+		// picture is copied at the first Present and LIVE is back, 0-1-0-1
+		for (int round = 0; round < 2; ++round)
+		{
+			const uint64_t c0 = MinimapServer_Stats().copies;
+			const uint64_t seq = 6 + 2 * (uint64_t)round;
+			L->boxState = VPMMBOX_OFF;
+			L->bitCleared = 0;
+			L->liveLosses = L->liveLosses + 1;
+			clearTarget();
+			publish(VPMMS_PUBLISHING, 2, 320, 190, 0, seq, 8);
+			mk = LogMark();
+			presentS(3);
+			CHECK(MinimapServer_Stats().copies == c0 && L->copyState == VPMMC_NONE && PatternDiff(mm, false) != 0);
+			CHECK(LogHasSince(mk, "the game draws its own minimap again"));
+			L->boxState = VPMMBOX_OK;
+			presentS(1);
+			CHECK(MinimapServer_Stats().copies == c0 + 1 && L->copyState == VPMMC_LIVE && PatternDiff(mm, false) == 0);
+			// the same picture over the EXE's own frames of the time in between (the EXE drew after the copy, the bit then cleared)
+			clearTarget();
+			L->bitCleared = 1;
+			presentS(1);
+			CHECK(MinimapServer_Stats().copies == c0 + 2 && PatternDiff(mm, false) == 0);
+		}
+		L->bitCleared = 0;
 		// the server stops publishing: NONE
 		publish(VPMMS_WAITING, 2, 320, 190, 0, 5, 8);
 		presentS(1);

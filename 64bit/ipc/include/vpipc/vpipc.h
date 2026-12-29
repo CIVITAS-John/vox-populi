@@ -53,6 +53,8 @@ struct WaitConfig {
     // back into the engine and is never cut. 600 s is 18x a whole huge-save AI turn through the proxy (26.7-33.4 s)
     // and 3.6x the whole launch with the huge save's load (2 min 45 s), each an upper bound for any single gap inside
     // it (research/03-dll-engine-boundary/proxy-design.md 18.9).
+    // Ticket 5789 (2026-12-18): counted in the client's running time, so a computer that sleeps inside a call does not
+    // use it up (src/run_clock.h).
     // 0 = the old behaviour (no bound). The server side ignores it: the EXE may legitimately sit in a dialog.
     uint32_t clientCallTimeoutMs = 600000;
     bool failOnHung = false;
@@ -167,6 +169,20 @@ private:
     ChannelImpl* impl_;
 };
 
+// Ticket 5792: what the shared section says about the peer, for the report of a peer that does not answer. Plain reads: the
+// peer may be writing, so a value can be of the moment before; a thread that waits writes nothing.
+struct LastMessage {
+    uint32_t kind;    // MsgKind (layout.h): 0 none yet
+    uint32_t method;  // of that message
+};
+struct PeerState {
+    uint32_t pid;
+    uint64_t heartbeats;  // the peer's monitor thread counts it up every tick: read twice to see whether it runs
+    uint32_t channels;
+    LastMessage peer[kMaxChannels];  // per channel: the last message the peer sent
+    LastMessage mine[kMaxChannels];  // ... and the last one this side sent
+};
+
 class Endpoint {
 public:
     // Client: create the section and events, start the monitor. Returns immediately; no server needed.
@@ -203,6 +219,8 @@ public:
     uint32_t conn_state() const;                 // ConnState
     uint32_t peer_pid() const;
     const char* last_error() const;              // latest refusal or failure text on this endpoint
+    // Reads the section only: no lock, no wait, any thread while the endpoint exists. False: no peer was ever attached.
+    bool peer_state(PeerState* out) const;
 
     EndpointImpl* impl() const { return impl_; }
 

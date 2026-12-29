@@ -10,6 +10,7 @@
 #include "srv_residency_source.h"
 #include "srv_scene_recorder.h"   // epic 0301, issue 3904
 #include "srv_minimap.h"          // ticket 5203 (epic 0377)
+#include "srv_live_handover.h"    // ticket 5728: group C of the options in a running game
 #include "ring_sink.h"
 #include "feed/srv_feed.h"
 #include "srv_power.h"
@@ -33,6 +34,11 @@ namespace c5t = c5r::terrain;
 using vpframe::SinkStatus;
 
 namespace {
+// Ticket 5670: see ParseHostConfig's comment (the options it derives from, the start parse's lookup kept)
+const Vp64Opt::Options* g_parseOpts = nullptr;
+std::function<std::string(const char*)> g_parseGet;
+std::string g_parseGameDir, g_parseRunDir;
+const Vp64Opt::Options& ParseOpts() { return g_parseOpts ? *g_parseOpts : SrvOptions(); }
 
 // issue 3607: render_water's mode and render_water_freeze, parsed by ParseHostConfig beside HostConfig::water (the struct is
 // in srv_render_host.h, which 3607 does not hold; these move into it when that file is next changed). Last parse wins.
@@ -122,6 +128,10 @@ int g_idleBakeAfterLoadHoldMs = -1;
 // srv_render_host.h, which 3954 does not hold; these move into it when that file is next changed). Last parse wins.
 int g_fow = 1;
 int g_fowLevel = -1;
+// Ticket 5701 (follows 5677, VP64 fork issue #102): c5r::terrain::Options::factor2Grid, VP64Options.ini [Renderer]
+// TerrainFactor2Grid (default 0, D255); render_factor2_grid (0 | 1) overrides it (a test key, and the bundle's record).
+// Parsed by ParseHostConfig beside render_tess, from ParseOpts() (so a live revision re-derives it). Last parse wins.
+int g_factor2Grid = 0;
 // issue 4105: render_decals (1 default: the decal tap's decals in the server's bake, an input that cannot install ends the
 // game, decision 6 of epic 0166) | 0 (no reader, no decals: the picture before 0166); render_test_decal_wait_ms (the
 // install bound, default 20000) and render_test_decal_trace (log the first N bakes with decals). Parsed by
@@ -172,7 +182,7 @@ int g_path = 0;
 // 4880 / 4881 parked); render_models_no_frame_ms, render_models_hold_ms, render_models_install_ms (the mode writer's
 // bounds, srv_models_mode.h; ticket 0641: no_frame and hold count step time, the hold's default 30000; ticket 4885: the
 // install bound counts from the later of the load's first drawn frame and the
-// model layer's open), render_models_open_stall_ms (60000) and render_models_open_max_ms (600000) (ticket 4885: the open's
+// model layer's open), render_models_open_stall_ms (300000) and render_models_open_max_ms (0) (ticket 4885: the open's
 // own bounds, no progress and a ceiling; 0 = none); render_test_models_draw_all=1 (TEST ONLY: every resolved record drawn, not only the dropped
 // ones). Parsed beside render_path. Last parse wins.
 srvmodels::ModelsOptions g_models;
@@ -205,8 +215,8 @@ int g_roadLayout = 0;
 int g_roadJunction = 0;
 int g_roadJitter = 0;
 // ticket 0807 (MC #19459): render_roadlayout_connection, two digits "RL": the city connections' look under layout 1 or 2
-// (road 0..6, railroad 0..6: RoadConnectionLook and RailConnectionLook in effect unless server.cfg names it; both 0 with
-// layout 0). Into the same slot.
+// (road 0..7, railroad 0..7 since ticket 5853: RoadConnectionLook and RailConnectionLook in effect unless server.cfg names
+// it; both 0 with layout 0). Into the same slot.
 int g_roadConn[2] = {0, 0};
 // ticket 4936: render_roadlayout_clearance (0 | 1): [Extras] RoadClearance in effect unless server.cfg names it; 0 with layout
 // 0. Into the same slot (RoadLayoutChoice::clearance); the bundle records it only when 1.
@@ -439,6 +449,11 @@ int g_unitsAttackerStep = 1;
 // unit-combat-server.md 18.57. Into every bundle's render_config; sceneshot replays a bundle without it (recorded
 // before 0883) with 0.
 int g_unitsAttackerStepHold = 1;
+// ticket 5978 (a parity fix, D255: no options-file key): render_units_fight_across_seam (1 default: a fight across the
+// east-west seam of a wrapping map is played in the attacker's copy of the map and each unit drawn at its own root | 0: the
+// rule before 5978: the attackers run the long way round, no hit, the 12 s limit); unit-combat-server.md 18.138, 18.146.
+// Into every bundle's render_config; sceneshot replays a bundle without it (recorded before 5978) with 0.
+int g_unitsFightAcrossSeam = 1;
 // ticket 0886 step 2 (rule A, W202; a parity fix, D255: no options-file key): render_units_answerer_holds (1 default: an
 // attacker that can answer, stock's types 1 and 4, strikes from where it stands and a type 4 defender's figures come to
 // it, CombatParams::answerer_holds | 0: such an attacker runs up under melee_reach, the rule before 0886);
@@ -636,6 +651,11 @@ struct Host
 	FeedSource* feed = &LiveFeed();        // what Loop drains: LiveFeed() = SrvFeed::Drain, today's call
 	OverlaySource* recOvl = nullptr;       // the recording overlay wrapper the scene owns (its counters); null after a release
 	RecorderCounters recLast;              // the readers' counters at the last step (the overlay's go with its device)
+	// ---- ticket 5670: the live options (research/06-tooling-and-workflows/live-options.md 5.4, 5.5) ----
+	bool bakeRadiusFromOption = false;     // HostStart: cfg.bakeRadius came from [Renderer] BakedTileCameraRadius
+	bool liveInit = false;
+	int liveRev = -1;                      // the revision the scene was last brought to (-1: the start read)
+	Vp64Opt::Options liveValues;           // its values
 };
 
 Host* g_host = nullptr;
@@ -916,6 +936,8 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.constantRgba = c.constantRgba;
 	o.pass = c.pass;
 	o.tess = c.tess;
+	o.lodSubdiv = PlayerTessSubdiv();   // ticket 5676: the player's BicubicTerrainTessSubdiv (read once, logged once)
+	o.factor2Grid = g_factor2Grid != 0;   // ticket 5701: [Renderer] TerrainFactor2Grid (render_factor2_grid)
 	o.water = c.water;
 	o.waterMode = g_waterMode;   // issue 3607
 	o.waterFreeze = g_waterFreeze;
@@ -1005,6 +1027,7 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.unitsOpt.hitlessCityStrike = g_unitsHitlessCityStrike != 0;             // ticket 5159 (rule A)
 	o.unitsOpt.attackerStep = g_unitsAttackerStep != 0;                   // ticket 5068 (rule A)
 	o.unitsOpt.attackerStepHold = g_unitsAttackerStepHold != 0;           // ticket 0883 (rule A)
+	o.unitsOpt.fightAcrossSeam = g_unitsFightAcrossSeam != 0;             // ticket 5978
 	o.unitsOpt.answererHolds = g_unitsAnswererHolds != 0;                 // ticket 0886 (rule A)
 	o.unitsOpt.unplacedFromTable = g_unitsUnplacedFromTable != 0;         // ticket 5079 (rule A)
 	o.unitsOpt.triggerCityAnswer = g_unitsTriggerCityAnswer != 0;         // ticket 5063 (rule A)
@@ -1033,6 +1056,15 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.bake.faults.cpuMs = g_testBakeCpuMs;
 	o.bake.warm = g_bakeWarm != 0;   // issue 0417
 	o.bake.res.nearCaches = g_bakeNear != 0;   // issue 0371
+	{   // ticket 5643: the terrain bake order (srv_residency_source.h); 0 = the ring order of every earlier release
+		const char* src = nullptr;
+		const char* badEnv = nullptr;
+		const int ff = RenderBakeFreshFirst(&src, &badEnv);
+		o.bake.res.freshFirst = ff >= 1;
+		o.bake.res.balancedBake = ff == 1;
+		if(ff || badEnv)
+			RNote("render host: bake fresh first %d (%s)%s%s", ff, src, badEnv ? "; ignored: " : "", badEnv ? badEnv : "");
+	}
 	o.bake.idleBakeAfterLoadMs = g_idleBakeAfterLoadMs;         // ticket 0749 (-1: the residency's own rule)
 	o.bake.idleBakeAfterLoadCapMs = g_idleBakeAfterLoadCapMs;
 	o.bake.idleBakeAfterLoadHoldMs = g_idleBakeAfterLoadHoldMs;   // ticket 0822
@@ -1054,6 +1086,9 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	m["render_pass"] = std::to_string(c.pass);
 	_snprintf_s(b, sizeof(b), _TRUNCATE, "%g", c.tess);
 	m["render_tess"] = b;
+	m["render_lod_subdiv"] = std::to_string(PlayerTessSubdiv());   // ticket 5676: as drawn; the player (sceneshot) reads no ini
+	if(g_factor2Grid)   // ticket 5701 (rule A): only when on, so a bundle without it keeps the keys it had
+		m["render_factor2_grid"] = "1";
 	m["render_tile_plots"] = std::to_string(c.tilePlots);
 	m["render_tile_d4"] = std::to_string(c.tileD4);
 	m["render_water"] = !c.water ? "0" : g_waterMode == WaterSceneOptions::kPlaceholder ? "placeholder" : "1";
@@ -1148,6 +1183,7 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	m["render_units_hitless_city_strike"] = std::to_string(g_unitsHitlessCityStrike);   // ticket 5159 (rule A): "1" by default ([Extras] FixHitlessCityStrike in effect); absent = 1 in the player
 	m["render_units_attacker_step"] = std::to_string(g_unitsAttackerStep);   // ticket 5068 (rule A): "1" by default; absent = 0 in the player (a bundle before 5068)
 	m["render_units_attacker_step_hold"] = std::to_string(g_unitsAttackerStepHold);   // ticket 0883 (rule A): "1" by default; absent = 0 in the player (a bundle before 0883)
+	m["render_units_fight_across_seam"] = std::to_string(g_unitsFightAcrossSeam);   // ticket 5978: "1" by default; absent = 0 in the player (a bundle before 5978)
 	m["render_units_answerer_holds"] = std::to_string(g_unitsAnswererHolds);   // ticket 0886 (rule A): "1" by default; absent = 0 in the player (a bundle before 0886)
 	m["render_units_unplaced_from_table"] = std::to_string(g_unitsUnplacedFromTable);   // ticket 5079 (rule A): "1" by default; absent = 0 in the player (a bundle before 5079)
 	m["render_units_trigger_city_answer"] = std::to_string(g_unitsTriggerCityAnswer);   // ticket 5063 (rule A): "1" by default; absent = 0 in the player (a bundle before 5063)
@@ -1475,9 +1511,34 @@ void BusyWatchStart(Host& h)
 		RNote("LOUD: %s (ticket 0922)", why.c_str());
 }
 
+// Ticket 5975: the driver's end of the device can wait for a thread of its own that a busy processor never lets in while
+// this thread is above normal priority (5969). Only ever lowered; put back on every way out.
+struct ReleasePriority
+{
+	const int before = GetThreadPriority(GetCurrentThread());
+	const int64_t t0 = Qpc();
+	int atLast = THREAD_PRIORITY_ERROR_RETURN;
+	bool lowered = false;
+	ReleasePriority()
+	{
+		if(before != THREAD_PRIORITY_ERROR_RETURN && before > THREAD_PRIORITY_NORMAL)   // ERROR_RETURN is MAXLONG
+			lowered = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL) != 0;
+	}
+	~ReleasePriority()
+	{
+		if(lowered)
+			SetThreadPriority(GetCurrentThread(), before);
+		RLog("device release: priority %d, at the last Release %d, after %d, %.1f ms (ticket 5975)", before, atLast,
+		     GetThreadPriority(GetCurrentThread()), QpcToMs(Qpc() - t0));
+	}
+	ReleasePriority(const ReleasePriority&) = delete;
+	ReleasePriority& operator=(const ReleasePriority&) = delete;
+};
+
 // Everything that belongs to one device. On failure: the reason (VPFSF_*) and the text; nothing is left half-created.
 void ReleaseDevice(Host& h)
 {
+	ReleasePriority prio;   // ticket 5975
 	h.busyWatch.stop();   // ticket 0922: before the section it writes goes
 	h.busyTarget = Host::BusyTarget();
 	h.recOvl = nullptr;   // epic 0301, issue 3904: the scene's overlay source goes with the device
@@ -1496,7 +1557,22 @@ void ReleaseDevice(Host& h)
 	h.minimap.releaseDevice();   // ticket 5203: its shared textures belong to this device
 	SafeRelease(h.infoQueue);
 	SafeRelease(h.ctx);
+	prio.atLast = GetThreadPriority(GetCurrentThread());
 	SafeRelease(h.dev);
+}
+
+// The scene's options for this host: SceneOpts and the host's own hooks (the residency's yield, the recording feed). Ticket
+// 5670: one function for CreateDevice and the live options' re-init (ApplyRenderLiveOptions), so both give the same.
+SceneOptions HostSceneOpts(Host& h, const HostConfig& c)
+{
+	SceneOptions so = SceneOpts(c);
+	if(g_bakeYield)   // issue 0140: h (and h.scene) lives as long as the residency, which calls this on the render thread
+	{
+		so.bake.res.yield = &CameraWaiting;
+		so.bake.res.yieldCtx = &h;   // ticket 0414: the Host, for its bake count (was &h.scene)
+	}
+	so.bake.feed = h.recFeed.get();   // epic 0301, issue 3904: the recording feed; null (no recorder) = LiveFeed(), today's
+	return so;
 }
 
 // Ticket 0753 (TEST ONLY, render_test_d3d_debug=1): the debug layer's stored messages of severity corruption, error and
@@ -1527,6 +1603,43 @@ void DrainD3dDebug(Host& h)
 			      (int)m->ID, (int)(m->DescriptionByteLength ? m->DescriptionByteLength - 1 : 0), m->pDescription ? m->pDescription : "");
 	}
 	q->ClearStoredMessages();
+}
+
+// What follows the scene's init on a device (CreateDevice) and the live options' re-init of the scene on the same device
+// (ticket 5670): the TEST key render_test_ice_file's static ice source and the recorder's hooks into the new scene objects.
+void AfterSceneInit(Host& h)
+{
+	if(g_ice && !g_iceTestFile.empty())   // issue 4308: render_test_ice_file
+	{
+		std::vector<uint8_t> b;
+		FILE* fp = nullptr;
+		std::string err;
+		if(_wfopen_s(&fp, scenebundle::Widen(g_iceTestFile).c_str(), L"rb") == 0 && fp)
+		{
+			uint8_t buf[65536];
+			size_t n;
+			while((n = fread(buf, 1, sizeof(buf), fp)) > 0)
+				b.insert(b.end(), buf, buf + n);
+			fclose(fp);
+		}
+		else
+			err = "cannot open the file";
+		std::shared_ptr<c5r::ice::Mesh> mesh(new c5r::ice::Mesh());
+		uint32_t gen = 0, load = 0;
+		scenebundle::CheckResult cr;
+		if(err.empty() && !scenebundle::ParseIceMesh(b, mesh.get(), &gen, &load, &cr).ok())
+			err = cr.line();
+		if(err.empty())
+		{
+			h.scene.setIceSource(MakeStaticIceSource(mesh, gen, load));
+			RNote("LOUD: render_test_ice_file='%s' (a test key): the scene draws this ice mesh (generation %u, load %u, %zu chunks), not the ice "
+			      "tap's",
+			      g_iceTestFile.c_str(), gen, load, mesh->chunks.size());
+		}
+		else
+			RNote("LOUD: render_test_ice_file='%s': %s; the ice tap's reader stays", g_iceTestFile.c_str(), err.c_str());
+	}
+	RecorderAfterInit(h);   // epic 0301, issue 3904
 }
 
 uint32_t CreateDevice(Host& h, std::string& why)
@@ -1616,13 +1729,7 @@ uint32_t CreateDevice(Host& h, std::string& why)
 		return VPFSF_SECTION;
 	}
 	BusyWatchStart(h);   // ticket 0922
-	SceneOptions so = SceneOpts(h.cfg);
-	if(g_bakeYield)   // issue 0140: h (and h.scene) lives as long as the residency, which calls this on the render thread
-	{
-		so.bake.res.yield = &CameraWaiting;
-		so.bake.res.yieldCtx = &h;   // ticket 0414: the Host, for its bake count (was &h.scene)
-	}
-	so.bake.feed = h.recFeed.get();   // epic 0301, issue 3904: the recording feed; null (no recorder) = LiveFeed(), today's
+	SceneOptions so = HostSceneOpts(h, h.cfg);   // ticket 5670: one function with the live options' re-init
 	const c5r::Status st = h.scene.init(h.dev, h.ctx, so);
 	if(!st.ok())
 	{
@@ -1630,37 +1737,7 @@ uint32_t CreateDevice(Host& h, std::string& why)
 		ReleaseDevice(h);
 		return VPFSF_RENDERER;
 	}
-	if(g_ice && !g_iceTestFile.empty())   // issue 4308: render_test_ice_file
-	{
-		std::vector<uint8_t> b;
-		FILE* fp = nullptr;
-		std::string err;
-		if(_wfopen_s(&fp, scenebundle::Widen(g_iceTestFile).c_str(), L"rb") == 0 && fp)
-		{
-			uint8_t buf[65536];
-			size_t n;
-			while((n = fread(buf, 1, sizeof(buf), fp)) > 0)
-				b.insert(b.end(), buf, buf + n);
-			fclose(fp);
-		}
-		else
-			err = "cannot open the file";
-		std::shared_ptr<c5r::ice::Mesh> mesh(new c5r::ice::Mesh());
-		uint32_t gen = 0, load = 0;
-		scenebundle::CheckResult cr;
-		if(err.empty() && !scenebundle::ParseIceMesh(b, mesh.get(), &gen, &load, &cr).ok())
-			err = cr.line();
-		if(err.empty())
-		{
-			h.scene.setIceSource(MakeStaticIceSource(mesh, gen, load));
-			RNote("LOUD: render_test_ice_file='%s' (a test key): the scene draws this ice mesh (generation %u, load %u, %zu chunks), not the ice "
-			      "tap's",
-			      g_iceTestFile.c_str(), gen, load, mesh->chunks.size());
-		}
-		else
-			RNote("LOUD: render_test_ice_file='%s': %s; the ice tap's reader stays", g_iceTestFile.c_str(), err.c_str());
-	}
-	RecorderAfterInit(h);   // epic 0301, issue 3904
+	AfterSceneInit(h);   // ticket 5670: one function with the live options' re-init
 	return VPFSF_NONE;
 }
 
@@ -2002,6 +2079,50 @@ void PublishedAgain(Host& h, const SceneFrame& fr)
 	      (long long)fr.frameId, (long long)h.unpubAttempts, h.unpubAttempts == 1 ? "" : "s", QpcToMs(Qpc() - h.unpubQpc),
 	      (long long)h.unpubFrame);
 	h.unpubFrame = h.unpubAttempts = h.unpubQpc = 0;
+}
+
+// Ticket 5668/5670: a revision of the options the proxy posted is taken before a new frame, never inside one (D242), and
+// acts before anything of that frame is begun (live-options.md 5.4, 5.5). The loop calls this before it forks the units'
+// begin (forkFrameJobs), so nothing forked runs while the options change and the frame is begun once, with the new values
+// (re-review finding 1). False = the scene's re-init failed (the caller rebuilds, as after a lost device).
+bool LiveOptionsBeforeFrame(Host& h, int64_t frameId)
+{
+	// ticket 5668: a revision of the options the proxy posted is taken before a new frame is drawn, never inside one (D242)
+	SrvLiveOptions::AtRenderFrame(frameId);
+	{
+		int rev = -1;
+		const Vp64Opt::Options& now = SrvLiveOptions::Render(&rev, nullptr);
+		if(!h.liveInit)
+		{
+			h.liveValues = SrvOptions();
+			h.liveInit = true;
+		}
+		if(rev != h.liveRev)
+		{
+			std::string line;
+			bool reinit = false;
+			const int64_t q0 = Qpc();
+			const c5r::Status st = ApplyRenderLiveOptions(
+			    h.scene, h.dev, h.ctx, h.liveValues, now, g_parseGet, g_parseGameDir, g_parseRunDir, h.cfg, h.bakeRadiusFromOption,
+			    HostSceneOpts(h, h.cfg), [&h](const HostConfig& c) { return HostSceneOpts(h, c); }, SrvOptions().ServerUnits() == 1,
+			    [&h]() { h.recOvl = nullptr; },   // the scene's overlay source goes with the re-init (as ReleaseDevice)
+			    line, &reinit);
+			if(reinit)
+				AfterSceneInit(h);   // the recorder's hooks and the TEST ice source into the new scene objects
+			h.minimap.setLive(g_minimap != 0, h.cfg.bakeInstall, h.scene.header(), h.scene.liveWorker());   // ticket 5729 (nothing when it is as it was)
+			RNote("options: live: revision %d brought to the renderer before frame %lld in %.0f ms: %s (ticket 5670)", rev,
+			      (long long)frameId, QpcToMs(Qpc() - q0), line.empty() ? "nothing it draws from changed" : line.c_str());
+			h.liveValues = now;
+			h.liveRev = rev;
+			if(reinit && !st.ok())
+			{
+				RNote("LOUD: options: live: the scene's re-init failed (%s): the rebuild path makes it again (ticket 5670)",
+				      st.str().c_str());
+				return false;
+			}
+		}
+	}
+	return true;
 }
 
 // One frame: begin, draw, end. False = the device was lost (the caller rebuilds).
@@ -2433,6 +2554,15 @@ void TakeInputs(Host& h, SrvFeed::Batch& batch, bool prepare, int site)
 	PassTo(h, prepare ? vppacing::kStPrepare : vppacing::kStFeed);   // ticket 0688
 	DrainFeed(h, batch, site);
 	PassTo(h, prepare ? vppacing::kStPrepare : vppacing::kStPolls);   // ticket 0688
+	// ticket 5708: the model module's poll may run as a frame job in a prepare pass and in a pass with a camera waiting (it is
+	// joined before the module's first use in the drawing pass); not in the other passes (nothing to overlap) nor with a
+	// recorder. A prepare pass's job also runs the module's library preparation that Loop's idle stage would call next, with
+	// the budget Loop would give it (no idle call when idleBudgetMs is 0; 0 while a camera or a tap waits)
+	{
+		const bool on = h.cfg.modelsPollJob != 0 && !h.rec && (prepare || site == kSiteCamPoll || h.scene.cameraPending());
+		const double b = prepare ? h.scene.idleBudgetMs() : 0.0;
+		h.scene.setModelsPollJob(on, prepare && b != 0.0, h.scene.cameraPending() || TapPending(h) ? 0.0 : b);
+	}
 	const int64_t q0 = Qpc();   // ticket 5226: the polls split (PassRoll's "polls split:" line)
 	PollScene(h);
 	const int64_t q1 = Qpc();
@@ -2440,6 +2570,7 @@ void TakeInputs(Host& h, SrvFeed::Batch& batch, bool prepare, int site)
 	{
 		const WaterTapReader* wr = h.scene.water().reader();
 		h.minimap.meshes(h.scene.iceMesh(), h.scene.iceGeneration(), wr ? &wr->records() : nullptr, wr ? wr->accepted : 0);
+		h.minimap.shoreline(h.scene.liveTerrain());   // ticket 5946: the coast from the terrain's own table and seed
 	}
 	// ticket 5472: the fog's EXE-side whole-map override (0865) for the minimap's plots (the fog drained this batch first)
 	MinimapFogOverride mmFog;
@@ -2715,9 +2846,11 @@ void Loop(Host& h)
 				fr.nowMs = QpcToMs(now);
 			// ticket 0711 (J1): the units' begin forked once the camera is fixed; joined in the draw before the units' first
 			// use, and below on every path DrawFrame takes (a busy slot, a lost device, an error: R3)
-			if(!h.rec)
+			// ticket 5670: the options' revision before the frame is begun (LiveOptionsBeforeFrame)
+			const bool liveOk = LiveOptionsBeforeFrame(h, fr.frameId);
+			if(liveOk && !h.rec)
 				h.scene.forkFrameJobs(fr);
-			const bool drawn = DrawFrame(h, fr, now);
+			const bool drawn = liveOk && DrawFrame(h, fr, now);
 			if(drawn)
 				PositionsDrawn(h, fr.frameId);   // ticket 0970
 			h.scene.joinFrameJobs();
@@ -2730,6 +2863,8 @@ void Loop(Host& h)
 			}
 			h.gapOpenQpc = Qpc();   // ticket 0899: the gap to the first tap or camera wake opens
 		}
+		else if(!tapPass && !redrawSkipped && h.scene.closeUnseen(QpcToMs(now)))
+			HoldReport(h, 0, 0);   // ticket 5806: the strategic view's frame closed without a picture
 		else if(!tapPass && !redrawSkipped)   // ticket 0691: a frame the scene holds for EXE inputs: the field's (cand4) or the fog's (0 / 0 when nothing is held)
 			HoldReport(h, h.scene.holdFrameId(), h.scene.holdReasons());
 		// issue 3308: the tile source's background work after the publish (its GPU work never delays a published frame);
@@ -3018,9 +3153,20 @@ double RenderUnitsReadyHoldMsOption() { return g_unitsReadyHoldMs; }
 int RenderUnitsPositionsOption() { return g_unitsPositions; }
 int RenderUnitsShadowOption() { return g_unitsShadow; }   // ticket 4785
 
+// Ticket 5670 (D426 step 5; research/06-tooling-and-workflows/live-options.md 5.4, 5.5): the options ParseHostConfig derives
+// its option-made values from. SrvOptions() (the start read) unless ReparseHostOptions runs it with the renderer's values in
+// force; the server.cfg lookup, game and run folder of the last start parse are kept for that re-run (the product's lookup is
+// a capture-free lambda over server.cfg, srv_remote_main.cpp StartRenderer). A test key in server.cfg that overrides an
+// option wins in the re-run as it won at the start, so a live change acts exactly where a fresh start with that value would.
 bool ParseHostConfig(const std::function<std::string(const char*)>& get, const std::string& gameDir, const std::string& runDir,
                      HostConfig& out, std::string& why)
 {
+	if(!g_parseOpts)   // ticket 5670: the start parse's lookup, for ReparseHostOptions
+	{
+		g_parseGet = get;
+		g_parseGameDir = gameDir;
+		g_parseRunDir = runDir;
+	}
 	HostConfig c;
 	auto bad = [&](const char* key, const std::string& v, const char* want) {
 		why = std::string(key) + "=" + v + ": " + want;
@@ -3201,6 +3347,9 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		else
 			return bad("render_bake_near", v, "0 or 1");
 	}
+	// ticket 5643: render_bake_fresh_first (srv_residency_source.h)
+	if(!ParseRenderBakeFreshFirst(get("render_bake_fresh_first"), why))
+		return false;
 	// issue 0417: render_bake_warm (the block comment at g_bakeWarm)
 	g_bakeWarm = 0;
 	if(!(v = get("render_bake_warm")).empty())
@@ -3339,7 +3488,7 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	// ticket 5512: [Extras] WonderPlacement (a visual addition, default 0; EnableVisualAdditions = 1 and its own line), acting
 	// only with render_cities=1 (Scene::configureModels says so once otherwise); render_wonder_placement (0 | 1) overrides it
 	// (a test key, and the bundle's record)
-	g_models.wonderPlacement = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kWonderPlacement).on;
+	g_models.wonderPlacement = Vp64Opt::Extra(ParseOpts(), Vp64Opt::kWonderPlacement).on;
 	if(!(v = get("render_wonder_placement")).empty())
 	{
 		if(v != "1" && v != "0")
@@ -3349,7 +3498,7 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	// ticket 0789 (D269, D255): the model store, VP64Options.ini [Renderer] ModelStore (default 1); render_models_store
 	// (0 | 1) overrides it (a test switch); render_models_store_refute (1..16, R3's complete taps) and
 	// render_models_store_max_entries (1024..4194304 per pass) are test keys
-	g_models.store = SrvOptions().ModelStore() != 0;
+	g_models.store = ParseOpts().ModelStore() != 0;
 	if(!(v = get("render_models_store")).empty())
 	{
 		if(v != "1" && v != "0")
@@ -3417,8 +3566,8 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	// why, then the test key, which wins when server.cfg names it
 	{
 		char fline[300];
-		g_farmFieldsUnderRoutes = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kFixFieldsOverRoads).on ? 1 : 0;
-		Vp64Opt::DescribeExtra(SrvOptions(), Vp64Opt::kFixFieldsOverRoads, fline, sizeof(fline));
+		g_farmFieldsUnderRoutes = Vp64Opt::Extra(ParseOpts(), Vp64Opt::kFixFieldsOverRoads).on ? 1 : 0;
+		Vp64Opt::DescribeExtra(ParseOpts(), Vp64Opt::kFixFieldsOverRoads, fline, sizeof(fline));
 		g_farmFieldsUnderRoutesWhy = fline;
 	}
 	if(!(v = get("render_farm_fields_under_routes")).empty())
@@ -3439,14 +3588,14 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	}
 	// ticket 4934, 4940: render_roadlayout and its shape (the block comment at g_roadLayout)
 	{
-		const Vp64Opt::ExtraState rl = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kRoadLayout);
+		const Vp64Opt::ExtraState rl = Vp64Opt::Extra(ParseOpts(), Vp64Opt::kRoadLayout);
 		g_roadLayout = rl.on ? rl.value : 0;   // value 2 with EnableVisualAdditions = 0 is off: 0, never 1
-		g_roadJunction = g_roadLayout == 2 ? Vp64Opt::Extra(SrvOptions(), Vp64Opt::kRoadJunction).value : 0;
-		g_roadJitter = g_roadLayout == 2 ? Vp64Opt::Extra(SrvOptions(), Vp64Opt::kRoadJitter).value : 0;
+		g_roadJunction = g_roadLayout == 2 ? Vp64Opt::Extra(ParseOpts(), Vp64Opt::kRoadJunction).value : 0;
+		g_roadJitter = g_roadLayout == 2 ? Vp64Opt::Extra(ParseOpts(), Vp64Opt::kRoadJitter).value : 0;
 		const Vp64Opt::Id conn[2] = {Vp64Opt::kRoadConnectionLook, Vp64Opt::kRailConnectionLook};   // ticket 0807
 		for(int k = 0; k < 2; ++k)
-			g_roadConn[k] = Vp64Opt::Extra(SrvOptions(), conn[k]).value;
-		g_roadClearance = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kRoadClearance).on ? 1 : 0;   // ticket 4936
+			g_roadConn[k] = Vp64Opt::Extra(ParseOpts(), conn[k]).value;
+		g_roadClearance = Vp64Opt::Extra(ParseOpts(), Vp64Opt::kRoadClearance).on ? 1 : 0;   // ticket 4936
 	}
 	if(!(v = get("render_roadlayout")).empty())
 	{
@@ -3468,9 +3617,9 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		g_roadJitter = (int)n;
 	}
 	if(!(v = get("render_roadlayout_connection")).empty())
-	{   // ticket 0807
-		if(v.size() != 2 || v[0] < '0' || v[0] > '6' || v[1] < '0' || v[1] > '6')
-			return bad("render_roadlayout_connection", v, "two digits: road look 0..6, railroad look 0..6");
+	{   // ticket 0807; 5853: look 7
+		if(v.size() != 2 || v[0] < '0' || v[0] > '7' || v[1] < '0' || v[1] > '7')
+			return bad("render_roadlayout_connection", v, "two digits: road look 0..7, railroad look 0..7");
 		for(int k = 0; k < 2; ++k)
 			g_roadConn[k] = v[(size_t)k] - '0';
 	}
@@ -3492,7 +3641,7 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		rc.jitter = g_roadJitter;
 		rc.roadConn = g_roadConn[0];   // ticket 0807
 		rc.railConn = g_roadConn[1];
-		rc.pillageAtOnce = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kFixPillageAtOnce).on ? 1 : 0;   // ticket 0892 (D328)
+		rc.pillageAtOnce = Vp64Opt::Extra(ParseOpts(), Vp64Opt::kFixPillageAtOnce).on ? 1 : 0;   // ticket 0892 (D328)
 		rc.clearance = g_roadClearance;   // ticket 4936
 		srvextras::RoadLayoutChoiceSlot() = rc;
 	}
@@ -3599,6 +3748,7 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	g_unitsRiderStandByShuffle = 1;      // ticket 5077 (rule A): default 1
 	g_unitsAttackerStep = 1;          // ticket 5068 (rule A): default 1
 	g_unitsAttackerStepHold = 1;      // ticket 0883 (rule A): default 1
+	g_unitsFightAcrossSeam = 1;       // ticket 5978: default 1
 	g_unitsAnswererHolds = 1;         // ticket 0886 (rule A): default 1
 	g_unitsUnplacedFromTable = 1;     // ticket 5079 (rule A): default 1
 	g_unitsTriggerCityAnswer = 1;     // ticket 5063 (rule A): default 1
@@ -3889,6 +4039,12 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 			return bad("render_units_attacker_step_hold", v, "0 or 1");
 		g_unitsAttackerStepHold = v == "1" ? 1 : 0;
 	}
+	if(!(v = get("render_units_fight_across_seam")).empty())   // ticket 5978
+	{
+		if(v != "1" && v != "0")
+			return bad("render_units_fight_across_seam", v, "0 or 1");
+		g_unitsFightAcrossSeam = v == "1" ? 1 : 0;
+	}
 	if(!(v = get("render_units_answerer_holds")).empty())   // ticket 0886 (rule A)
 	{
 		if(v != "1" && v != "0")
@@ -3968,7 +4124,7 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	// 0796 (rule A; TEST ONLY), which wins when server.cfg names it
 	{
 		char qline[400];
-		g_unitsQuickCombat = Vp64Opt::QuickCombatAnimationsState(SrvOptions(), qline, sizeof(qline)) == 1 ? 1 : 0;
+		g_unitsQuickCombat = Vp64Opt::QuickCombatAnimationsState(ParseOpts(), qline, sizeof(qline)) == 1 ? 1 : 0;
 		g_unitsQuickCombatWhy = qline;
 	}
 	if(!(v = get("render_test_units_quick_combat")).empty())
@@ -3982,7 +4138,7 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	// wins when server.cfg names it
 	{
 		char aline[400];
-		g_unitsAirAnimMax = Vp64Opt::AirAnimationMaxSecondsState(SrvOptions(), aline, sizeof(aline));
+		g_unitsAirAnimMax = Vp64Opt::AirAnimationMaxSecondsState(ParseOpts(), aline, sizeof(aline));
 		g_unitsAirAnimMaxWhy = aline;
 	}
 	if(!(v = get("render_test_units_air_anim_max")).empty())
@@ -3996,8 +4152,8 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	// which wins when server.cfg names it
 	{
 		char hline[300];
-		g_unitsHitlessCityStrike = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kFixHitlessCityStrike).on ? 1 : 0;
-		Vp64Opt::DescribeExtra(SrvOptions(), Vp64Opt::kFixHitlessCityStrike, hline, sizeof(hline));
+		g_unitsHitlessCityStrike = Vp64Opt::Extra(ParseOpts(), Vp64Opt::kFixHitlessCityStrike).on ? 1 : 0;
+		Vp64Opt::DescribeExtra(ParseOpts(), Vp64Opt::kFixHitlessCityStrike, hline, sizeof(hline));
 		g_unitsHitlessCityStrikeWhy = hline;
 	}
 	if(!(v = get("render_units_hitless_city_strike")).empty())
@@ -4053,6 +4209,14 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		if(!ParseDouble(v, 0, 64, d))
 			return bad("render_tess", v, "a number 0..64");
 		c.tess = d;
+	}
+	// ticket 5701: the factor-2 grid ([Renderer] TerrainFactor2Grid); render_factor2_grid (0 | 1) overrides the option
+	g_factor2Grid = ParseOpts().TerrainFactor2Grid() != 0 ? 1 : 0;
+	if(!(v = get("render_factor2_grid")).empty())
+	{
+		if(v != "1" && v != "0")
+			return bad("render_factor2_grid", v, "0 or 1");
+		g_factor2Grid = v == "1" ? 1 : 0;
 	}
 	if(!(v = get("render_color")).empty())
 	{
@@ -4192,6 +4356,16 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		else
 			return bad("render_record_ahead_jobs", v, "auto, 0 or 1");
 	}
+	// ticket 5708: the model module's poll as a frame job (absent = auto = on)
+	if(!(v = get("render_models_poll_job")).empty())
+	{
+		if(v == "auto")
+			c.modelsPollJob = -1;
+		else if(v == "0" || v == "1")
+			c.modelsPollJob = v == "1" ? 1 : 0;
+		else
+			return bad("render_models_poll_job", v, "auto, 0 or 1");
+	}
 	if(!(v = get("render_test_bake_fail")).empty())
 	{
 		int x = -1, y = -1;
@@ -4218,6 +4392,237 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	}
 	out = c;
 	return true;
+}
+
+// Ticket 5670: the parse again with the live values (the test keys of server.cfg still win). It runs on the render thread
+// (DrawFrame, before a frame), the thread that reads the g_* values it writes (the scene's options, the recorder's database
+// lambda): a reader never sees one half-written; it runs only for a revision that changes a kRenderLiveIds option (review
+// R8). get is the start parse's reader of server.cfg (g_parseGet), kept for the process.
+bool ParseHostConfigWith(const Vp64Opt::Options& o, const std::function<std::string(const char*)>& get, const std::string& gameDir,
+                         const std::string& runDir, HostConfig& out, std::string& why)
+{
+	struct Reset
+	{
+		~Reset() { g_parseOpts = nullptr; }   // also when the parse throws
+	} reset;
+	g_parseOpts = &o;
+	return ParseHostConfig(get, gameDir, runDir, out, why);
+}
+
+namespace {
+// Ticket 5670: the options whose change the renderer acts on (live-options.md 5.4, 5.5), for the per-option lines
+const Vp64Opt::Id kRenderLiveIds[] = {
+    Vp64Opt::kBakedTileCameraRadius, Vp64Opt::kModelStore, Vp64Opt::kRenderFrameJobs, Vp64Opt::kEnableBugfixes, Vp64Opt::kEnableVisualAdditions,
+    Vp64Opt::kVisibleAreaOutline, Vp64Opt::kFixUnitPlacement, Vp64Opt::kGarrisonVisible, Vp64Opt::kShipsMoored,
+    Vp64Opt::kFixAirBases, Vp64Opt::kAirInterceptPatrol, Vp64Opt::kAirRebaseFlight, Vp64Opt::kAircraftDamageSmoke,
+    Vp64Opt::kPerimeterGarrisons, Vp64Opt::kQuickCombatAnimations, Vp64Opt::kAirAnimationMaxSeconds,
+    Vp64Opt::kFixHitlessCityStrike, Vp64Opt::kRoadLayout, Vp64Opt::kRoadJunction, Vp64Opt::kRoadJitter, Vp64Opt::kRoadClearance,
+    Vp64Opt::kRoadConnectionLook, Vp64Opt::kRailConnectionLook, Vp64Opt::kFixPillageAtOnce, Vp64Opt::kFixFieldsOverRoads,
+    Vp64Opt::kWonderPlacement, Vp64Opt::kFixUnknownWonderBase, Vp64Opt::kTerrainFactor2Grid};
+const Vp64Opt::Id kUnitExtraIds[] = {Vp64Opt::kFixUnitPlacement, Vp64Opt::kGarrisonVisible,  Vp64Opt::kShipsMoored,
+                                     Vp64Opt::kFixAirBases,      Vp64Opt::kAirInterceptPatrol, Vp64Opt::kAirRebaseFlight,
+                                     Vp64Opt::kAircraftDamageSmoke, Vp64Opt::kPerimeterGarrisons};
+
+bool ExtraDiffers(const Vp64Opt::Options& a, const Vp64Opt::Options& b, Vp64Opt::Id id)
+{
+	const Vp64Opt::ExtraState x = Vp64Opt::Extra(a, id), y = Vp64Opt::Extra(b, id);
+	return x.on != y.on || (x.on && x.value != y.value);
+}
+
+// Ticket 5728 (srv_live_handover.h): the line of each group C option a revision changed whose value does not act here
+void NoteHandOvers(const Vp64Opt::Options& before, const Vp64Opt::Options& after, const std::function<std::string(const char*)>& get)
+{
+	for(int i = 0; i < Vp64Opt::kCount; ++i)
+	{
+		const Vp64Opt::Id id = (Vp64Opt::Id)i;
+		const Vp64Opt::Def& d = Vp64Opt::Definition(id);
+		const LiveHandOverResult r = LiveHandOverOf(id, get, SrvOptions(), before, after, LiveHandOverRows());
+		if(r == kHandOverHeld)
+			RNote("LOUD: options: live: [%s] %s = %d held: the renderer keeps %d until the next start of the game (group C: this drawing "
+			      "pass cannot be handed over in a running game yet; epic 5671)", d.section, d.key, after.value[id], SrvOptions().value[id]);
+		else if(r == kHandOverTestKey)
+			RNote("options: live: [%s] %s = %d: server.cfg has a test's own line for it, which wins as at a start: nothing changes "
+			      "(ticket 5728)", d.section, d.key, after.value[id]);
+	}
+	const LiveHandOverTable next = LiveNextLoadRows();   // ticket 5732: the options the renderer takes at a load
+	for(size_t i = 0; i < next.count; ++i)
+	{
+		const Vp64Opt::Id id = next.rows[i].id;
+		const Vp64Opt::Def& d = Vp64Opt::Definition(id);
+		if(before.value[id] == after.value[id])
+			continue;
+		const int running = LiveNextLoadSlot().running(get, i);
+		if(LiveNextLoadTestLine(get(next.rows[i].key), SrvOptions().value[id]))
+			RNote("options: live: [%s] %s = %d: server.cfg has a test's own line for it, which wins as at a start: nothing changes "
+			      "(ticket 5732)", d.section, d.key, after.value[id]);
+		else if(after.value[id] == running)
+			RNote("options: live: [%s] %s = %d: the value the running game has (ticket 5732)", d.section, d.key, running);
+		else
+			RNote("options: live: [%s] %s = %d waits for the next game started or loaded; this game keeps %d (ticket 5732)", d.section,
+			      d.key, after.value[id], running);
+	}
+}
+
+// Ticket 5732 (srv_live_handover.h LiveNextLoad): Scene::tapPoll asks at every field it takes, before anything is made from
+// it. A load the proxy announced: the next-load options' values go into the scene's options and into the host's parsed ones
+// (a rebuild on a new device reads those). True when the scene's options changed. A test's own server.cfg line wins.
+bool TakeNextLoadOptions(SceneOptions& o)
+{
+	LiveNextLoad& nl = LiveNextLoadSlot();
+	int rev = -1;
+	std::vector<int> had;
+	if(!g_parseGet || !nl.take(g_parseGet, rev, had))
+		return false;
+	std::unique_ptr<Vp64Opt::Options> now(new Vp64Opt::Options(SrvOptions()));   // off the render thread's stack
+	nl.keep(g_parseGet, *now);
+	const LiveHandOverTable rows = LiveNextLoadRows();
+	for(size_t i = 0; i < rows.count; ++i)
+	{
+		const Vp64Opt::Id id = rows.rows[i].id;
+		const Vp64Opt::Def& d = Vp64Opt::Definition(id);
+		if(had[i] == now->value[id])
+			continue;
+		if(LiveNextLoadTestLine(g_parseGet(rows.rows[i].key), SrvOptions().value[id]))
+			RNote("options: live: [%s] %s = %d: server.cfg has a test's own line for it, which wins as at a start: nothing changes at "
+			      "this load (ticket 5732)", d.section, d.key, now->value[id]);
+		else
+			RNote("options: live: [%s] %s = %d acts from this load on; the game before had %d (revision %d, ticket 5732)", d.section,
+			      d.key, now->value[id], had[i], rev);
+	}
+	const int was = g_farmfields;
+	g_farmfields = LiveNextLoadLookup(g_parseGet, SrvOptions(), *now)("render_farmfields") == "1" ? 1 : 0;
+	o.farmfields = g_farmfields;
+	return was != g_farmfields;
+}
+
+bool RoadChoiceDiffers(const srvextras::RoadLayoutChoice& a, const srvextras::RoadLayoutChoice& b)
+{
+	return a.layout != b.layout || a.junction != b.junction || a.jitter != b.jitter || a.roadConn != b.roadConn ||
+	       a.railConn != b.railConn || a.pillageAtOnce != b.pillageAtOnce || a.clearance != b.clearance;
+}
+}  // namespace
+
+c5r::Status ApplyRenderLiveOptions(Scene& scene, ID3D11Device* dev, ID3D11DeviceContext* ctx, const Vp64Opt::Options& before,
+                                   const Vp64Opt::Options& after, const std::function<std::string(const char*)>& get,
+                                   const std::string& gameDir, const std::string& runDir, HostConfig& cfg, bool bakeRadiusFromOption,
+                                   const SceneOptions& prev, const std::function<SceneOptions(const HostConfig&)>& sceneOptsOf,
+                                   bool unitsAreOurs, const std::function<void()>& beforeReinit, std::string& line, bool* reinit)
+{
+	line.clear();
+	if(reinit)
+		*reinit = false;
+	std::unique_ptr<Vp64Opt::Options> b(new Vp64Opt::Options()), a(new Vp64Opt::Options());   // off the render thread's stack
+	const LiveHandOverTable handOver = LiveHandOverRows();   // ticket 5728: group C's options that are let through
+	LiveHandOverValues(before, SrvOptions(), handOver, *b);
+	LiveHandOverValues(after, SrvOptions(), handOver, *a);
+	LiveNextLoadSlot().keep(get, *b);   // ticket 5732: the options taken at a load stay the running game's
+	LiveNextLoadSlot().keep(get, *a);
+	const std::function<std::string(const char*)> lookA = LiveHandOverLookup(get, SrvOptions(), *a, handOver);
+	const std::function<std::string(const char*)> lookB = LiveHandOverLookup(get, SrvOptions(), *b, handOver);
+	NoteHandOvers(before, after, get);
+	{   // a revision that changes no option the renderer derives anything from: no re-parse (the parse rewrites strings)
+		bool any = false;
+		for(Vp64Opt::Id id : kRenderLiveIds)
+			any = any || b->value[id] != a->value[id];
+		for(size_t i = 0; i < handOver.count; ++i)
+			any = any || b->value[handOver.rows[i].id] != a->value[handOver.rows[i].id];
+		if(!any)
+			return c5r::Status::Ok();
+	}
+	const srvextras::RoadLayoutChoice rcPrev = srvextras::RoadLayoutChoiceSlot();
+	const int minimapPrev = g_minimap;   // ticket 5729
+	HostConfig c2;
+	std::string why;
+	if(!ParseHostConfigWith(*a, LiveNextLoadLookup(lookA, SrvOptions(), *a), gameDir, runDir, c2, why))
+	{
+		RNote("LOUD: options: live: the renderer's options could not be derived again (%s): the values before stay in force for "
+		      "the renderer (ticket 5670)", why.c_str());
+		HostConfig c3;
+		std::string why2;
+		// the option-made values as they were
+		ParseHostConfigWith(*b, LiveNextLoadLookup(lookB, SrvOptions(), *b), gameDir, runDir, c3, why2);
+		return c5r::Status::Ok();   // an options problem is never a lost device: the values before stay, LOUD above
+	}
+	if(bakeRadiusFromOption)
+		cfg.bakeRadius = a->BakedTileCameraRadius();
+	{   // [Performance] RenderFrameJobs reaches the server as the server.cfg line the proxy writes from the start's value
+		// (proxy_rt.cpp RenderFrameJobsLine: none for -1); while that line is the proxy's, the live value takes its place
+		const std::string fj = get("render_frame_jobs");
+		const int startV = SrvOptions().RenderFrameJobs();
+		const bool proxyLine = startV < 0 ? fj.empty() : fj == std::to_string(startV);
+		if(proxyLine && b->RenderFrameJobs() != a->RenderFrameJobs())
+		{
+			int w = 0;
+			std::string jw;
+			if(ParseFrameJobsKey(a->RenderFrameJobs() < 0 ? std::string("auto") : std::to_string(a->RenderFrameJobs()),
+			                     FrameJobsLogicalCores(), w, jw))
+				cfg.frameJobs = w;
+			else
+				RNote("LOUD: options: live: [Performance] RenderFrameJobs = %d: %s: the pool keeps %d workers (ticket 5670)",
+				      a->RenderFrameJobs(), jw.c_str(), cfg.frameJobs);
+		}
+	}
+	const SceneOptions next = sceneOptsOf(cfg);
+	const srvextras::RoadLayoutChoice& rcNext = srvextras::RoadLayoutChoiceSlot();
+	SceneLiveChange ch;
+	ch.fight = prev.unitsOpt.quickCombat != next.unitsOpt.quickCombat || prev.unitsOpt.airAnimMax != next.unitsOpt.airAnimMax ||
+	           prev.unitsOpt.hitlessCityStrike != next.unitsOpt.hitlessCityStrike;
+	ch.combat = prev.unitsOpt.triggerSection != next.unitsOpt.triggerSection;   // ticket 5731
+	for(Vp64Opt::Id id : kUnitExtraIds)
+		ch.unitExtras = ch.unitExtras || ExtraDiffers(*b, *a, id);
+	ch.units = prev.units != next.units;   // ticket 5730
+	if(a->ServerUnits() != SrvOptions().ServerUnits())
+		unitsAreOurs = a->ServerUnits() == 1;   // switched since the start: the extras follow the value in force
+	ch.sceneExtras = ExtraDiffers(*b, *a, Vp64Opt::kVisibleAreaOutline);
+	ch.models = prev.models.wonderPlacement != next.models.wonderPlacement || prev.models.store != next.models.store ||
+	            prev.models.cities != next.models.cities || prev.models.landmarks != next.models.landmarks;   // ticket 5728
+	// ticket 5728: RoadClearance keeps the footprints of the models drawn so far; a start without the class has none of
+	// them, so the producer is made again when a class goes (its footprints come with the taps when it comes back)
+	const bool footprintsGo = next.roadLayout && rcNext.clearance &&
+	                          ((prev.models.cities && !next.models.cities) || (prev.models.landmarks && !next.models.landmarks));
+	ch.roads = prev.roadLayout != next.roadLayout || (next.roadLayout && RoadChoiceDiffers(rcPrev, rcNext)) || footprintsGo;
+	ch.farm = next.farmfields && rcPrev.pillageAtOnce != rcNext.pillageAtOnce;
+	ch.frameJobs = prev.frameJobs != next.frameJobs;
+	ch.terrain = ch.roads || ch.farm || ch.frameJobs || prev.farmFieldsUnderRoutes != next.farmFieldsUnderRoutes ||
+	             prev.bake.res.radius != next.bake.res.radius;
+	ch.arc = prev.arc != next.arc;   // ticket 5729
+	ch.path = prev.path != next.path;
+	ch.grid = prev.factor2Grid != next.factor2Grid;   // ticket 5701 (a render_factor2_grid line in server.cfg still wins)
+	c5r::Status st = c5r::Status::Ok();
+	if(ch.terrain && beforeReinit)
+		beforeReinit();
+	if(reinit)
+		*reinit = ch.terrain;
+	if(ch.any())
+		st = scene.applyLiveOptions(dev, ctx, next, *a, unitsAreOurs, ch, line);
+	if(minimapPrev != g_minimap)   // ticket 5729: the caller's minimap pass follows before this frame (MinimapPass::setLive)
+		line += std::string(line.empty() ? "" : "; ") + (g_minimap ? "the minimap pass on" : "the minimap pass off");
+	for(Vp64Opt::Id id : kRenderLiveIds)
+	{
+		if(before.value[id] == after.value[id])
+			continue;
+		const Vp64Opt::Def& d = Vp64Opt::Definition(id);
+		if(id == Vp64Opt::kFixUnknownWonderBase && ExtraDiffers(*b, *a, id))
+			RNote("LOUD: options: live: [%s] %s = %d: acts from the next load (group D: its load-time pass is a load's first job "
+			      "and writes the kept field; ticket 5670)", d.section, d.key, after.value[id]);
+		else if(id == Vp64Opt::kAircraftDamageSmoke && Vp64Opt::Extra(*a, id).on && next.unitsOpt.triggerSection.empty())
+			// ticket 5980: drawn through the server's fights; a switch of ServerCombat to 1 opens the smoke with them
+			RNote("LOUD: options: live: [%s] %s = %d: no smoke is drawn while the game plays the fights: it needs ServerCombat = 1 "
+			      "and comes with it (ticket 5980)", d.section, d.key, after.value[id]);
+		else
+			RNote("options: live: [%s] %s = %d applied: %s (ticket 5670)", d.section, d.key, after.value[id],
+			      line.empty() ? "nothing the renderer draws from changed (a server.cfg key wins over it, its switch is off, or it "
+			                     "acts through its members)"
+			                   : line.c_str());
+	}
+	for(size_t i = 0; i < handOver.count; ++i)   // ticket 5728 (a test key's line: NoteHandOvers)
+	{
+		const Vp64Opt::Id id = handOver.rows[i].id;
+		if(LiveHandOverOf(id, get, SrvOptions(), before, after, handOver) == kHandOverLive)
+			RNote("options: live: [%s] %s = %d applied: %s (ticket 5728)", Vp64Opt::Definition(id).section, Vp64Opt::Definition(id).key,
+			      after.value[id], line.empty() ? "nothing the renderer draws from changed" : line.c_str());
+	}
+	return st;
 }
 
 // Ticket 0600 (D118, D125): HostStart refused a renderer that server.cfg asked for: the 64-bit path cannot draw the world,
@@ -4252,6 +4657,7 @@ bool HostStart(const HostConfig& cfg, std::string& why)
 		const bool fromOption = h->cfg.bakeRadius < -1;
 		if(fromOption)
 			h->cfg.bakeRadius = RenderOptionBakedTileCameraRadius();
+		h->bakeRadiusFromOption = fromOption;   // ticket 5670
 		RNote("render host: tiles from the server's bake (baker %s, install '%ls'), BakedTileCameraRadius %d (%s)", h->cfg.baker.c_str(),
 		      h->cfg.bakeInstall.c_str(), h->cfg.bakeRadius, fromOption ? "[Renderer] option" : "server.cfg render_bake_radius");
 	}
@@ -4328,6 +4734,20 @@ bool HostStart(const HostConfig& cfg, std::string& why)
 			return StartRefused(cfg, why);   // ticket 0600
 		}
 	}
+	// ticket 5731: a refused switch to ServerUnits = 1: its reason for the proxy, before the word in the section is set. The
+	// process id tells it from an earlier server's file
+	h->scene.setUnitsRefusedSink([](const std::string& uwhy, const std::string& detail) {
+		const std::wstring path = Wide(g_parseRunDir + "\\live-refused.txt");
+		FILE* f = nullptr;
+		if(g_parseRunDir.empty() || _wfopen_s(&f, path.c_str(), L"wb") != 0 || !f)
+		{
+			RNote("LOUD: options: live: the reason of the refusal could not be written to '%ls': the game's report is without it",
+			      path.c_str());
+			return;
+		}
+		fprintf(f, "pid=%lu\nkey=ServerUnits\nvalue=1\nwhy=%s\ndetail=%s\n", GetCurrentProcessId(), uwhy.c_str(), detail.c_str());
+		fclose(f);
+	});
 	// epic 0375, issue 4454: the unit scene before the thread's first drain, and with it the DLL side's unit writers
 	// (decision 8: with render_units=0 neither happens and no unit code runs)
 	if(g_units)
@@ -4351,6 +4771,18 @@ bool HostStart(const HostConfig& cfg, std::string& why)
 		      g_unitsTable.empty() ? "" : ", TEST KEY render_test_units_table=", g_unitsTable.c_str(),
 		      g_unitsAnimFile.empty() ? "" : ", TEST KEY render_test_units_anim=", g_unitsAnimFile.c_str());
 	}
+	// ticket 5730 (live-options.md 6.4): ServerUnits = 0 that may be switched on in this game: the unit scene is made before
+	// the first drain all the same and parked, since the figures' seeds need every unit event of the process. Not where a
+	// test's own render_units line wins: no unit code runs then, as before
+	else if(SrvOptions().ServerUnits() == 0 && g_parseGet && LiveHandOverProxyLine(g_parseGet("render_units"), 0) && srvunits::SceneUnitsAvailable())
+	{
+		std::string uwhy;
+		if(h->scene.parkUnits(SceneOpts(h->cfg).unitsOpt, uwhy))
+			RNote("render host: ServerUnits = 0: the unit table is kept for a switch on in the running game; its cost is in the "
+			      "`units parked 1s` lines (ticket 5730)");
+		else
+			RNote("LOUD: render host: ServerUnits = 0: %s: it cannot be switched on before the next start (ticket 5730)", uwhy.c_str());
+	}
 	// epic 0561, ticket 4875: the model module before the thread starts (it asks the feed for the database copy at the
 	// first load: SrvFeed::SetModelDatabaseWanted); with both keys 0 nothing is made
 	if(g_models.any())
@@ -4371,10 +4803,12 @@ bool HostStart(const HostConfig& cfg, std::string& why)
 	// ticket 5203 (epic 0377): the server's minimap; it needs the game database copy for the player colours (the same copy
 	// the model library asks for at the first load)
 	if(g_minimap)
-	{
 		h->minimap.configure(true, h->cfg.bakeInstall);
-		SrvFeed::SetModelDatabaseWanted(true);
-	}
+	// ticket 5728 (epic 5671): the game database copy is made at every load while the server's renderer is on, also with every
+	// option that reads it off: it is made only at a load, and a pass switched on in a running game needs it at once. Nothing
+	// takes the wish back while the renderer runs.
+	SrvFeed::SetModelDatabaseWanted(true);
+	h->scene.setNextLoad(TakeNextLoadOptions);   // ticket 5732
 	SetState(*h, VPFS_STARTING);
 	h->stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	h->thread = h->stop ? CreateThread(nullptr, 8 * 1024 * 1024, ThreadProc, h, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr) : nullptr;

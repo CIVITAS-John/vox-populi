@@ -2,17 +2,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // user32, advapi32 and ntdll functions are looked up by name: the proxy's import list does not change.
 #include "proxy_report.h"
+#include "clean_text.h"  // ticket 6042: the bug report zip's cleaning (header only)
 #include "proxy_hags.h"
 #include "../../shell/common/vp_overlays.h"  // ticket 0877: RTSS and the known overlays (header only, by path)
 #include "../../shell/common/vp_adapters.h"  // ticket 0942: the DXGI adapters and each process's (header only, by path)
 #include "../../shell/common/vp_build_origin.h"  // ticket 0953: "DLL build: official | local (...)" (header only, by path)
+#include "../../shell/common/vp_release_name.h"  // ticket 5829: the VP64 release in VP64-NOTICE.txt (header only, by path)
 #include "../../shell/common/vp_native_machine.h"  // ticket 5365: the native machine (IsWow64Process2; header only, by path)
+#include "../../shell/common/vp_data_line.h"  // ticket 5938: the "Vox Populi data:" line (header only, by path)
 #include "../../shell/common/vp_commit.h"  // ticket 5662: the commit charge and limit, the page file (header only, by path)
+#include "proxy_addrspace.h"  // ticket 5781: the free address space under Wine (header only)
 #include "proxy_pack.h"
 #include "proxy_session.h"
 #include "proxy_u8.h"  // ticket 5212: PackFileState's wide file call
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
+#include <exception>   // ticket 6048: std::bad_alloc is caught as std::exception
 
 namespace ProxyReport
 {
@@ -265,8 +271,8 @@ std::string Scrub(const std::string& text)
 		s = ReplaceAll(s, ProxySession::Utf8(v), subst[k], true);
 		s = ReplaceAll(s, Acp(v), subst[k], true);
 	}
-	// 3. SteamID64s
-	return ScrubSteamIds(s);
+	// 3. SteamID64s; 4. e-mail addresses, IP addresses and short Steam ids, by the bug report zip's own rule (ticket 6042)
+	return CleanText::CleanPersonal(ScrubSteamIds(s), false);
 }
 
 // ================================================================================================ sections
@@ -336,7 +342,18 @@ std::string SystemText()
 			if (next <= p) break;
 			p = next;
 		}
-		s += Fmt("address space: largest free block %lu MB\n", (unsigned long)(largest >> 20));
+		s += Fmt("address space: largest free block %lu MB", (unsigned long)(largest >> 20));
+		// ticket 5781: under Wine VirtualQuery's free figures can be wrong; the sampler's newest sample beside them
+		char note[900];
+		ProxyAddrSpace::Text t(note, sizeof(note));
+		ProxyAddrSpace::AppendWineNote(t);
+		if (ProxyAddrSpace::UnderWine())
+		{
+			t.s("\naddress space left: ");
+			ProxyAddrSpace::AppendSample(t, ProxyAddrSpace::Newest(), GetTickCount());
+		}
+		s += note;
+		s += "\n";
 	}
 	typedef struct
 	{
@@ -781,6 +798,24 @@ std::string PackFileAdvice(const std::string& shown, PackFile st)
 	}
 }
 
+// ------------------------------------------------------------------------------- ticket 5494: Vox Populi's data files
+namespace
+{
+std::string g_vpCp, g_vpRelease, g_vpModinfo;   // SetVpData's (set at boot, before any report)
+}  // namespace
+
+std::string VpDataLine(const std::string& cpDir, const std::string& release, const std::string& modinfo)
+{
+	return VpData::Line(U8::Wide(cpDir), release, modinfo);   // ticket 5938: one source with the server's reports
+}
+
+void SetVpData(const std::string& cpDir, const std::string& release, const std::string& modinfo)
+{
+	g_vpCp = cpDir;
+	g_vpRelease = release;
+	g_vpModinfo = modinfo;
+}
+
 bool Root(std::wstring* out)
 {
 	std::wstring cfg;
@@ -792,7 +827,257 @@ bool Root(std::wstring* out)
 }
 
 // ================================================================================================ the report
+// Ticket 5928: the folders of this process's reports without a box of their own, and the newest folder with a box; one
+// Write at a time (route S's report thread and a failed call's thread may write at once). A spin lock: the toolchain's
+// headers predate SRWLOCK, and reports are rare.
+// Ticket 5945: a Write may never end (a fault inside it while the crash filter runs, its thread ended by a process's exit),
+// so nobody waits for it without a limit. After kWriteWaitMs, or at once on the thread that holds the turn itself, the
+// report is written without the turn: into its own folder (CreateDirectory gives each one its own), touching neither the two
+// variables below nor the other report's files. Only the carrying is left out, and one line says so. The turn is never
+// taken from its holder, who may be slow and alive. Reports took 0.1 to 0.4 s (2026-11 and 12).
+namespace
+{
+const DWORD kWriteWaitMs = 5000;
+volatile LONG g_writeBusy = 0;   // the thread id of the Write that has the turn; 0 = free
+class WriteTurn
+{
+public:
+	WriteTurn() : m_me((LONG)GetCurrentThreadId()), m_mine(false)
+	{
+		const DWORD t0 = GetTickCount();
+		for (;;)
+		{
+			const LONG holder = InterlockedCompareExchange(&g_writeBusy, m_me, 0);
+			m_mine = holder == 0;
+			if (m_mine || holder == m_me || GetTickCount() - t0 >= kWriteWaitMs) return;
+			Sleep(1);
+		}
+	}
+	~WriteTurn()   // also when an exception leaves Write's own frame (ticket 6048: Write catches them itself)
+	{
+		if (m_mine) InterlockedExchange(&g_writeBusy, 0);
+	}
+	bool Mine() const { return m_mine; }
+
+private:
+	WriteTurn(const WriteTurn&);
+	WriteTurn& operator=(const WriteTurn&);
+	const LONG m_me;
+	bool m_mine;
+};
+std::vector<std::wstring> g_noBoxDirs;
+std::wstring g_lastBoxDir;
+const size_t kNoBoxMax = 4;   // the first four are carried; route S writes one per process
+
+std::wstring LeafW(const std::wstring& d)
+{
+	const size_t cut = d.find_last_of(L"\\/");
+	return cut == std::wstring::npos ? d : d.substr(cut + 1);
+}
+
+// Copies <from>\report.txt to <to>\<name>; the text was scrubbed when it was written.
+bool CarryReport(const std::wstring& from, const std::wstring& to, const std::wstring& name, DWORD* err)
+{
+	if (CopyFileW((from + L"\\report.txt").c_str(), (to + L"\\" + name).c_str(), TRUE)) return true;
+	*err = GetLastError();
+	return false;
+}
+
+// How far WriteOne came (ticket 6048): what Write may still do when an exception (std::bad_alloc) left it
+enum
+{
+	kNoFolder = 0,   // no folder of this call's own was made
+	kFolderMade,     // *dir is the folder this call made; report.txt is not written yet
+	kReportWritten   // report.txt is written whole
+};
+bool WriteOne(const Input& in, const std::wstring& root, std::wstring* dir, std::vector<std::string>* lines, bool carry,
+              int* reached);
+// Write's body while it holds the turn (mine) or after its wait (not mine)
+bool WriteTurnHeld(const Input& in, const std::wstring& root, std::wstring* dir, std::vector<std::string>* lines, bool mine,
+                   int* reached);
+
+// Ticket 6048: pushes "<plain><path>" (scrubbed), else <plain> alone, or nothing when there is no memory for either
+void TryLine(std::vector<std::string>* lines, const char* plain, const std::wstring* withPath)
+{
+	try
+	{
+		lines->push_back(withPath ? Scrub(std::string(plain) + ProxySession::Utf8(*withPath)) : std::string(plain));
+		return;
+	}
+	catch (const std::exception&)
+	{
+	}
+	try
+	{
+		if (withPath) lines->push_back(plain);
+	}
+	catch (const std::exception&)
+	{
+	}
+}
+
+// Ticket 6048 (6042's rule for the server's writer, srv_exe_crash.cpp WriteReport): when there is no memory for the whole
+// report, report.txt still names the stage and the code. Fixed words; of the stage and the code only letters, digits and
+// . _ - : ( ) and blanks are kept, at most 80 bytes each, so nothing in it needs the scrub; it still goes through Scrub
+// when there is memory for that. Nothing on the way to the file needs the heap.
+void KeepPlain(const std::string& s, char* out, size_t n)
+{
+	size_t o = 0;
+	for (size_t i = 0; i < s.size() && o + 1 < n && o < 80; ++i)
+	{
+		const char c = s[i];
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' ||
+		    c == ':' || c == '(' || c == ')' || c == ' ')
+			out[o++] = c;
+	}
+	out[o] = 0;
+}
+
+bool ShortReport(const Input& in, const std::wstring& dir, DWORD* err)
+{
+	wchar_t path[1024];
+	if (_snwprintf_s(path, sizeof(path) / sizeof(path[0]), _TRUNCATE, L"%ls\\report.txt", dir.c_str()) < 0)
+	{
+		*err = ERROR_FILENAME_EXCED_RANGE;
+		return false;
+	}
+	char stage[96], code[96], text[640];
+	KeepPlain(in.stage, stage, sizeof(stage));
+	KeepPlain(in.code, code, sizeof(code));
+	_snprintf_s(text, sizeof(text), _TRUNCATE,
+	            "VP64 error report (Vox Populi 64-bit patch)\r\nwritten by the proxy\r\n\r\n[failure]\r\nstage: %s\r\ncode: %s\r\n\r\n"
+	            "There was not enough memory for the rest of this report.\r\n",
+	            stage, code);
+	const char* bytes = text;
+	std::string scrubbed;
+	try
+	{
+		scrubbed = Scrub(text);
+		bytes = scrubbed.c_str();
+	}
+	catch (const std::exception&)
+	{
+	}
+	HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+	{
+		*err = GetLastError();
+		return false;
+	}
+	const DWORD n = (DWORD)strlen(bytes);
+	DWORD w = 0;
+	const BOOL ok = WriteFile(h, bytes, n, &w, NULL);
+	*err = ok ? 0 : GetLastError();
+	CloseHandle(h);
+	return ok && w == n;
+}
+
+// What Write returns after an exception left WriteOne at `reached` (ticket 6048).
+bool AfterException(const Input& in, const std::wstring* dir, std::vector<std::string>* lines, int reached)
+{
+	if (reached == kReportWritten) return true;   // the failure came after report.txt: the report is whole
+	if (reached == kNoFolder)
+	{
+		TryLine(lines, "report: FAILED: not enough memory for the report; no report", NULL);
+		return false;
+	}
+	DWORD err = 0;
+	if (ShortReport(in, *dir, &err))
+	{
+		TryLine(lines, "report: LOUD: not enough memory for the whole report: a short report.txt with the stage and the code is written to ",
+		        dir);
+		return true;
+	}
+	char b[160];
+	_snprintf_s(b, sizeof(b), _TRUNCATE, "report: FAILED: not enough memory for the whole report, and the short report.txt "
+	            "could not be written (error %lu) to ", err);
+	TryLine(lines, b, dir);
+	return false;
+}
+}  // namespace
+
 bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::vector<std::string>* lines)
+{
+	const WriteTurn turn;
+	int reached = kNoFolder;
+	try
+	{
+		return WriteTurnHeld(in, root, dir, lines, turn.Mine(), &reached);
+	}
+	catch (const std::exception&)   // ticket 6048: no memory (std::bad_alloc); the caller's popup follows whatever happens here
+	{
+	}
+	const bool ok = AfterException(in, dir, lines, reached);
+	if (ok && reached == kFolderMade && turn.Mine())   // a short report is carried as a whole one would be
+	{
+		try
+		{
+			if (!in.noBox)
+				g_lastBoxDir = *dir;
+			else if (g_noBoxDirs.size() < kNoBoxMax)
+				g_noBoxDirs.push_back(*dir);
+		}
+		catch (const std::exception&)
+		{
+		}
+	}
+	return ok;
+}
+
+namespace
+{
+bool WriteTurnHeld(const Input& in, const std::wstring& root, std::wstring* dir, std::vector<std::string>* lines, bool mine,
+                   int* reached)
+{
+	if (!mine)
+	{
+		lines->push_back("report: another report of this game was not finished: this one is written beside it, and neither is "
+		                 "copied into the other's folder");
+		return WriteOne(in, root, dir, lines, false, reached);
+	}
+	const bool ok = WriteOne(in, root, dir, lines, true, reached);
+	if (ok && in.noBox)
+	{
+		if (!g_lastBoxDir.empty())
+		{
+			// the box of another report of this process came first: its folder gets this report too
+			const std::wstring nm = L"later-report-" + LeafW(*dir) + L".txt";
+			DWORD err = 0;
+			if (CarryReport(*dir, g_lastBoxDir, nm, &err))
+				lines->push_back(Scrub("report: no box of its own: report.txt copied as " + ProxySession::Utf8(nm) + " into " +
+				                       ProxySession::Utf8(g_lastBoxDir) + ", the folder of the box before it"));
+			else
+				lines->push_back(Scrub(Fmt("report: no box of its own: report.txt could not be copied into %s (error %lu)",
+				                           ProxySession::Utf8(g_lastBoxDir).c_str(), err)));
+		}
+		if (g_noBoxDirs.size() < kNoBoxMax) g_noBoxDirs.push_back(*dir);
+	}
+	else if (ok)
+		g_lastBoxDir = *dir;
+	return ok;
+}
+}  // namespace
+
+void ForgetCarriedForTest()
+{
+	g_noBoxDirs.clear();
+	g_lastBoxDir.clear();
+	InterlockedExchange(&g_writeBusy, 0);   // a test's stuck Write may have left it taken
+}
+
+namespace
+{
+// Ticket 6048: a file there was no memory for is named, as the server's writer names one (srv_exe_crash.cpp)
+void LeftOutForMemory(std::vector<std::string>* attached, const std::string& shown)
+{
+	attached->push_back(Scrub("(not attached: " + shown + ": not enough memory)"));
+}
+
+// carry: this Write has the turn, so the folders kept for the carrying may be read (ticket 5945)
+// Ticket 6048: it may throw (no memory); Write catches that, *reached says how far it came. A file there is no memory for
+// is left out by name.
+bool WriteOne(const Input& in, const std::wstring& root, std::wstring* dir, std::vector<std::string>* lines, bool carry,
+              int* reached)
 {
 	SYSTEMTIME t;
 	GetLocalTime(&t);
@@ -819,7 +1104,8 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 		}
 		if (CreateDirectoryW(d.c_str(), NULL))
 		{
-			*dir = d;
+			dir->swap(d);   // ticket 6048: no allocation between the folder made and *reached
+			*reached = kFolderMade;
 			made = true;
 		}
 		else if (GetLastError() != ERROR_ALREADY_EXISTS)
@@ -848,6 +1134,7 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 	std::string serverLine;  // "" = no server.log among the tails
 	std::string serverWhy;   // ticket 0511: the server's own reason for its end ("" = none)
 	for (size_t i = 0; i < in.tails.size(); ++i)
+	try
 	{
 		std::string why;
 		const std::string text = Tail(in.tails[i], kTailBytes, &why);
@@ -875,6 +1162,10 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 		else
 			lines->push_back(Fmt("report: %s could not be written (error %lu)", nm.c_str(), err));
 	}
+	catch (const std::exception&)
+	{
+		LeftOutForMemory(&attached, in.tails[i]);   // ticket 6048
+	}
 	// ticket 0858: the compositor's log (its overlay, shadow and other taps' install lines) when no tail names it
 	std::string compositeLine;  // its last FAILED or LOUD line ("" = no compositor log)
 	{
@@ -883,6 +1174,7 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 			listed = listed || _strnicmp(BaseName(in.tails[i]).c_str(), "shell_composite", 15) == 0;
 		const std::wstring cl = listed ? std::wstring() : ShellCompositeLog();
 		if (!cl.empty())
+		try
 		{
 			std::string text;
 			bool cut = false;
@@ -906,6 +1198,10 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 					lines->push_back(Fmt("report: shell_composite.log.tail.txt could not be written (error %lu)", err));
 			}
 		}
+		catch (const std::exception&)
+		{
+			LeftOutForMemory(&attached, ProxySession::Utf8(cl));   // ticket 6048
+		}
 	}
 	// small text files copied whole (scrubbed)
 	std::vector<std::wstring> copies = in.copiesW;
@@ -927,6 +1223,7 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 		}
 	}
 	for (size_t i = 0; i < copies.size(); ++i)
+	try
 	{
 		std::string text;
 		bool cut = false;
@@ -936,6 +1233,7 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 			attached.push_back(Scrub(Fmt("(not attached: %s cannot be read, error %lu)", shown.c_str(), err)));
 			continue;
 		}
+		if (!cut) CleanText::ToUtf8Bytes(&text, CleanText::Utf16Form(text));   // ticket 6042: a UTF-16 file is not seen by the scrub
 		std::wstring nm = BaseNameW(copies[i]);
 		if (GetFileAttributesW((d + L"\\" + nm).c_str()) != INVALID_FILE_ATTRIBUTES)
 			nm = ProxySession::Widen(Fmt("%u-", (unsigned)i)) + nm;
@@ -943,6 +1241,29 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 			attached.push_back(Scrub(ProxySession::Utf8(nm) + ": a copy of " + shown + (cut ? " (its last 256 KB)" : "")));
 		else
 			lines->push_back(Fmt("report: a copy of %s could not be written (error %lu)", ProxySession::Utf8(nm).c_str(), err));
+	}
+	catch (const std::exception&)
+	{
+		LeftOutForMemory(&attached, ProxySession::Utf8(copies[i]));   // ticket 6048
+	}
+	// ticket 5928: the reports of this process that opened no box of their own (route S after the server's end)
+	if (!carry)
+		attached.push_back("(another report of this game was not finished when this one was written: its folder, if any, is beside this "
+		                   "one, and earlier reports without a box are not copied here)");
+	for (size_t i = 0; carry && i < g_noBoxDirs.size() && !in.noBox; ++i)
+	try
+	{
+		const std::wstring nm = L"earlier-report-" + LeafW(g_noBoxDirs[i]) + L".txt";
+		if (CarryReport(g_noBoxDirs[i], d, nm, &err))
+			attached.push_back(Scrub(ProxySession::Utf8(nm) + ": the report written before this one in this game, which opened "
+			                                                  "no box of its own (" + ProxySession::Utf8(g_noBoxDirs[i]) + ")"));
+		else
+			attached.push_back(Scrub(Fmt("(not attached: %s\\report.txt, written before this one without a box, cannot be "
+			                             "copied, error %lu)", ProxySession::Utf8(g_noBoxDirs[i]).c_str(), err)));
+	}
+	catch (const std::exception&)
+	{
+		LeftOutForMemory(&attached, ProxySession::Utf8(g_noBoxDirs[i]) + "\\report.txt");   // ticket 6048
 	}
 	// The server's own minidump (issue 3522) is NOT copied (MC #577, issue 3523): reports are public GitHub issues (D122),
 	// and a dump holds the game state and strings that may name the user. report.txt names it, its size and time.
@@ -961,22 +1282,38 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 				SYSTEMTIME st;
 				memset(&st, 0, sizeof(st));
 				if (FileTimeToLocalFileTime(&fd.ftLastWriteTime, &lt)) FileTimeToSystemTime(&lt, &st);
-				dumps.push_back(Scrub(Fmt("%s\\%s: %I64u bytes, written %04u-%02u-%02u %02u:%02u:%02u (local time)",
-				                          in.runDir.c_str(), ProxySession::Utf8(fd.cFileName).c_str(),
-				                          ((unsigned __int64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow, st.wYear,
-				                          st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond)));
+				try
+				{
+					dumps.push_back(Scrub(Fmt("%s\\%s: %I64u bytes, written %04u-%02u-%02u %02u:%02u:%02u (local time)",
+					                          in.runDir.c_str(), ProxySession::Utf8(fd.cFileName).c_str(),
+					                          ((unsigned __int64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow, st.wYear,
+					                          st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond)));
+				}
+				catch (const std::exception&)   // ticket 6048: the search is closed; Write writes the short report
+				{
+					FindClose(h);
+					throw;
+				}
 			} while (FindNextFileW(h, &fd));
 			FindClose(h);
 		}
 	}
 
 	// report.txt
+	const bool part = !in.stoppedPart.empty() && !in.d33 && !in.bootEnded;   // ticket 5869
 	std::string r;
 	r += "VP64 error report (Vox Populi 64-bit patch)\n";   // decision D119, issue 3521; no ids in the text (ticket 0859)
 	r += Fmt("written %04u-%02u-%02u %02u:%02u:%02u (local time)\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
 	         t.wSecond);
 	r += "folder: " + ProxySession::Utf8(d) + "\n";
-	if (in.nonFatal)   // ticket 0487: a failure the game goes on after (the stage names what was not done)
+	if (in.stage == "multiplayer-host")   // ticket 5836: the host of a joined network game does not run this DLL
+		r += std::string("\nThe host of the multiplayer game you joined does not run the same patch and modpack as you (their game\n"
+		                 "settings are those of the game without Vox Populi), so you and the host would have played two different\n"
+		                 "games. This is not a failure of the patch, and nothing was changed. ") +
+		     (in.d33 ? "The game was ended when the host\nstarted it: start the game again and join a host who runs the same patch "
+		               "and modpack.\n"
+		             : "Please leave that game; you can join\nanother one at once.\n");
+	else if (in.nonFatal || part)   // ticket 0487: a failure the game goes on after (the stage names what was not done)
 		r += "\nA part of the 64-bit patch could not do its work; the game went on with the 64-bit patch (see [failure]\n"
 		     "for what was left undone). Please send this folder in (the popup says where).\n";
 	else if (in.stage == "off-switch")   // ticket 0635 (MC #9080): the patch switched off with config.ini in its form
@@ -1023,6 +1360,7 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 	r += "\n[failure]\n";
 	r += "stage: " + in.stage + "\n";
 	r += "code: " + in.code + "\n";
+	if (part) r += "stopped part: " + in.stoppedPart + "\n";   // ticket 5869: vp64helper's first line is made from it
 	for (size_t i = 0; i < in.details.size(); ++i) r += in.details[i] + "\n";
 	if (!serverLine.empty()) r += "server.log, last FAILED or LOUD line: " + serverLine + "\n";
 	if (!compositeLine.empty()) r += "shell_composite.log, last FAILED or LOUD line: " + compositeLine + "\n";   // 0858
@@ -1031,12 +1369,22 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 	r += "\n[patch]\n";
 	r += "proxy: " + in.patch + "\n";
 	r += "pack release: " + (in.packRelease.empty() ? std::string("(no manifest read)") : in.packRelease) + "\n";
+	// ticket 5829: the VP64 release, from VP64-NOTICE.txt beside this DLL; no line when there is none to read
+	r += VpReleaseName::FolderLine(VpReleaseName::FolderOfModule((const void*)&Fmt));
 	r += "\n[hashes] (SHA-256 found; expected = the pack's manifest)\n";
 	for (size_t i = 0; i < in.hashes.size(); ++i)
 	{
 		const Hashed& hh = in.hashes[i];
 		std::string got, why;
-		const bool ok = ProxyPack::Sha256File(hh.path, got, why, NULL);
+		bool ok = false;
+		try
+		{
+			ok = ProxyPack::Sha256File(hh.path, got, why, NULL);
+		}
+		catch (const std::exception&)
+		{
+			why = "not enough memory";   // ticket 6048
+		}
 		r += hh.label + ": " + hh.path + "\n";
 		r += "  found:    " + (ok ? got : "(" + why + ")") + "\n";
 		if (!hh.expected.empty())
@@ -1049,6 +1397,9 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 	for (size_t i = 0; i < in.session.size(); ++i) r += in.session[i] + "\n";
 	r += "\n[exe]\n" + ExeText();
 	r += "\n[mods] (activated, from the game's mods database)\n";
+	// ticket 5494: whether Vox Populi's files are those of the release its DLL belongs to (vp64helper's save-mods popup
+	// reads this line)
+	if (!g_vpCp.empty()) r += VpDataLine(g_vpCp, g_vpRelease, g_vpModinfo) + "\n";
 	r += in.mods.empty() ? "(not read: " + in.modsWhy + ")\n" : in.mods;
 	r += "\n[system]\n";
 	{
@@ -1075,44 +1426,115 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 		     "developers may ask for it.\n";
 	}
 	r += "\n[left out]\n"
-	     "Your Steam id, computer name and Windows user name (every path is written relative to %USERPROFILE%), your\n"
-	     "saves, any dump of the game's own process, and the server's minidump (named above, not copied).\n";
+	     "Your Steam id, computer name and Windows user name (every path is written relative to %USERPROFILE%), e-mail and\n"
+	     "IP addresses where the patch recognises them (one that looks like a version number may stay), your saves, any dump\n"
+	     "of the game's own process, and the server's minidump (named above, not copied). Steam names are not taken out.\n";
 	if (!WriteAll(d + L"\\report.txt", Crlf(Scrub(r)), &err))
 	{
 		lines->push_back(Scrub(Fmt("report: FAILED: %s\\report.txt could not be written (error %lu)",
 		                           ProxySession::Utf8(d).c_str(), err)));
 		return false;
 	}
+	*reached = kReportWritten;
 	lines->push_back(Scrub(Fmt("report: written to %s (report.txt and %u attachment line(s))", ProxySession::Utf8(d).c_str(),
 	                           (unsigned)attached.size())));
 	return true;
 }
+}  // namespace
 
 // ================================================================================================ ticket 5414
 // The shared tail of the non-fatal reports: the lines and their order are those of the inline tails it replaces
 // (proxy_ui_bridge_rt.cpp WriteUiDrawReport, the four route S parts' ReportThread; the unit test compares them).
+// Ticket 6048: one line "<prefix>: <a><b><c>" to the sink; without the memory to join them, the line from a buffer on the
+// stack (cut at 2 KB). Nothing leaves it.
+namespace
+{
+void SinkLine(const NonFatalSink& sink, const char* a, const std::string& b, const char* c)
+{
+	if (!sink.log) return;
+	const char* prefix = sink.prefix ? sink.prefix : "";
+	std::string s;
+	char buf[2048];
+	const char* text = buf;
+	try
+	{
+		s = std::string(prefix) + ": " + a + b + c;
+		text = s.c_str();
+	}
+	catch (const std::exception&)
+	{
+		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "%s: %s%s%s", prefix, a, b.c_str(), c);
+	}
+	try
+	{
+		sink.log(text);
+	}
+	catch (const std::exception&)
+	{
+	}
+}
+}  // namespace
+
+// Ticket 6048: no exception leaves it: the popup is started after a report written whole, a short one, or none.
 bool ReportNonFatal(Input in, const std::string& proxyDir, const std::string& optionsIni, const NonFatalSink& sink)
 {
 	in.nonFatal = true;
 	in.d33 = false;
-	const std::string prefix = std::string(sink.prefix ? sink.prefix : "") + ": ";
 	std::wstring root, dir;
 	std::vector<std::string> lines;
-	if (!Root(&root))
-		lines.push_back("report: FAILED: the Documents folder could not be found; no report");
-	else
-		Write(in, root, &dir, &lines);
-	if (sink.log)
-		for (size_t i = 0; i < lines.size(); ++i) sink.log((prefix + lines[i]).c_str());
-	if (dir.empty()) dir = root;
+	bool rootOk = false;
+	try
+	{
+		rootOk = Root(&root);
+		if (!rootOk) lines.push_back("report: FAILED: the Documents folder could not be found; no report");
+	}
+	catch (const std::exception&)
+	{
+		TryLine(&lines, "report: FAILED: not enough memory for the report; no report", NULL);
+	}
+	if (rootOk) Write(in, root, &dir, &lines);   // no exception leaves Write (ticket 6048)
+	for (size_t i = 0; i < lines.size(); ++i) SinkLine(sink, "", lines[i], "");
+	if (in.noBox)   // ticket 5510: no popup (route S after the server's end, ticket 5928)
+	{
+		if (sink.noBoxLine) SinkLine(sink, sink.noBoxLine, std::string(), "");
+		if (sink.flush) sink.flush();
+		return false;
+	}
 	std::string helperLine;
-	const bool started = (sink.startHelper ? sink.startHelper : ProxySession::StartHelper)(
-	    ProxySession::Widen(proxyDir), L"popup", dir, optionsIni.empty() ? std::wstring() : ProxySession::Widen(optionsIni),
-	    &helperLine);
-	if (sink.log)
-		sink.log((prefix + (started ? "" : (sink.popupFailed ? sink.popupFailed : "")) + Scrub(helperLine) +
-		          "; the game goes on (non-fatal)")
-		             .c_str());
+	bool started = false;
+	try
+	{
+		if (dir.empty()) dir = root;
+		started = (sink.startHelper ? sink.startHelper : ProxySession::StartHelper)(
+		    ProxySession::Widen(proxyDir), L"popup", dir, optionsIni.empty() ? std::wstring() : ProxySession::Widen(optionsIni),
+		    &helperLine);
+	}
+	catch (const std::exception&)
+	{
+		started = false;
+		helperLine.clear();
+		SinkLine(sink, sink.popupFailed ? sink.popupFailed : "", std::string(),
+		         "helper: not started: not enough memory; the game goes on (non-fatal)");
+		if (sink.flush) sink.flush();
+		return false;
+	}
+	const char* failed = started ? "" : (sink.popupFailed ? sink.popupFailed : "");
+	std::string shown;
+	bool scrubbed = false;
+	try
+	{
+		shown = Scrub(helperLine);
+		scrubbed = true;
+	}
+	catch (const std::exception&)
+	{
+	}
+	if (scrubbed)
+		SinkLine(sink, failed, shown, "; the game goes on (non-fatal)");
+	else
+		SinkLine(sink, failed, std::string(),
+		         started ? "helper: started (its line is left out: not enough memory); the game goes on (non-fatal)"
+		                 : "helper: not started (its line is left out: not enough memory); the game goes on (non-fatal)");
 	if (sink.flush) sink.flush();
 	return started;
 }

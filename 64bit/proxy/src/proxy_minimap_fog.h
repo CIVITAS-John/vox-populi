@@ -146,8 +146,25 @@ State CurrentState();
 State ReaderState();   // ticket 5203: the box reader's state (kOff before ArmReader)
 
 // ---- the note, the apply ----------------------------------------------------------------------------------------------
-// After the EXE served GameplayFOWChanged(x, y, mode, setAll) (any thread). setAll: every plot of the map.
+// After the EXE served GameplayFOWChanged(x, y, mode, setAll) (any thread). setAll: every plot of the map. Ticket 5670:
+// while the fix is off (kOff, not kRefused) the plot goes into the off notes instead (memory of the proxy only: nothing
+// of the EXE is read or written), so that a live switch-on can mark what a load with the fix on would show.
 void OnFowChanged(int x, int y, int dllMode, bool setAll);
+
+// ---- ticket 5670: a live change of [Extras] FixMinimapUnexplored (research/06-tooling-and-workflows/live-options.md 5.2)
+// The off notes belong to one map: a generation other than theirs (a load since: the EXE built the minimap's blocks again
+// from the DLL's fog, which shows the re-hidden plots unexplored) drops them. Any thread.
+void NoteGeneration(long generation);
+long OffNoted();                  // plots in the off notes now
+// The switch-on: Arm(t), then every off-noted plot becomes a pending plot (applied at the next kApplyFrames frames, as a
+// note of an active fix). The number carried over; 0 when the fix was on already; -1 when refused (Arm's LOUD line).
+int ArmLive(const Target& t);
+#ifndef VP_MINIMAP_FOG_OFFLINE
+// The product's live switch (the proxy's apply step): on = NoteGeneration(the map's), ArmLive(TargetOf(the EXE)); off =
+// Disarm (cells marked stay: a load with the fix off shows those plots unexplored too) and the off notes start. A
+// ProxyLive::Result (1 applied, 0 refused), one clause in text.
+int SetLive(bool on, char* text, size_t cap);
+#endif
 // The EXE's main thread, once per frame: applies the noted plots.
 void OnFrame();
 // The frame hook the bridge calls: the chained hook first, then OnFrame.
@@ -181,5 +198,7 @@ long Boxes();               // box recomputes
 long EmptyBoxes();          // ... that found no explored plot
 long Frames();
 long ReaderNotMap();       // ticket 5206: box reads that found the active block not of the loaded map's size
+long OffNotes();           // ticket 5670: unexplored notes taken while off
+long Carried();            // ticket 5670: off-noted plots handed to the apply by ArmLive
 }  // namespace Test
 }  // namespace ProxyMinimapFog

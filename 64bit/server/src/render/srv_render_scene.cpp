@@ -9,6 +9,7 @@
 #include "srv_options.h"                 // ticket 4938: SrvOptions() for the extras' effective state
 #include "vp64_options.h"
 #include "vp_pacing.h"                   // ticket 0688: the pass's stage marks (shell/common)
+#include <cstdarg>   // ticket 5801
 #include <algorithm>
 #include <cmath>
 #include <cstdio>    // ticket 5553: the W6 check's fatal line
@@ -41,7 +42,8 @@ void RaAddPassDraw(int64_t ticks)
 }
 
 // ticket 5554: the lists' names in the LOUD lines (as 0753's and 5553's)
-const char* const kRaWhat[kSceneLists] = {"the terrain", "the arc to the trees", "the cloud planes and the path"};
+// (ticket 5804: the arc moved from M to E, after the units)
+const char* const kRaWhat[kSceneLists] = {"the terrain", "the extras to the trees", "the arc, the cloud planes and the path"};
 
 // Ticket 5052 (T): the fog scene's plot table for the units' $(TERRAIN), beside each setPlotStates before beginFrame (the
 // same width and height as the states; key = the fog scene's read count). No fog scene or no good read: null (every unit
@@ -148,6 +150,48 @@ const char* OverlayFailName(uint32_t reason)
 	return reason < sizeof(kNames) / sizeof(kNames[0]) ? kNames[reason] : "?";
 }
 
+int PlayerTessSubdiv()
+{
+	static const int value = []() {
+		std::wstring docs;
+		wchar_t env[MAX_PATH * 2];
+		const DWORD n = GetEnvironmentVariableW(L"C5_DOCUMENTS", env, MAX_PATH * 2);
+		if(n > 0 && n < MAX_PATH * 2)
+			docs.assign(env, n);
+		else
+		{
+			typedef HRESULT(WINAPI * PFN)(HWND, int, HANDLE, DWORD, LPWSTR);
+			HMODULE sh = LoadLibraryW(L"shell32.dll");
+			PFN f = sh ? (PFN)GetProcAddress(sh, "SHGetFolderPathW") : nullptr;
+			wchar_t w[MAX_PATH];
+			if(f && f(nullptr, 0x0005 /* CSIDL_PERSONAL */, nullptr, 0, w) == S_OK)
+				docs = w;
+		}
+		std::string text, from = "no Documents folder (C5_DOCUMENTS not set, SHGetFolderPathW failed)";
+		if(!docs.empty())
+		{
+			const std::wstring path = docs + L"\\My Games\\Sid Meier's Civilization 5\\GraphicsSettingsDX11.ini";
+			from = Narrow(path);
+			FILE* fp = nullptr;
+			if(_wfopen_s(&fp, path.c_str(), L"rb") || !fp)
+				from += " (not readable)";
+			else
+			{
+				char buf[4096];
+				size_t got;
+				while(text.size() < (1u << 20) && (got = fread(buf, 1, sizeof(buf), fp)) > 0)
+					text.append(buf, got);
+				fclose(fp);
+			}
+		}
+		const c5r::terrain::TessSubdivSetting s = c5r::terrain::tessSubdivFromIni(text);
+		RNote("terrain: BicubicTerrainTessSubdiv %d (%s%s%s; '%s')", s.value, s.found ? "read '" : "", s.found ? (s.read + "', ").c_str() : "",
+		      s.why.c_str(), from.c_str());
+		return s.value;
+	}();
+	return value;
+}
+
 bool OverlayCopiesFromFrame(const OverlayFrame& f, float wrapPeriod, OverlayCopies& out, std::string& why)
 {
 	out = OverlayCopies();
@@ -212,6 +256,8 @@ Scene::~Scene()
 		CutOverlaySlot().set(nullptr);   // ticket 4853: this scene's footprints leave the process-wide cut overlay
 	if(m_roadsCutSeen && CutOverlaySlot().roadsActive())
 		CutOverlaySlot().setRoads(nullptr, nullptr);   // ticket 4934: the same for the roads' cut
+	if(m_wcutSet && CutOverlaySlot().wondersActive())
+		CutOverlaySlot().setWonders(nullptr, nullptr);   // ticket 5887: the same for the moved wonders' clearing
 }
 
 bool Scene::attach(const std::wstring& section)
@@ -238,15 +284,20 @@ bool Scene::attach(const std::wstring& section)
 	if(m_unitsMode)   // epic 0040, issue 4753 (a writer made later attaches in unitsModeOn); writes only while on
 		m_unitsMode->attach(VPSHELL_MODE(m_hdr));
 	if(m_models)      // epic 0561, ticket 4875: the model bits' writer (a module made later attaches in configureModels)
-		m_models->attachMode(VPSHELL_MODE(m_hdr));
+		modelsJoined()->attachMode(VPSHELL_MODE(m_hdr));   // ticket 5708: after the poll's job
 	srvbox::Attach(VPSHELL_EXEBOX(m_hdr));   // ticket 5109: the proxy's box block for the install clocks (srv_exe_box.h)
+	VPSHELL_OVERLAY(m_hdr)->refused = m_unitsRefused ? VPREF_UNITS : 0u;   // ticket 5731: an earlier server's goes, before the pid
+	publishOverlays(true);   // ticket 5729: this server's pid and state in the section
 	return true;
 }
 
 void Scene::detach()
 {
 	if(m_hdr)
+	{
 		srvbox::Detach(VPSHELL_EXEBOX(m_hdr));   // ticket 5109
+		InterlockedExchange((volatile LONG*)&VPSHELL_OVERLAY(m_hdr)->bits, 0);   // ticket 5729: nobody draws from here
+	}
 	m_decalReader.reset();   // issue 4105
 	decalCloseControl();
 	m_decalPid = 0;
@@ -258,7 +309,10 @@ void Scene::detach()
 	if(m_unitsMode)   // issue 4753
 		m_unitsMode->attach(nullptr);
 	if(m_models)      // ticket 4875
+	{
+		joinModelsJob(ModelsPollJob::kAtOther, false);   // ticket 5708 (R3; the destructor's path: nothing thrown)
 		m_models->attachMode(nullptr);
+	}
 	if(m_hdr)
 		UnmapViewOfFile(m_hdr);
 	m_hdr = nullptr;
@@ -270,7 +324,18 @@ void Scene::detach()
 c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const SceneOptions& o)
 {
 	releaseDevice();
-	m_opt = o;
+	{
+		// ticket 5730: while a switch of ServerUnits to 0 waits or hands over, the units are drawn as before it (o has the new
+		// values already when the scene is initialised again meanwhile)
+		const bool passes = m_opt.unitsOpt.passes;
+		const int positions = m_opt.unitsPositions;
+		m_opt = o;
+		if(m_unitsOffDue || m_unitsHand.toExe())
+		{
+			m_opt.unitsOpt.passes = passes;
+			m_opt.unitsPositions = positions;
+		}
+	}
 	m_dev = dev;
 	if(!m_jobs)   // ticket 0711 (J1): the frame-jobs pool, once per Scene (it lives across device rebuilds)
 	{
@@ -346,10 +411,10 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 		}
 		RNote("record ahead: %s (render_record_ahead=%s, ticket 0753): driver command lists %s, frame-jobs workers %d%s%s",
 		      !m_raOn ? "off"
-		      : o.recordAheadEndOnly ? "on, the end only (TEST KEY render_test_record_ahead_end_only=1): the draw stage's end (cloud "
+		      : o.recordAheadEndOnly ? "on, the end only (TEST KEY render_test_record_ahead_end_only=1): the draw stage's end (arc, cloud "
 		                               "planes, particles, path) recorded while the units' job runs, executed at its place"
-		                             : "on: the terrain draw, the arc to the trees, and the draw stage's end (cloud planes, particles, "
-		                               "path) recorded while the units' job runs, each executed at its place",
+		                             : "on: the terrain draw, the extras to the trees, and the draw stage's end (arc, cloud planes, "
+		                               "particles, path) recorded while the units' job runs, each executed at its place",
 		      o.recordAhead < 0 ? "auto" : o.recordAhead ? "1" : "0", m_raDriverLists ? "yes" : "no (the runtime replays a list's calls)",
 		      jobs, o.recordAhead == 1 && !m_raDriverLists ? "; LOUD: on by the key without driver command lists" : "",
 		      m_raOn && o.recordAheadAlways ? "; LOUD: TEST KEY render_test_record_ahead_always=1: recorded on every draw" : "");
@@ -440,11 +505,11 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 	}
 	if(m_units)   // epic 0375, issue 4454
 		m_units->setDevice(dev);
-	if(m_models)  // epic 0561, ticket 4875: the model renderer is made on this device at the module's next poll
-		m_models->setDevice(dev);
+	if(m_models && !m_liveSameDevice)  // epic 0561, ticket 4875: the model renderer is made on this device at the module's next
+		modelsJoined()->setDevice(dev); // poll (ticket 5670: a live re-init on the same device keeps the one it has)
 	// epic 0040, issue 4753: the mode writer's options (its state is kept across devices)
 	if(m_unitsMode)
-		m_unitsMode->setOptions(o.unitsReadyHoldMs, o.unitsPositions == SceneOptions::kUnitsPositionsExe);
+		m_unitsMode->setOptions(o.unitsReadyHoldMs, m_opt.unitsPositions == SceneOptions::kUnitsPositionsExe);
 	m_r = new c5t::Renderer();
 	const int64_t q0 = Qpc();
 	// issue 0188: the install gives the terrain its distance-fog ramp (fogramp.dds as t2), issue 0189 its spec map
@@ -482,6 +547,13 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 	RNote("terrain scene: EXE '%ls' (shaders read in %.1f ms, the install's index %.1f ms of it, shared with the waves %d), colour %d, fallback %d, pass %d, tess %.2f, water %d, tile plots %d, tile d4 %d, distance fog %d, spec map %d",
 	      o.exe.c_str(), QpcToMs(Qpc() - q0), indexMs, filesOk ? 1 : 0, (int)o.color, (int)o.fallback, o.pass, o.tess, (int)o.water, o.tilePlots, o.tileD4,
 	      m_r->fogRamp() ? 1 : 0, m_r->specMap() ? 1 : 0);
+	RNote("terrain: factor-2 grid %s (ticket 5701, [Renderer] TerrainFactor2Grid or render_factor2_grid)",
+	      m_opt.factor2Grid ? "on: the main passes at TessFactor 2 as the shared grid, no hull or domain stage"
+	                        : "off: the tessellated draw");
+	// ticket 5175 ([Extras] FixFieldsOverRoads): the fields' priority cap on the composed set, either path; before the new
+	// residency takes the set in force (ticket 5732: after it, a change in the running game waited for the game's next set)
+	if(o.farmFieldsUnderRoutes != m_fieldCap.on())
+		m_fieldCap.setOn(o.farmFieldsUnderRoutes);
 	if(o.tiles == SceneOptions::kTilesTap)
 		m_tap.reset(new ExeCacheTap(m_hdr, (uint32_t)o.tilePlots));
 	else if(o.tiles == SceneOptions::kTilesBake)
@@ -644,31 +716,7 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 			RNote("terrain scene: render_forest=0: no trees");
 	}
 	{   // epic 0528, ticket 4852: the server's farm fields (render_farmfields); made once, its worker and cache kept
-		if(o.farmfields && !m_farm)
-		{
-			m_farm.reset(new FarmFieldsProducer());
-			FarmFieldsOptions fo;
-			fo.removeTapFarm = !o.farmKeepTap;
-			fo.idsWaitMs = o.farmIdsWaitMs;
-			fo.threaded = o.farmThreaded;
-			m_farm->setOptions(fo);
-			m_farm->loadFarmTypesFrom(o.install, ModFolders());   // farm_types.xml on the producer's worker
-			if(!m_sectionName.empty())
-				m_farm->setPointSection(m_sectionName);   // ticket 0657
-			RNote("terrain scene: render_farmfields=1: the server lays out the farm fields (the tap's farm records %s)",
-			      o.farmKeepTap ? "kept" : "dropped");
-		}
-		else if(!o.farmfields)
-		{
-			m_farm.reset();
-			if(CutOverlaySlot().active())
-				CutOverlaySlot().set(nullptr);   // ticket 4853: no footprints of the server's own
-			m_farmCutSeen = 0;
-			RNote("terrain scene: render_farmfields=0: the decal tap's farm fields as they are");
-		}
-		// ticket 5175 ([Extras] FixFieldsOverRoads): the fields' priority cap on the composed set, either path
-		if(o.farmFieldsUnderRoutes != m_fieldCap.on())
-			m_fieldCap.setOn(o.farmFieldsUnderRoutes);
+		farmInit(o);
 		RNote("terrain scene: render_farm_fields_under_routes=%d: %s", o.farmFieldsUnderRoutes ? 1 : 0,
 		      o.farmFieldsUnderRoutes ? "farm fields at or above the routes' priority 0.7 drawn at 0.65, under the roads"
 		                              : "farm fields at the priorities the game gives them");
@@ -724,33 +772,12 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 			RNote("terrain scene: render_roadlayout=0: the decal tap's roads as they are");
 		}
 	}
-	{   // ticket 0199 part 2: the ranged-attack arc (render_arc): ArrowSettings.xml from the shared index, the EXE's ArrowShader
-		if(o.arc && !m_arcSettingsRead && filesOk)
-		{
-			std::vector<uint8_t> bytes;
-			std::string origin, note;
-			c5r::arc::Settings s;
-			c5r::Status as = files.read(c5r::arc::kSettingsFile, bytes, &origin);
-			if(as.ok())
-				as = c5r::arc::parseSettings(reinterpret_cast<const char*>(bytes.data()), bytes.size(), s, &note);
-			if(as.ok())
-			{
-				m_arc.setSettings(s);
-				m_arcSettingsRead = true;
-				RNote("arc: %s from %s (target_height %.2f, anim_speed %.2f s, alpha %.2f, ambient %.2f)%s%s", c5r::arc::kSettingsFile,
-				      origin.c_str(), s.targetHeight, s.animSpeed, s.alpha, s.ambient, note.empty() ? "" : "; defaults kept for: ",
-				      note.c_str());
-			}
-			else
-				RNote("LOUD: arc: %s not read from the install '%ls': %s; the arc is not drawn", c5r::arc::kSettingsFile,
-				      o.install.c_str(), as.str().c_str());
-		}
-		else if(o.arc && !m_arcSettingsRead)
-			RNote("LOUD: arc: render_arc=1 but the install's index is not open ('%ls'): no %s, the arc is not drawn", o.install.c_str(),
-			      c5r::arc::kSettingsFile);
-		arcInit(dev, o);
-	}
+	// ticket 5729: an overlay once switched in the running game keeps its pass (Scene::overlaysLive says why)
+	m_arcOn = o.arc || m_arcKept;
+	m_pathOn = o.path || m_pathKept;
+	arcInit(dev, o, filesOk ? &files : nullptr);    // ticket 0199 part 2: the ranged-attack arc (render_arc)
 	pathInit(dev, o, filesOk ? &files : nullptr);   // ticket 0300 part 2: the move-order path's models (render_path)
+	publishOverlays(true);
 	// epic 0454, ticket 4938: the extras' effective state once per Scene (SrvOptions(): the server's options file, the
 	// offline player's defaults and --option), then their device (a failure is the extra's own line; it is off for the session)
 	if(!m_extrasConfigured)
@@ -799,6 +826,12 @@ void Scene::releaseSource()
 
 void Scene::releaseDevice()
 {
+	if(!m_ovlJobs.empty())     // ticket 5801: passes being made on this device: thrown away, init makes them again
+	{
+		m_liveWorker->finishAll(this);
+		m_ovlJobs.clear();
+	}
+	joinModelsJob(ModelsPollJob::kAtOther, false);   // ticket 5708 (R3): the model poll's job ends before the device goes
 	joinUnitsJob(false);       // ticket 0711 (R3): a forked begin ends before the module loses its device
 	raJoinAll();               // ticket 5554 (W6): a list's job ends before its context and targets go
 	dropRecorded();            // ticket 0753 (J3): a recorded list and the deferred context go with the device
@@ -809,8 +842,8 @@ void Scene::releaseDevice()
 	m_pathDepthPick = ScenePathDepth();
 	if(m_units)                // epic 0375, issue 4454: the drawing renderer goes with the device (tables, allocator kept)
 		m_units->setDevice(nullptr);
-	if(m_models)               // epic 0561, ticket 4875: the model renderer goes with the device (library, tap kept)
-		m_models->setDevice(nullptr);
+	if(m_models && !m_liveSameDevice)   // epic 0561, ticket 4875: the model renderer goes with the device (library, tap
+		m_models->setDevice(nullptr);    // kept); ticket 5670: not at a live re-init on the same device (see applyLiveOptions)
 	m_water.releaseDevice();   // issue 3607
 	m_fow.releaseDevice();     // issue 3954 (the plot table and the install's outcome are kept)
 	if(m_forest)               // epic 0431, ticket 4554 (records, layouts and decals kept)
@@ -821,6 +854,7 @@ void Scene::releaseDevice()
 		m_extras->releaseDevice();
 	m_pathR.reset();           // ticket 0300 part 2 (the models, the path and the instance list kept; uploaded again at init)
 	m_pathC.ready = false;
+	publishOverlays(false);    // ticket 5729: not ready from here; init sets the bits again
 	SafeRelease(m_pathDepth);
 	SafeRelease(m_pathDepthTex);
 	m_ovl.reset();            // issue 3704: the reader's textures belong to this device
@@ -937,6 +971,7 @@ bool Scene::applyField(uint32_t tilePlots)
 		m_farm->setGameSeed(m_grid.mapSeed);
 		m_farm->setCutFrame(m_grid.ox, m_grid.oy);   // ticket 4853: the footprint's frame for the forest's cut lookups
 		m_farm->setPointFrame(m_grid.sx, m_grid.sy, m_grid.ox, m_grid.oy);   // ticket 0657: the EXE's world frame of the points
+		m_farm->setFieldMargin(c5r::heightfield::marginLeft(m_grid.wrapX));   // ticket 5850: the margin columns of a map that does not wrap
 		m_farm->setWorld(wr, m_fieldLoadSeq);
 		// ticket 5660 (farm-fields-layout.md 20): the coast lines' seed, the hosted DLL's mapRandomSeed (as live terrain reads it,
 		// srv_liveterrain_seed.cpp; a pure getter, read again here once per load); none in the test and tool builders
@@ -963,7 +998,102 @@ bool Scene::applyField(uint32_t tilePlots)
 	      m_grid.mapW, m_grid.mapH, m_grid.samplesX, m_grid.samplesY, (int)m_grid.wrapX, m_grid.waterZ, tg.tilesX, tg.tilesY, tilePlots,
 	      QpcToMs(Qpc() - q0), QpcToMs(q1 - q0), QpcToMs(q2 - q1), QpcToMs(q3 - q2), QpcToMs(q4 - q3), QpcToMs(q5 - q4),
 	      QpcToMs(Qpc() - q5));
+	m_gridFrameLogged = -1;   // ticket 5701: the first frame on this field logs its kind again
+	if(m_opt.factor2Grid)   // ticket 5701: the grid's one-time costs before the first frame drawn on this field
+		warmFactor2Grid(nullptr, "the field");
 	return true;
+}
+
+// Ticket 5701 (srv_render_scene.h): the factor-2 grid's warm-up. The camera looks straight down on the field's middle from
+// 400 world units (30 degrees of view: a few tiles), the colour is the module's constant (no tile cache, no EXE pixel
+// shader input needed: every tile in view is drawn), and each LOD level is drawn once at TessFactor 2 with the grid, so
+// that each level's triangle list exists and the grid VS has been compiled and used. The renderer's LOD state is not
+// moved (fixed levels), no GPU timing query is issued (o.gpuTiming false) and the target and depth buffer are this
+// call's own, released at its end.
+void Scene::warmFactor2Grid(ID3D11DeviceContext* ctx, const char* why)
+{
+	if(!m_rInit || !m_haveField || !m_dev || !m_r)
+		return;
+	raMay(m_ownTerrain, "Scene::warmFactor2Grid");   // ticket 5554 (W5): the render thread's, as applyField's setHeightField
+	const int64_t q0 = Qpc();
+	ID3D11DeviceContext* own = nullptr;
+	if(!ctx)
+	{
+		m_dev->GetImmediateContext(&own);
+		ctx = own;
+	}
+	const uint32_t kSide = 64;
+	ID3D11Texture2D* tex = nullptr;
+	ID3D11RenderTargetView* rtv = nullptr;
+	ID3D11Texture2D* dtex = nullptr;
+	ID3D11DepthStencilView* dsv = nullptr;
+	D3D11_TEXTURE2D_DESC td = {};
+	td.Width = td.Height = kSide;
+	td.MipLevels = td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_RENDER_TARGET;
+	D3D11_TEXTURE2D_DESC dd = td;
+	dd.Format = DXGI_FORMAT_D32_FLOAT;
+	dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+	std::string fail;
+	if(!ctx)
+		fail = "no device context";
+	else if(FAILED(m_dev->CreateTexture2D(&td, nullptr, &tex)) || FAILED(m_dev->CreateRenderTargetView(tex, nullptr, &rtv)) ||
+	        FAILED(m_dev->CreateTexture2D(&dd, nullptr, &dtex)) || FAILED(m_dev->CreateDepthStencilView(dtex, nullptr, &dsv)))
+		fail = "its 64 x 64 target could not be made";
+	uint32_t drawn = 0, levels = 0;
+	if(fail.empty())
+	{
+		const float cx = (float)m_grid.samplesX * 0.5f * m_grid.sx - m_grid.ox;   // world = sample * s - o (terrain.cpp)
+		const float cy = (float)m_grid.samplesY * 0.5f * m_grid.sy - m_grid.oy;
+		const float height = 400.0f, nearZ = 1.0f, farZ = 3000.0f;
+		c5t::Camera cam;
+		const float v[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -cx, -cy, -height, 1};
+		const float ys = 1.0f / std::tan(15.0f * 3.14159265f / 180.0f);
+		const float p[16] = {ys, 0, 0, 0, 0, ys, 0, 0, 0, 0, farZ / (nearZ - farZ), -1, 0, 0, nearZ * farZ / (nearZ - farZ), 0};
+		memcpy(cam.view, v, sizeof(v));
+		memcpy(cam.proj, p, sizeof(p));
+		cam.width = cam.height = kSide;
+		c5t::Options op;
+		op.tessFactor = 2.0f;
+		op.lodSubdiv = m_opt.lodSubdiv;
+		op.tileD4 = (uint32_t)m_opt.tileD4;
+		op.color = c5t::ColorSource::Constant;
+		op.fallback = c5t::ColorSource::Constant;
+		op.water = false;
+		op.clearDepth = true;
+		op.gpuTiming = false;
+		op.factor2Grid = true;
+		for(int l = 0; l <= c5t::kMaxLodLevel && fail.empty(); ++l)
+		{
+			op.lodLevel = l;
+			c5t::FrameStats fs;
+			const c5r::Status st = m_r->draw(ctx, rtv, dsv, cam, op, &fs);
+			if(!st.ok())
+				fail = "level " + std::to_string(l) + ": " + st.str();
+			else if(fs.factor2Grid)
+			{
+				levels++;
+				drawn += fs.tilesDrawn;
+			}
+		}
+	}
+	if(ctx && rtv)
+		ctx->OMSetRenderTargets(0, nullptr, nullptr);   // nothing of this call stays bound (each frame binds its own targets)
+	SafeRelease(dsv);
+	SafeRelease(dtex);
+	SafeRelease(rtv);
+	SafeRelease(tex);
+	if(own)
+		own->Release();
+	if(!fail.empty())
+		RNote("LOUD: terrain: factor-2 grid: the warm-up after %s failed: %s; the first frame drawn with the grid makes what is "
+		      "missing (ticket 5701)", why, fail.c_str());
+	else
+		RNote("terrain: factor-2 grid: warmed after %s in %.1f ms (%u of %d levels drawn with the grid, %u tiles; ticket 5701)", why,
+		      QpcToMs(Qpc() - q0), levels, c5t::kMaxLodLevel + 1, drawn);
 }
 
 void Scene::writeTapAck(uint32_t loadSeq, uint32_t copySeq, int32_t result)
@@ -975,6 +1105,41 @@ void Scene::writeTapAck(uint32_t loadSeq, uint32_t copySeq, int32_t result)
 	InterlockedExchange((volatile LONG*)&tap->ackCopySeq, (LONG)copySeq);
 	MemoryBarrier();
 	InterlockedExchange((volatile LONG*)&tap->ackLoadSeq, (LONG)loadSeq);   // written last
+}
+
+// The farm producer as o.farmfields wants it: made, or dropped with its footprints; as it is already: nothing made. In init,
+// and at a load's field when the option changed for this load (ticket 5732; no device object hangs on it).
+void Scene::farmInit(const SceneOptions& o)
+{
+	if(o.farmfields && !m_farm)
+	{
+		m_farm.reset(new FarmFieldsProducer());
+		FarmFieldsOptions fo;
+		fo.removeTapFarm = !o.farmKeepTap;
+		fo.idsWaitMs = o.farmIdsWaitMs;
+		fo.threaded = o.farmThreaded;
+		{   // ticket 5670: [Extras] FixPillageAtOnce as the renderer's values in force give it (the start read until a live
+			// revision; a live change makes this producer again, Scene::applyLiveOptions), not once per process
+			const Vp64Opt::ExtraState pe = Vp64Opt::Extra(SrvLiveOptions::Render(nullptr, nullptr), Vp64Opt::kFixPillageAtOnce);
+			fo.pillageAtOnce = pe.on ? 1 : 0;
+			RNote("farmfields: [Extras] FixPillageAtOnce %s: a farm's fields %s (tickets 0891, 5670)", pe.on ? "on" : "off",
+			      pe.on ? "follow its pillaged state at once" : "keep the look the load made, as stock");
+		}
+		m_farm->setOptions(fo);
+		m_farm->loadFarmTypesFrom(o.install, ModFolders());   // farm_types.xml on the producer's worker
+		if(!m_sectionName.empty())
+			m_farm->setPointSection(m_sectionName);   // ticket 0657
+		RNote("terrain scene: render_farmfields=1: the server lays out the farm fields (the tap's farm records %s)",
+		      o.farmKeepTap ? "kept" : "dropped");
+	}
+	else if(!o.farmfields)
+	{
+		m_farm.reset();
+		if(CutOverlaySlot().active())
+			CutOverlaySlot().set(nullptr);   // ticket 4853: no footprints of the server's own
+		m_farmCutSeen = 0;
+		RNote("terrain scene: render_farmfields=0: the decal tap's farm fields as they are");
+	}
 }
 
 // The tap block: a READY copy of a load not acknowledged yet is opened, checked, copied, closed and acknowledged
@@ -1113,6 +1278,11 @@ void Scene::tapPoll()
 	m_haveGrid = true;
 	m_wonderDirty = m_wonderOn;   // ticket 5512: the corner heights from the new field
 	m_fieldLoadSeq = tb.loadSeq;
+	if(m_nextLoad && m_nextLoad(m_opt))   // ticket 5732: the options that count from this load, before anything reads the field
+	{
+		farmInit(m_opt);
+		m_farmRejoin = m_farmRejoin || !m_opt.farmfields;   // paid by farmRejoinStep
+	}
 	applyField(wantTilePlots());
 }
 
@@ -1128,7 +1298,12 @@ void Scene::resetPollSplit()   // ticket 5226
 	for(double& v : m_pollMs)
 		v = 0;
 	if(m_models)
-		m_models->resetPollSplit();
+	{
+		if(m_modelsJob.inFlight())
+			m_modelsResetOwed = true;   // ticket 5708: applied after the job's join (the job's own poll split goes with it)
+		else
+			m_models->resetPollSplit();
+	}
 }
 
 void Scene::modelsPollSplitText(char* out, size_t n) const   // ticket 5226
@@ -1136,7 +1311,7 @@ void Scene::modelsPollSplitText(char* out, size_t n) const   // ticket 5226
 	if(!n)
 		return;
 	out[0] = 0;
-	if(m_models)
+	if(m_models && !m_modelsJob.inFlight())   // ticket 5708: nothing while the poll's job owns the module (log only)
 		m_models->pollSplitText(out, n);
 }
 
@@ -1145,7 +1320,7 @@ void Scene::modelsFrameSplitText(double stageMs, char* out, size_t n) const   //
 	if(!n)
 		return;
 	out[0] = 0;
-	if(m_models)
+	if(m_models && !m_modelsJob.inFlight())   // ticket 5708: nothing while the poll's job owns the module (log only)
 		m_models->frameSplitText(stageMs, out, n);
 }
 
@@ -1174,7 +1349,11 @@ void Scene::poll()
 		// epic 0040, issue 4753: a readiness lost between frames clears the unit bit at once; the loss bound (D125's step)
 		if(m_unitsMode)
 			m_unitsMode->onPoll(m_units->ready(), Qpc());
+		unitsLiveStep();   // ticket 5730: nothing without a switch
+		if(m_units->takeOpened())   // ticket 5801: what was read for a switch is in force: a frame with it
+			m_dirty = true;
 	}
+	overlaysPoll();   // ticket 5801: nothing without a switch
 	lap.mark(kPpUnits);
 	if(!m_hdr)
 	{
@@ -1188,7 +1367,7 @@ void Scene::poll()
 		forestDecalPoll();
 		roadsDecalPoll();  // ticket 4934 (before the farm: roads -> farm -> forest)
 		farmDecalPoll();   // epic 0528, ticket 4852
-		if(m_models && m_models->poll(Qpc()))   // ticket 4875: the layer's open (the player's frames come by loadImage)
+		if(m_models && modelsJoined()->poll(Qpc()))   // ticket 4875: the layer's open (the player's frames come by loadImage)
 			m_dirty = true;
 		if(m_rInit && m_res && m_res->takeVisibleChanged())
 			m_dirty = true;
@@ -1223,10 +1402,12 @@ void Scene::poll()
 	lap.mark(kPpFarm);
 	if(m_models)       // epic 0561, ticket 4875: the model tap for this EXE, the identity set, the model bits
 	{
+		joinModelsJob(ModelsPollJob::kAtFork, true);   // ticket 5708: a job of an earlier pass still in flight
 		wonderWorldPoll();   // ticket 5512: nothing with WonderPlacement off
+		wonderGroundPoll();  // ticket 5885: the moved wonders' painted ground (nothing with WonderPlacement never on)
+		wonderCutPoll();     // ticket 5887: and their tree clearing (nothing with WonderPlacement never on)
 		m_models->setExePid(exePid());
-		if(m_models->poll(Qpc()))
-			m_dirty = true;
+		modelsPollStep();    // ticket 5708: inline, or forked as the poll's job
 	}
 	lap.mark(kPpModels);
 	if(!m_rInit)
@@ -1267,6 +1448,7 @@ bool Scene::decide(SceneFrame& out)
 	const bool got = SnapCamera(m_hdr, c);
 	const int64_t pc = InterlockedCompareExchange64(&VPSHELL_CAMERA(m_hdr)->presentCount, 0, 0);
 	int st = TS_NO_CAMERA;
+	m_notMapStamp = -1;
 	if(got)
 	{
 		if(c.seq != m_lastCamSeq)
@@ -1280,7 +1462,13 @@ bool Scene::decide(SceneFrame& out)
 		if(lag > m_opt.staleFrames)
 			st = TS_STALE;
 		else if(c.status != VPCAM_OK)
+		{
 			st = TS_HIDDEN;
+			// ticket 5806: the strategic view over the map whose field and camera we hold (not another load's)
+			if(c.status == VPCAM_NOT_MAP && m_haveCam && m_haveField && c.gridValid == 1 && c.gridSeq == m_cam.gridSeq &&
+			   (!m_fieldLoadSeq || c.gridSeq == m_fieldLoadSeq))
+				m_notMapStamp = c.frameStamp;
+		}
 		else if(!ServerConsistent(c, rot, trans, wrapErr))
 		{
 			st = TS_SRV_INCONSISTENT;
@@ -1331,6 +1519,11 @@ bool Scene::decide(SceneFrame& out)
 	}
 	if(st != TS_OK)
 		return false;
+	unseenLine();
+	// ticket 5708: a redraw of the camera already drawn is decided by m_dirty, which the model poll's job may still set: join
+	// it first (a new camera is drawn whatever m_dirty says, so its pass does not wait here)
+	if(m_cam.frameStamp == m_lastDrawnStamp && !m_dirty && m_modelsJob.inFlight())
+		joinModelsJob(ModelsPollJob::kAtDecide, true);
 	if(m_cam.frameStamp == m_lastDrawnStamp && !m_dirty)
 		return false;
 	{   // issue 3954: the fog holds the frame until it can be drawn; never a game frame without it (srv_fow_scene.h admit)
@@ -1358,7 +1551,42 @@ static srvunits::UnitsCamera UnitsCameraOf(const SceneFrame& f)
 	uc.wrapPeriod = f.cam.wrapPeriod;
 	uc.frameId = f.frameId;
 	uc.nowMs = f.nowMs;
+	// ticket 5819: a leader's screen; in a network game the EXE does not hold the game behind it: there nothing stands
+	uc.noWorld = (f.cam.flags & VPCAM_FLAG_NO_WORLD) != 0 && !SrvLiveOptions::RenderNetworkGame();
 	return uc;
+}
+
+bool Scene::closeUnseen(double nowMs)
+{
+	if(m_notMapStamp <= (std::max)(m_lastDrawnStamp, m_unseenStamp) || !m_units || !m_haveGrid || !m_units->fightWaits())
+		return false;
+	SceneFrame f;
+	f.cam = m_cam;
+	f.cam.flags &= ~VPCAM_FLAG_NO_WORLD;   // ticket 5819: the last map camera may be a leader's screen's
+	f.frameId = m_notMapStamp;
+	f.nowMs = nowMs;
+	const int64_t t0 = Qpc();
+	handFog();
+	if(!m_units->closeUnseen(UnitsCameraOf(f), &m_grid))
+		return false;
+	const double ms = QpcToMs(Qpc() - t0);
+	if(!m_unseenN++)
+		m_unseenFirst = f.frameId;
+	m_unseenStamp = f.frameId;
+	m_unseenMs += ms;
+	m_unseenMaxMs = (std::max)(m_unseenMaxMs, ms);
+	return true;
+}
+
+// the stretch's one line, when the map is back
+void Scene::unseenLine()
+{
+	if(!m_unseenN)
+		return;
+	RNote("units: the strategic view with a fight open: %lld frames closed without a picture (%lld-%lld), %.2f ms each, at most %.2f (ticket 5806)",
+	      (long long)m_unseenN, (long long)m_unseenFirst, (long long)m_unseenStamp, m_unseenMs / (double)m_unseenN, m_unseenMaxMs);
+	m_unseenN = 0;
+	m_unseenMs = m_unseenMaxMs = 0;
 }
 
 c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
@@ -1378,6 +1606,7 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	}
 	if(!m_unitsForked)
 		forkFrameJobs(f);
+	m_unitsOurs = unitsFrameIsOurs(f.frameId);   // ticket 5730: one answer for the frame's reflection, scene pass and particles
 	struct JoinAtEnd
 	{
 		Scene& s;
@@ -1404,6 +1633,7 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 		memcpy(vi.proj, f.cam.proj, sizeof(vi.proj));
 		vi.width = w;
 		vi.height = h;
+		vi.readQpc = f.cam.readQpc;   // ticket 5831
 		// the tap's budget as before (2 ms); the residency's from render_bake_budget_ms (shell_server's --bake-pump-ms)
 		vppacing::StageScope pace(vppacing::kStPreDraw, &Qpc);   // ticket 0688: the pre-draw bakes and copies
 		src->beforeDraw(ctx, *m_r, vi, m_res ? m_res->budgetMs() : 2.0);
@@ -1417,6 +1647,8 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	c5t::Options op;
 	op.pass = m_opt.pass;
 	op.tessFactor = (float)m_opt.tess;
+	op.lodSubdiv = m_opt.lodSubdiv;   // ticket 5676: the player's BicubicTerrainTessSubdiv (server.exe), else 2
+	op.factor2Grid = m_opt.factor2Grid;   // ticket 5701: [Renderer] TerrainFactor2Grid (the record ahead's T copies op)
 	op.tileD4 = (uint32_t)m_opt.tileD4;
 	// issue 0191: the EXE's LOD (c5r::terrain kLodExe, the default) scales by the EXE's back-buffer width [0x301056C]: the
 	// camera block's viewport width (D3DVIEWPORT9 0x2DD1FB8, back-buffer pixels) [I that the two are equal], else the target's
@@ -1661,6 +1893,29 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	if(m_raOn)
 		recordAhead(rtv, dsv, w, h, f, cam, op);
 	const bool unitsBegun = unitShadowStep(ctx, f, op);
+	// ticket 5547 (5529's module, landmarks/srv_wonder_shadow.h; research/05 wonder-placement.md 7.10): [Extras]
+	// WonderPlacement's moved wonders take their shadow along (the stock spot's subtracted, the moved spot's added, by the
+	// EXE's own mask and resample programs) on the map the units' step left for the terrain and the water. Only while the
+	// extra is in effect (m_wonderOn: a live switch-off stops it at once, the layer's session jobs stay unused); the layer
+	// hands no map when no moved wonder reaches the slot's map, at quality 0, or after a refusal (logged there, LOUD, once
+	// per reason). recordTerrain predicts the same call. The model tap's poll may be a frame job in flight here (ticket 5708)
+	// and adds to the jobs this step reads: joined first, as the drawing pass's first use of the module (kAtBegin: this frame
+	// takes the poll's "changed"); with the extra off the join stays at beginFrame below
+	if(m_wonderOn && m_models && m_lastShHave && op.shadow.srv)
+	{
+		const ShadowFrame& wsf = m_shFrame;
+		std::string wsWhy;
+		ID3D11ShaderResourceView* ws =
+		    modelsJoined(ModelsPollJob::kAtBegin)->wonderShadow(ctx, op.shadow.srv, wsf.quality, wsf.rawWidth, wsf.rawHeight,
+		                                                        wsf.matrices[0], f.cam.wrapPeriod, wsWhy);
+		(void)wsWhy;   // a refusal is logged by the layer itself (LOUD, once per reason) and counted on the models line
+		if(ws)
+		{
+			op.shadow.srv = ws;
+			m_lastShadow.srv = ws;
+			WaterSceneShadow(&m_water, ws, op.shadow.strength, op.shadow.matrix);
+		}
+	}
 	vppacing::PassMark(vppacing::kStTerrain, &Qpc);
 	// ticket 5554 (W6): T joined at the terrain's place (a join that would wait records E first, W4); its hand-back counted
 	raJoin(kSceneListT, {&m_raJobE}, true);
@@ -1700,6 +1955,18 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 		return ds;
 	}
 	m_lastDrawError.clear();
+	// ticket 5701: with the key on, one line each time the frames change between the grid and the tessellated draw (the
+	// first frame after a field or a switch included): the proof in a log that the frames themselves use the grid
+	if(m_opt.factor2Grid)
+	{
+		const int g = fs.factor2Grid ? 1 : 0;
+		if(g != m_gridFrameLogged)
+			RNote("terrain: factor-2 grid: frame %lld drawn %s (TessFactor %.2f, LOD level %d, %u tiles; ticket 5701)", (long long)f.frameId,
+			      g ? "with the grid" : "tessellated (the grid takes TessFactor 2 only)", fs.tessFactorUsed, fs.lodLevel, fs.tilesDrawn);
+		m_gridFrameLogged = g;
+	}
+	else
+		m_gridFrameLogged = -1;
 	// ticket 5553 (design 3 step 0, W1): M's record point, after T's place (the terrain's execute and its timing brackets):
 	// the arc to the trees on M's own context with the Options as the shadow step left them (row M12) and the record point's
 	// values; executed at the middle's place below. Ticket 5554 (W1): forked here as M's job (after T's join and the terrain's
@@ -1710,7 +1977,7 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	// epic 0375, issue 4455 (decision 7 (c)): the units' frame (lists and plans) before the water; with render_units_passes=1
 	// their reflection pass is drawn by the water scene's models hook into t4 with 0382's reflection camera (the EXE's
 	// 0xDA1990 / 0xDA1A90, view-projection 0xDA1890 = WaterFrame 0x160: water-system.md 13.6; unit-server-scene.md 7)
-	if(m_units && !unitsBegun)   // ticket 4785: begun before the terrain when the units cast into the shadow map
+	if(m_units && !m_unitsParked && !unitsBegun)   // ticket 4785: begun before the terrain when the units cast into the shadow map
 	{
 		// issue 4463: other teams' units only on plots the active team sees (the EXE's drawn set, unit-server-scene.md 3.2);
 		// no fog states (render_fow=0): no filter, said once by the unit scene. Ticket 0711 (J1): the plot states and table
@@ -1748,7 +2015,9 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 			memcpy(mc.fowAnim, op.fow.anim, sizeof(mc.fowAnim));
 		}
 		mc.wrapPeriod = f.cam.wrapPeriod;   // ticket 0652: the wrap copies of the tapped records (city-renderer.md 17)
-		m_models->beginFrame(m_hdr ? f.cam.frameStamp : 0);
+		// ticket 5708: the model poll's job joined here, the module's first use in the drawing pass (its wait is in the models
+		// stage); the stages above ran while it did
+		modelsJoined(ModelsPollJob::kAtBegin)->beginFrame(m_hdr ? f.cam.frameStamp : 0);
 	}
 	vppacing::PassMark(vppacing::kStWater, &Qpc);   // ticket 0688 (the ice with it)
 	if(waterDraws)
@@ -1785,7 +2054,7 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 					a += rc.view[i * 4 + 3] * rc.proj[3 * 4 + j];
 					vp[i * 4 + j] = a;
 				}
-			if(s.m_units && s.m_opt.unitsOpt.passes)
+			if(s.m_units && s.m_unitsOurs && s.m_opt.unitsOpt.passes)   // ticket 5730: m_unitsOurs
 				s.m_units->drawReflection(c, r, d, rc.width, vp);   // failures are counted and LOUD by the unit scene
 			// epic 0561, ticket 4875: the cities and landmarks the compositor dropped from the reflection target (their
 			// own records carry the EXE's reflection camera in VS cb1); depth decides against the units' reflection
@@ -1794,12 +2063,12 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 				srvmodels::FrameTextures ft = s.modelsFrameTextures();
 				memcpy(ft.viewProj, vp, sizeof(ft.viewProj));   // ticket 4882: the reflection camera (the EXE's 0xDA1890)
 				ft.haveViewProj = true;
-				s.m_models->drawReflection(c, r, d, rc.width, rc.height, ft);
+				s.modelsJoined()->drawReflection(c, r, d, rc.width, rc.height, ft);   // ticket 5708: joined at beginFrame
 			}
 			*n = 0;
 			return c5r::Status::Ok();
 		};
-		WaterSceneReflectionModels(&m_water, ((m_units && m_opt.unitsOpt.passes) || m_models) ? reflUnits : nullptr, this);
+		WaterSceneReflectionModels(&m_water, ((m_units && m_unitsOurs && m_opt.unitsOpt.passes) || m_models) ? reflUnits : nullptr, this);
 		m_water.draw(ctx, rtv, dsv, cam, &wfs);
 		WaterSceneReflectionModels(&m_water, nullptr, nullptr);
 		WaterSceneReflection(&m_water, nullptr, nullptr);
@@ -1808,9 +2077,9 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	// issue 4308: no water drawn (or it failed before its place): the ice after the terrain, before the cloud planes
 	if(m_iceWanted && !m_iceDrawnFrame)
 		IceHook(this, ctx, rtv, dsv);
-	vppacing::PassMark(vppacing::kStDraw, &Qpc);   // ticket 0688: the arc, the extras, the path's depth
+	vppacing::PassMark(vppacing::kStDraw, &Qpc);   // ticket 0688: the extras, the path's depth (ticket 5804: no longer the arc)
 	raJoin(kSceneListM, {&m_raJobE}, true);   // ticket 5554 (W6): M joined at the middle's place (W4: E recorded first if queued)
-	const bool midListed = raTake(kSceneListM, f.frameId, "the arc to the trees");   // ticket 0753 (step 2): as recorded
+	const bool midListed = raTake(kSceneListM, f.frameId, kRaWhat[kSceneListM]);   // ticket 0753 (step 2): as recorded
 	if(midListed)
 	{
 		const int64_t q0 = Qpc();
@@ -1821,12 +2090,10 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	}
 	else
 	{
-		// ticket 0199 part 2: the ranged-attack arc after the water and the ice, before the trees and the units (stock's pass
-		// B: after Terrain, Waves and the 0x20 system, before Forest 0x80, City and Unit; arrows-and-movement-path.md 1.7),
-		// into the same colour and depth; a failure is LOUD and counted, the frame stands
-		if(arcDraw(ctx, rtv, dsv, w, h, f))
-			m_dirty = true;   // ticket 5553 (S1): the arc's request, by value
-		// epic 0454, ticket 4938: the extras on the ground, after the arc and before the trees, the cities and the units (so
+		// Ticket 5804 (live-options.md 6.15): the ranged-attack arc is no longer drawn here (0199's place, before the trees and
+		// the units) but at the start of the draw stage's end (drawEnd, list E), after the units: its depth pre-pass hid every
+		// tree, building and figure drawn after it and behind it.
+		// epic 0454, ticket 4938: the extras on the ground, before the trees, the cities and the units (so
 		// that those stand on them), into the same colour and depth; nothing without an extra in effect. Ticket 5554 (W5): in a
 		// draw that recorded, the record point's fog view (E's job may own the fog scene here; the same values, row M6)
 		extrasDraw(ctx, rtv, dsv, w, h, f, fogViewHere("FowScene::view (the middle's place)"));
@@ -1853,26 +2120,30 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	// world pass B: Forest 0x80, then City, then Unit; arrows-and-movement-path.md 1.7), with the server's own fog (PS t7,
 	// t8); failures are counted and LOUD by the module, the frame stands
 	if(m_models)
-		m_models->drawScene(ctx, rtv, dsv, w, h, modelsFrameTextures());
+		modelsJoined()->drawScene(ctx, rtv, dsv, w, h, modelsFrameTextures());   // ticket 5708: joined at beginFrame
 	// epic 0375, issue 4454: the units' scene pass after the water and the ice, before the cloud planes (stock draws models
 	// before them, fog-of-war.md 5.4; unit-server-scene.md 7), into the sink's colour and depth; failures are counted and
 	// LOUD by the unit scene, the frame stands
 	vppacing::PassMark(vppacing::kStUnits, &Qpc);   // ticket 0688
-	if(m_units)
+	if(m_units && !m_unitsParked)
 	{
-		m_units->drawScene(ctx, rtv, dsv, w, h, UnitsCameraOf(f), m_haveGrid ? &m_grid : nullptr);
+		if(m_unitsOurs)
+			m_units->drawScene(ctx, rtv, dsv, w, h, UnitsCameraOf(f), m_haveGrid ? &m_grid : nullptr);
+		else
+			m_units->skipScene();   // ticket 5730: the EXE draws this frame's units
 		unitsFrameDone();   // epic 0040, issue 4753: the mode word's unit bit from this frame's readiness
 	}
+	unitsHandFrameDone();   // ticket 5730
 	// ticket 4790 (route S stage B, E5; render_particles, default 0, D255): the Fork particles of the particle-only
 	// VisEffects after the units' pass and before the cloud planes (stock draws them after the units), the three wrap
 	// copies sorted together; failures are LOUD once and turn the route off for the load, the frame stands. Off: no call
 	// ticket 4989: also while an attached unit extra draws its own particles (AircraftDamageSmoke; off: no call, as before)
-	if(m_units && (m_opt.unitsOpt.particles || m_units->extraParticles()))
+	if(m_units && m_unitsOurs && (m_opt.unitsOpt.particles || m_units->extraParticles()))
 		m_units->drawParticles(ctx, rtv, dsv, w, h, UnitsCameraOf(f));
-	vppacing::PassMark(vppacing::kStDraw, &Qpc);   // ticket 0688: the cloud planes, the path
+	vppacing::PassMark(vppacing::kStDraw, &Qpc);   // ticket 0688: the cloud planes, the path (ticket 5804: the arc before them)
 	if(m_models)   // ticket 4875: the model bits from this frame's readiness (srv_models_mode.h)
-		m_models->frameDone(Qpc());
-	drawEnd(ctx, rtv, dsv, w, h, f);   // the cloud planes and the path (ticket 0753: recorded ahead or drawn here)
+		modelsJoined()->frameDone(Qpc());
+	drawEnd(ctx, rtv, dsv, w, h, f);   // the arc, the cloud planes and the path (ticket 0753: recorded ahead or drawn here)
 	m_lastStats = fs;
 	if(m_lastShHave && op.shadow.srv)   // issue 4308
 	{
@@ -1963,11 +2234,13 @@ void Scene::secondLine(char* out, size_t n)
 		const c5r::terrain::FrameStats& t = m_lastStats;
 		const c5r::bake::ResidencyStats* s = m_res ? m_res->stats() : nullptr;
 		RLog("near 1s: on=%d held256=%u held512=%u drawn256=%u drawn512=%u free256=%u free512=%u tex=%u mb=%.1f upres=%lld "
-		     "short=%lld bake_failed=%lld cam_moving_frames=%lld cam_settled_frames=%lld | t0 bc1=%u n256=%u n512=%u list_bc1=%d "
+		     "upres_hinted=%lld upres_listed=%lld upres_fresh=%lld short=%lld bake_failed=%lld cam_moving_frames=%lld cam_settled_frames=%lld | t0 bc1=%u n256=%u n512=%u list_bc1=%d "
 		     "list_n256=%d list_n512=%d list_nocache=%d",
 		     m_res && m_res->nearOn() ? 1 : 0, s ? s->nearHeld256 : 0u, s ? s->nearHeld512 : 0u, s ? s->nearDrawn256 : 0u,
 		     s ? s->nearDrawn512 : 0u, s ? s->nearFree256 : 0u, s ? s->nearFree512 : 0u, s ? s->nearTextures : 0u,
-		     s ? s->nearBytes / 1048576.0 : 0.0, s ? (long long)s->nearUpres : 0LL, s ? (long long)s->nearShort : 0LL,
+		     s ? s->nearBytes / 1048576.0 : 0.0, s ? (long long)s->nearUpres : 0LL,
+		     s ? (long long)s->nearUpresHinted : 0LL, s ? (long long)s->nearUpresListed : 0LL,   // ticket 5884
+		     s ? (long long)s->nearUpresFresh : 0LL, s ? (long long)s->nearShort : 0LL,
 		     s ? (long long)s->nearBakeFailures : 0LL, m_res ? (long long)m_res->movingFrames() : 0LL,
 		     m_res ? (long long)m_res->settledFrames() : 0LL, t.drawnKind[1], t.drawnKind[2], t.drawnKind[3],
 		     t.listCounted ? (int)t.listKind[1] : -1, t.listCounted ? (int)t.listKind[2] : -1,
@@ -2048,7 +2321,15 @@ void Scene::secondLine(char* out, size_t n)
 		m_units->secondLine(ul, sizeof(ul));
 		if(m_unitsMode)   // epic 0040, issue 4753: bit= and the loss counters
 			m_unitsMode->appendLine(ul, sizeof(ul));
+		unitsHandText(ul, sizeof(ul));   // ticket 5730: nothing without a switch
 		RLog("%s", ul);
+	}
+	if(m_models)   // ticket 5708: the model poll's job joined before the module's lines; its own line
+	{
+		joinModelsJob(ModelsPollJob::kAtLine, true);
+		if(m_modelsJob.sec.forks || m_modelsJob.sec.joins)
+			RLog("models job 1s: %s", ModelsPollJob::line(m_modelsJob.sec).c_str());
+		m_modelsJob.sec = ModelsPollJob::Counts();
 	}
 	if(m_models && m_models->on())   // epic 0561, ticket 4875: a line of its own
 	{
@@ -2139,8 +2420,15 @@ void Scene::totalsLine(char* out, size_t n)
 		{
 			char ml[1024] = "units mode totals:";
 			m_unitsMode->appendLine(ml, sizeof(ml));
+			unitsHandText(ml, sizeof(ml));   // ticket 5730
 			RNote("%s", ml);
 		}
+	}
+	if(m_models)   // ticket 5708
+	{
+		joinModelsJob(ModelsPollJob::kAtLine, false);
+		if(m_modelsJob.total.forks)
+			RNote("totals models job: %s", ModelsPollJob::line(m_modelsJob.total).c_str());
 	}
 	if(m_models && m_models->on())   // epic 0561, ticket 4875
 	{
@@ -2191,6 +2479,18 @@ void Scene::totalsLine(char* out, size_t n)
 	if(m_fieldCap.on())   // ticket 5175: [Extras] FixFieldsOverRoads, a line of its own
 		RNote("field cap totals: sets=%lld sets_capped=%lld fields_capped=%llu last_fields=%u", (long long)m_fieldCap.sets(),
 		      (long long)m_fieldCap.setsCapped(), (unsigned long long)m_fieldCap.fieldsCapped(), m_fieldCap.last().capped);
+	if(m_wground.sets() || m_wgroundSeen)   // ticket 5885: only once a moved wonder's ground was looked for
+		RNote("wonder ground totals: sets=%lld moved=%llu left=%llu last_moves=%u last_matched=%u last_moved=%u last_left=%u changes=%lld "
+		      "rects=%lld snapshot=%llu",
+		      (long long)m_wground.sets(), (unsigned long long)m_wground.movedTotal(), (unsigned long long)m_wground.leftTotal(),
+		      m_wground.last().moves, m_wground.last().movesMatched, m_wground.last().moved, m_wground.last().left,
+		      (long long)m_wgroundChanges, (long long)m_wgroundTiles, (unsigned long long)m_wgroundSeen);
+	if(m_wcutBuilds || m_wcutSet)   // ticket 5887: only once a moved wonder's tree cut was built
+		RNote("wonder cut totals: builds=%lld sets=%lld census=%lld in_force=%d last_moves=%u last_with_cut=%u last_stock=%llu "
+		      "last_clear=%llu last_kept=%llu last_add=%llu last_refused=%u",
+		      (long long)m_wcutBuilds, (long long)m_wcutSets, (long long)m_wcutCensus, m_wcutSet ? 1 : 0, m_wcutLast.moves,
+		      m_wcutLast.withCut, (unsigned long long)m_wcutLast.stockCells, (unsigned long long)m_wcutLast.clearCells,
+		      (unsigned long long)m_wcutLast.keptCells, (unsigned long long)m_wcutLast.addCells, m_wcutLast.badTriangles);
 	if(m_roads)   // ticket 4934: a line of its own
 	{
 		char rl[1024];
@@ -2340,7 +2640,12 @@ void Scene::overlayPoll()
 void Scene::idle(ID3D11DeviceContext* ctx, double budgetMs)
 {
 	if(m_models)   // epic 0561, ticket 4875: more library files made drawable (the identity set grows with them)
-		m_models->idle(budgetMs);
+	{
+		if(m_modelsIdleTaken)
+			m_modelsIdleTaken = false;   // ticket 5708: the poll's job of this pass runs it, after the poll as here
+		else
+			modelsJoined(ModelsPollJob::kAtIdle)->idle(budgetMs);
+	}
 	if(!m_res || !m_rInit)
 		return;
 	m_res->prepareHeld(ctx, *m_r);   // ticket 0424: the visible set of a frame the fog holds (no per-frame budget)
@@ -2687,12 +2992,42 @@ void Scene::forestDecalPoll()
 	m_dirty = true;
 }
 
+// Ticket 5732 (live-options.md 6.5): a load took the farm producer away. The load's decal set comes before its field, so it
+// was joined while the producer was still there, and a field of the last one's size keeps every tile whose heights are the
+// same with its bake: the server's fields would stay in both until the game's next set. So, once: the set joined again as
+// the scene is now, and every tile raised. Not before the set of the newest load is there (an older one's would end the
+// bake-ahead's wait for it; decalPoll joins that set, but its changes name the game's own decals only) and not while the
+// roads hold it. The debt is the tiles', not the game's: it outlives a load broken off or a change back to 1.
+void Scene::farmRejoinStep()
+{
+	if(!m_farmRejoin || !m_res || !m_res->fieldReady())
+		return;
+	const std::shared_ptr<const c5r::decal::DecalSet> cur = m_decalReader ? m_decalReader->current() : nullptr;
+	if(!cur || cur->loadSeq != m_fieldLoadSeq || roadsHoldTap(cur))
+		return;
+	m_farmRejoin = false;
+	std::string why;
+	if(!m_res->setDecals(composedDecals(cur), why))
+	{
+		decalFail(why);   // as decalPoll's refusal
+		return;
+	}
+	DecalChange c;
+	c.generation = c.previousGeneration = cur->generation;
+	c.all = true;
+	m_res->decalChanges(std::vector<DecalChange>(1, c), QpcToMs(Qpc()));   // waits with a set whose textures still load
+	RNote("farmfields: the producer went with load %u: decal set generation %u joined again without it, every tile baked again "
+	      "(ticket 5732)", m_fieldLoadSeq, cur->generation);
+	m_dirty = true;
+}
+
 // epic 0528, ticket 4852 (farm-fields-layout.md 13): the farm producer's step (ids, farm_types.xml, a finished
 // production from its worker, a new input to it), then as forestDecalPoll: the composed set to the residency, then the
 // change in the producer's band (kFarmDecalGenBase + n). A production that changed the decals without a change to send
 // (the first one of a load before the residency has a field) still hands the residency the composed set.
 void Scene::farmDecalPoll()
 {
+	farmRejoinStep();
 	if(!m_farm)
 		return;
 	const bool changed = m_farm->refresh();
@@ -3371,8 +3706,67 @@ void ModelsFatalStep(Scene& s, void (*fatal)(int code, const char* why), bool& d
 		RNote("models: %s; no fatal hook (HostConfig::fatal): the server draws on without its models", why.c_str());
 }
 
+// ---- ticket 5708: the model module's poll as a frame job (srv_models_poll_job.h; research/08-performance/
+// server-models-frame-cost.md 6.2) ----
+// The poll's step of Scene::poll. Inline (as before 5708) unless the host allowed a job for this poll and the pool has a
+// worker: then the module's poll (and, in a prepare pass whose loop calls idle next, the module's library preparation with
+// the loop's budget: Scene::idle skips it once) is forked, with one clock value (R1), and the render thread goes on. The job
+// is joined before any other call into the module (modelsJoined, the decide of a redraw, the 1 s lines, the next poll).
+void Scene::modelsPollStep()
+{
+	const bool job = m_modelsJobAllowed && m_jobs && m_jobs->workers() > 0;
+	const bool idleCall = m_modelsJobIdleCall;
+	const double idleMs = m_modelsJobIdleBudgetMs;
+	m_modelsJobAllowed = m_modelsJobIdleCall = false;   // for this poll only (the host sets them before each one)
+	m_modelsJobIdleBudgetMs = 0;
+	if(!job)
+	{
+		if(m_models->poll(Qpc()))
+			m_dirty = true;
+		return;
+	}
+	srvmodels::ModelsScene* m = m_models.get();
+	const int64_t qpc = Qpc();
+	m_modelsIdleTaken = idleCall;
+	if(!m_modelsJobSaid)
+	{
+		m_modelsJobSaid = true;
+		RNote("models: the model tap's poll runs as a frame job (render_models_poll_job, ticket 5708): forked in the polls, joined "
+		      "before the module's first use in the drawing pass (beginFrame); %d pool worker%s",
+		      m_jobs->workers(), m_jobs->workers() == 1 ? "" : "s");
+	}
+	m_modelsJob.fork(*m_jobs, [m, qpc, idleCall, idleMs]() {
+		const bool changed = m->poll(qpc);
+		if(idleCall)
+			m->idle(idleMs);   // Scene::idle's call of this pass, after the poll as there
+		return changed;
+	});
+}
+
+bool Scene::joinModelsJob(int site, bool rethrow)
+{
+	if(!m_jobs || !m_modelsJob.inFlight())
+		return false;
+	const ModelsPollJob::Joined j = m_modelsJob.join(*m_jobs, site);
+	// the poll's "changed" asks for a frame, as the inline poll's m_dirty did before decide; joined at beginFrame it is taken
+	// by the frame being drawn (draw() cleared m_dirty before its record point; set now it would ask for one more frame)
+	if(j.changed && site != ModelsPollJob::kAtBegin)
+		m_dirty = true;
+	if(m_models)
+	{
+		if(m_modelsResetOwed)
+			m_models->resetPollSplit();
+		m_modelsFailWhy.clear();
+		m_modelsFailedAtJoin = m_models->failed(m_modelsFailWhy);
+	}
+	m_modelsResetOwed = false;
+	if(j.failed && rethrow)
+		throw std::runtime_error("ticket 5708: the model tap's poll (frame job) threw: " + j.why);
+	return true;
+}
+
 // ---- epic 0561, ticket 4875: the model module (landmarks/srv_models_scene.h) ----
-bool Scene::configureModels(const srvmodels::ModelsOptions& o, std::string& why)
+bool Scene::configureModels(const srvmodels::ModelsOptions& o, std::string& why, bool live)
 {
 	// ticket 5512: WonderPlacement needs the server's cities (the EXE's own wonder draws cannot be moved)
 	const bool wonders = o.wonderPlacement && o.cities && o.source == srvmodels::kModelsSourceExe;
@@ -3384,15 +3778,18 @@ bool Scene::configureModels(const srvmodels::ModelsOptions& o, std::string& why)
 		m_wonderOn = wonders;
 		m_wonderDirty = wonders;
 		if(!wonders && m_models)
-			m_models->setWonderWorld(nullptr);
+			modelsJoined()->setWonderWorld(nullptr);   // ticket 5708: after the poll's job
 	}
 	if(!o.any())
 	{
-		if(m_models)
-			m_models->configure(o);   // off: no reader, no writes
+		if(m_models && live)
+			modelsJoined()->configureLive(o, Qpc());   // ticket 5728: handed over to the EXE first, then no reader work
+		else if(m_models)
+			modelsJoined()->configure(o);   // off: no reader, no writes
 		return true;
 	}
-	if(!m_models)
+	const bool made = !m_models;
+	if(made)
 	{
 		m_models = srvmodels::MakeModelsScene();
 		if(!m_models)
@@ -3402,13 +3799,24 @@ bool Scene::configureModels(const srvmodels::ModelsOptions& o, std::string& why)
 			return false;
 		}
 	}
+	joinModelsJob(ModelsPollJob::kAtOther, true);   // ticket 5708: the module is configured below
 	srvmodels::ModelsOptions mo = o;
 	if(mo.looseRoots.empty() && !mo.install.empty())
 		mo.looseRoots = ModFolders();   // the mods' art above the install, as the decals' names (srv_residency_source.h)
-	m_models->configure(mo);
-	m_models->attachMode(m_hdr ? VPSHELL_MODE(m_hdr) : nullptr);
-	if(m_dev)
-		m_models->setDevice(m_dev);
+	// ticket 5728: in a running game the module keeps what it has made (the renderer too: ticket 5706's fault was one made
+	// again) and hands the classes that changed over; one made now starts with both classes off and takes the same route
+	if(!live || made)
+	{
+		srvmodels::ModelsOptions first = mo;
+		if(live)
+			first.cities = first.landmarks = false;
+		m_models->configure(first);
+		m_models->attachMode(m_hdr ? VPSHELL_MODE(m_hdr) : nullptr);
+		if(m_dev)
+			m_models->setDevice(m_dev);
+	}
+	if(live)
+		m_models->configureLive(mo, Qpc());
 	RNote("models: render_cities=%d render_landmarks=%d render_models_source=%s (no_frame_ms=%.0f hold_ms=%.0f install_ms=%.0f%s)",
 	      o.cities ? 1 : 0, o.landmarks ? 1 : 0, o.source == srvmodels::kModelsSourceExe ? "exe" : "own", o.noFrameMs, o.holdMs,
 	      o.installMs, o.drawAll ? ", TEST KEY render_test_models_draw_all=1" : "");
@@ -3420,16 +3828,16 @@ bool Scene::configureModels(const srvmodels::ModelsOptions& o, std::string& why)
 
 void Scene::modelsFeed(const SrvFeed::Batch& b)
 {
-	if(!m_models)
-		return;
+	// ticket 5728: without the module (both options 0 since the start) the cities are kept all the same, for a switch to on
 	for(const SrvFeed::Event& e : b.events)
-		if(e.kind == SrvFeed::kLoadBegin)
+		if(e.kind == SrvFeed::kLoadBegin && m_models)
 		{
-			m_models->onLoadBegin(Qpc());
+			modelsJoined()->onLoadBegin(Qpc());   // ticket 5708: after the poll's job
 			m_dirty = true;
 		}
-	if(!m_wonderOn)
-		return;   // ticket 5512: nothing kept, nothing handed over with WonderPlacement off
+	// ticket 5512: nothing handed over with WonderPlacement off (Scene::wonderStep returns while m_wonderOn is false); ticket
+	// 5670: the cities are kept all the same, so that WonderPlacement switched on in a running game has the table a load
+	// with it on would have (they were dropped here before)
 	// ticket 5512: the cities by their plots, as the minimap keeps them (kinds 4-6 carry x, y since ticket 5203)
 	for(const SrvFeed::Event& e : b.events)
 	{
@@ -3438,6 +3846,9 @@ void Scene::modelsFeed(const SrvFeed::Batch& b)
 			m_wonderCities.clear();
 			m_wonderLoadSeq++;
 			m_wonderDirty = true;
+			m_wonderWorldLast.reset();   // ticket 5887: the old map's plots and clearing go with the load
+			if(m_wcutSet)
+				wonderCutDrop("a load");
 			continue;
 		}
 		if(e.kind != SrvFeed::kCityCreated && e.kind != SrvFeed::kCityCaptured && e.kind != SrvFeed::kCityDestroyed)
@@ -3518,6 +3929,8 @@ void Scene::wonderWorldPoll()
 		wd->cells[i].feature = recs[i].feature;
 		wd->cells[i].owner = recs[i].owner;
 		wd->cells[i].flags = recs[i].flags;
+		wd->cells[i].route = recs[i].route;               // ticket 5887: the clearing's plot rule
+		wd->cells[i].improvement = recs[i].improvement;
 	}
 	uint32_t noZ = 0;
 	wd->cities = m_wonderCities;
@@ -3543,7 +3956,188 @@ void Scene::wonderWorldPoll()
 		      (unsigned long long)wd->generation, wd->loadSeq, w, h, wd->wrapX ? 1 : 0, wd->cities.size(), noZ,
 		      (unsigned long long)m_wonderCityNoXY);
 	}
-	m_models->setWonderWorld(std::shared_ptr<const srvwonders::World>(wd));
+	m_wonderWorldLast = wd;   // ticket 5887: the clearing's plot rule reads the same table
+	modelsJoined()->setWonderWorld(std::shared_ptr<const srvwonders::World>(wd));   // ticket 5708: after the poll's job
+}
+
+// Ticket 5887 (5878's design A, the clearing; research/05 wonder-placement.md 7.10.13): the moved wonders' tree clearing. From
+// the model layer's snapshot (each move carries its stencil's triangles at the stock and at the moved rows) and the plot table
+// last handed over, srv_wonder_cut.h builds two masks: the cells at the new spots (added, bit 0x02) and the grown cells at the
+// stock spots on bare plots (cleared from the EXE's grid); CutOverlaySlot() takes a new pair only when its hash moved, and the
+// forest rebuilds its trees on the overlay's generation. A snapshot without a stencil (the extra off in a running game, the
+// names not read yet, every wonder gone) drops the pair. Nothing at all while the extra was never on: no snapshot, no table.
+void Scene::wonderCutDrop(const char* why)
+{
+	if(CutOverlaySlot().wondersActive())
+		CutOverlaySlot().setWonders(nullptr, nullptr);
+	m_wcutSet = false;
+	m_wcutHash = 0;
+	m_wcutLast = srvwonders::WonderCutStats();
+	RNote("models: wonder cut (ticket 5887): %s: the tree clearing is the game's again", why);
+}
+
+void Scene::wonderCutPoll()
+{
+	std::shared_ptr<const srvwonders::WonderMoves> wm;
+	if(m_wgroundTestSet)
+		wm = m_wgroundTest;
+	else if(m_wonderOn && m_models)
+		wm = m_models->wonderMoves();
+	const uint64_t ver = wm ? wm->version : 0;
+	const uint64_t wgen = m_wonderWorldLast ? m_wonderWorldLast->generation : 0;
+	if(ver == m_wcutSeenVer && wgen == m_wcutSeenWorld)
+		return;   // the extra never on: both stay 0
+	// a snapshot of an earlier load (published before the layer saw this load's world) moves nothing on this map
+	const bool stale = wm && !m_wgroundTestSet && wm->loadSeq != m_wonderLoadSeq;
+	bool anyCut = false;
+	if(wm && !stale)
+		for(const srvwonders::WonderMove& m : wm->moves)
+			anyCut = anyCut || (!m.cutStock.empty() && !m.cutMoved.empty());
+	if(!anyCut)
+	{
+		if(m_wcutSet)
+			wonderCutDrop(!wm ? "no moves (WonderPlacement off)" : stale ? "a snapshot of an earlier load" : "no moved wonder with a tree cut");
+		m_wcutSeenVer = ver;
+		m_wcutSeenWorld = wgen;
+		return;
+	}
+	if(!m_haveGrid)
+		return;   // the cut grid's frame comes with the field
+	srvwonders::CutFrame f;
+	f.ox = m_grid.ox;
+	f.oy = m_grid.oy;
+	f.periodCells = m_grid.wrapX ? m_grid.samplesX / 2 : 0;
+	static const srvwonders::World kNoWorld = srvwonders::World();
+	const srvwonders::WonderCut c = srvwonders::BuildWonderCut(*wm, m_wonderWorldLast ? *m_wonderWorldLast : kNoWorld, f, ++m_wcutGen);
+	m_wcutBuilds++;
+	m_wcutSeenVer = ver;
+	m_wcutSeenWorld = wgen;
+	m_wcutLast = c.st;
+	if(c.hash == m_wcutHash)
+		return;   // the same cells: no tree is rebuilt
+	CutOverlaySlot().setWonders(c.add, c.clear);
+	m_wcutSet = c.add || c.clear;
+	m_wcutHash = c.hash;
+	m_wcutSets++;
+	RNote("models: wonder cut (ticket 5887): snapshot %llu, world %llu: %u moved wonders, %u with a tree cut; %llu cells at the "
+	      "stock spots, %llu cleared (grown by one cell, bare plots), %llu kept (a route, an improvement or a city on the plot), %llu "
+	      "added at the new spots, %u triangles refused%s",
+	      (unsigned long long)ver, (unsigned long long)wgen, c.st.moves, c.st.withCut, (unsigned long long)c.st.stockCells,
+	      (unsigned long long)c.st.clearCells, (unsigned long long)c.st.keptCells, (unsigned long long)c.st.addCells,
+	      c.st.badTriangles, c.st.noWorld ? "; no plot table yet: nothing cleared" : "");
+	// the census (7.10.10 point 6): the EXE's own bits under our stock cells and in the ring the growth adds, which settles the
+	// tree cut's bit 0x02 [I] and our raster's edge against the EXE's, live; a few lines per session
+	const CutTapReader* cr = m_forest ? m_forest->cutTap() : nullptr;
+	if(cr && cr->hasGrid() && !c.stockCells.empty() && m_wcutCensus < 40)
+	{
+		m_wcutCensus++;
+		uint64_t n[4] = {0, 0, 0, 0}, none = 0, ring = 0, ring2 = 0;   // n: cells with bit 0x01, 0x02, 0x04, 0x08
+		const srvwonders::CellMask stockMask(c.stockCells, f, 1, 0);
+		std::vector<uint64_t> grown;
+		for(uint64_t k : c.stockCells)
+		{
+			const int32_t col = srvwonders::detail::CutKeyCol(k), row = srvwonders::detail::CutKeyRow(k);
+			const uint8_t b = cr->exeBitsAt(2.0f * (float)col + 1.0f - f.ox, (2.0f * (float)row + 1.0f) / c5r::forest::kCutRowScale - f.oy);
+			for(int i = 0; i < 4; ++i)
+				n[i] += (b >> i) & 1;
+			none += (b & 0x0F) ? 0 : 1;
+			for(int dr = -1; dr <= 1; ++dr)
+				for(int dc = -1; dc <= 1; ++dc)
+					if(!stockMask.has(col + dc, row + dr))
+						grown.push_back(srvwonders::detail::CutKey(col + dc, row + dr));
+		}
+		std::sort(grown.begin(), grown.end());
+		grown.erase(std::unique(grown.begin(), grown.end()), grown.end());
+		for(uint64_t k : grown)
+		{
+			const int32_t col = srvwonders::detail::CutKeyCol(k), row = srvwonders::detail::CutKeyRow(k);
+			const uint8_t b = cr->exeBitsAt(2.0f * (float)col + 1.0f - f.ox, (2.0f * (float)row + 1.0f) / c5r::forest::kCutRowScale - f.oy);
+			ring += (b & 0x02) ? 1 : 0;
+			ring2++;
+		}
+		RNote("models: wonder cut census (ticket 5887): the EXE's grid (generation %u) under the %llu stock cells: bit 0x01 on %llu, "
+		      "0x02 on %llu, 0x04 on %llu, 0x08 on %llu, none on %llu; the one-cell ring around them: 0x02 on %llu of %llu",
+		      cr->imageGeneration(), (unsigned long long)c.stockCells.size(), (unsigned long long)n[0], (unsigned long long)n[1],
+		      (unsigned long long)n[2], (unsigned long long)n[3], (unsigned long long)none, (unsigned long long)ring,
+		      (unsigned long long)ring2);
+	}
+}
+
+// Ticket 5885 (5878's design A, the decals; research/05 wonder-placement.md 7.10.12): the moved wonders' painted ground. The
+// model layer's snapshot (published after each tap, from the session's shadow jobs) becomes the decal stage's moves in the
+// height field's frame; on a new snapshot the composed set goes to the residency again (P13: the set first, then the change),
+// and whenever the stage's list of moved records differs from the one the residency was last told of (a new snapshot, or a
+// tap set that brought or took a wonder's ground) the tiles under both lists' rectangles, old and new spots, are raised in the
+// stage's generation band. With the extra off in a running game the snapshot is not read: the stage loses its moves and the
+// same step puts the grounds back. Nothing at all while the extra was never on (no snapshot, the stage without moves).
+void Scene::wonderGroundPoll()
+{
+	std::shared_ptr<const srvwonders::WonderMoves> wm;
+	if(m_wgroundTestSet)
+		wm = m_wgroundTest;
+	else if(m_wonderOn && m_models)
+		wm = m_models->wonderMoves();   // the poll's job is joined here (poll(): after joinModelsJob)
+	const uint64_t ver = wm ? wm->version : 0;
+	if(ver == m_wgroundSeen && !m_wground.active() && m_wgroundRaised.empty())
+		return;   // the extra off, or nothing moved yet: no work
+	const std::shared_ptr<const c5r::decal::DecalSet> cur = m_decalReader ? m_decalReader->current() : nullptr;
+	if(m_decalRoadsHeld || (cur && roadsHoldTap(cur)))
+		return;   // the roads' compose of the tap set runs: the set goes in with it (decalPoll, roadsDecalPoll), then this
+	bool setChanged = false;
+	if(ver != m_wgroundSeen)
+	{
+		if(wm && !m_haveGrid)
+			return;   // the frame of the moves comes with the field
+		std::vector<srvwonders::GroundMove> gm;
+		float period = 0;
+		if(wm)
+		{
+			period = m_grid.wrapX && m_grid.sx > 0 ? (float)m_grid.samplesX : 0.0f;
+			gm = srvwonders::GroundMovesFor(*wm, m_grid, period);
+		}
+		m_wground.setMoves(gm, period);
+		m_wgroundSeen = ver;
+		setChanged = true;
+	}
+	if(!m_res || !cur)
+		return;   // the first tap set composes with the moves in force (decalPoll)
+	if(setChanged)
+	{
+		std::string why;
+		if(!m_res->setDecals(composedDecals(cur), why))
+		{
+			decalFail(why);   // as decalPoll's refusal
+			return;
+		}
+		m_dirty = true;
+		const srvwonders::GroundStats& gs = m_wground.last();
+		RNote("models: wonder ground (ticket 5885): snapshot %llu: %zu moved wonders, %zu with a painted ground; decal set %u: %u "
+		      "grounds moved, %u left out at the map's edge, %u of the moves matched a record",
+		      (unsigned long long)ver, wm ? wm->moves.size() : (size_t)0, m_wground.moves().size(), cur->generation,
+		      m_wground.active() ? gs.moved : 0u, m_wground.active() ? gs.left : 0u, m_wground.active() ? gs.movesMatched : 0u);
+	}
+	if(m_wground.lastMoved() == m_wgroundRaised)
+		return;
+	if(m_res->fieldReady())
+	{
+		DecalChange c;
+		c.generation = srvwonders::kWonderGroundGenBase + (++m_wgroundGen & 0x0FFFFFFFu);
+		c.previousGeneration = cur->generation;
+		memcpy(c.worldRect, cur->worldRect, sizeof(c.worldRect));
+		const std::vector<srvwonders::MovedGround>* lists[2] = {&m_wgroundRaised, &m_wground.lastMoved()};
+		for(const std::vector<srvwonders::MovedGround>* l : lists)
+			for(const srvwonders::MovedGround& g : *l)
+			{
+				c.rects.push_back(g.from);
+				if(!g.left)
+					c.rects.push_back(g.to);
+			}
+		m_wgroundTiles += (int64_t)c.rects.size();
+		m_wgroundChanges++;
+		m_res->decalChanges(std::vector<DecalChange>(1, c), QpcToMs(Qpc()));
+		m_dirty = true;
+	}
+	m_wgroundRaised = m_wground.lastMoved();   // before the field: its first bake reads the set in force
 }
 
 srvmodels::FrameTextures Scene::modelsFrameTextures() const
@@ -3570,6 +4164,8 @@ bool Scene::configureUnits(bool on, const srvunits::UnitsOptions& o, std::string
 		joinUnitsJob(false);   // ticket 0711 (R3)
 		m_units.reset();
 		unitsModeOff();   // issue 4753: render_units=0 writes nothing
+		m_unitsParked = m_unitsOffDue = false;   // ticket 5730
+		m_unitsHand = srvunits::UnitHandOver();
 		return true;
 	}
 	if(m_units)
@@ -3580,6 +4176,8 @@ bool Scene::configureUnits(bool on, const srvunits::UnitsOptions& o, std::string
 		why = "render_units=1: this program does not link the unit scene (server/src/units/)";
 		return false;
 	}
+	m_units->setLiveWorker(m_liveWorker);   // ticket 5801
+	m_triggersNow = m_triggersWant = o.triggerSection;   // ticket 5731
 	if(m_dev)
 		m_units->setDevice(m_dev);
 	unitsModeOn();
@@ -3590,6 +4188,12 @@ void Scene::setUnits(std::unique_ptr<srvunits::SceneUnits> u)
 {
 	joinUnitsJob(false);   // ticket 0711 (R3): the old scene's begin ends before it goes
 	m_units = std::move(u);
+	m_triggersNow.clear();   // ticket 5731
+	m_triggersWant.clear();
+	m_unitsParked = m_unitsOffDue = false;   // ticket 5730
+	m_unitsHand = srvunits::UnitHandOver();
+	if(m_units)
+		m_units->setLiveWorker(m_liveWorker);   // ticket 5801
 	if(m_units && m_dev)
 		m_units->setDevice(m_dev);
 	if(m_units)
@@ -3598,24 +4202,318 @@ void Scene::setUnits(std::unique_ptr<srvunits::SceneUnits> u)
 		unitsModeOff();
 }
 
+// ---- ticket 5730: ServerUnits switched in a running game (srv_render_scene.h; live-options.md 6.4) ----------------------
+bool Scene::parkUnits(const srvunits::UnitsOptions& o, std::string& why)
+{
+	if(m_units)
+		return true;
+	m_units = srvunits::MakeSceneUnits(o);
+	if(!m_units)
+	{
+		why = "this program does not link the unit scene (server/src/units/)";
+		return false;
+	}
+	m_units->setLiveWorker(m_liveWorker);   // ticket 5801
+	if(m_dev)
+		m_units->setDevice(m_dev);
+	m_units->park();
+	m_unitsParked = true;
+	m_triggersNow.clear();   // ticket 5731: park() has none
+	m_triggersWant = o.triggerSection;
+	makeUnitsMode();
+	return true;
+}
+
+void Scene::setUnitsLive(bool on, const SceneOptions& next, const Vp64Opt::Options& o)
+{
+	joinUnitsJob(false);   // R3: no forked begin runs while the scene changes
+	if(!m_units)
+	{
+		RNote("LOUD: options: live: ServerUnits: this session has no unit scene to switch: it takes the value at the next start of the "
+		      "game (ticket 5730)");
+		return;
+	}
+	if(on && m_unitsRefused)   // the proxy refuses it too, and sets the options file back
+	{
+		RNote("LOUD: units: live: ServerUnits = 1 stays refused until the next start of the game: the game draws its units (ticket 5731)");
+		return;
+	}
+	if(!on)
+	{
+		if(m_unitsParked || m_unitsHand.toExe() || m_unitsOffDue)
+			return;
+		m_unitsOffDue = true;
+		unitsLiveStep();
+		return;
+	}
+	if(m_unitsOffDue)   // the off had not begun: nothing had changed
+	{
+		m_unitsOffDue = false;
+		RNote("units: live: switched on again before the switch off began: the server draws on (ticket 5730)");
+		return;
+	}
+	if(!m_unitsParked && !m_unitsHand.toExe())
+		return;
+	m_opt.unitsOpt.passes = next.unitsOpt.passes;
+	m_opt.unitsPositions = next.unitsPositions;
+	m_opt.unitsReadyHoldMs = next.unitsReadyHoldMs;
+	if(m_unitsParked)   // else the scene is open still: the hand-over turns round
+	{
+		srvunits::UnitsOptions uo = next.unitsOpt;
+		uo.positionsExe = next.unitsPositions == SceneOptions::kUnitsPositionsExe;
+		m_unitsParked = false;
+		m_unitsBitSeen = false;   // ticket 5731: until the bit is set a failure refuses the switch
+		m_units->unpark(uo);
+		m_units->liveOptions(uo, o, true, true, true);   // the fight options and the extras of now, the units are ours
+	}
+	if(m_unitsMode && m_unitsMode->on())
+	{
+		m_unitsMode->setOptions(m_opt.unitsReadyHoldMs, m_opt.unitsPositions == SceneOptions::kUnitsPositionsExe);
+		m_unitsMode->setLive(true, Qpc());
+	}
+	else
+		unitsModeOn();
+	beginUnitsHand(true);
+	RNote("units: live: ServerUnits = 1: the game draws its units until the server's unit scene is ready (after a start with 0 or a "
+	      "load its art is checked first), then the server takes them over in one frame (ticket 5730)");
+}
+
+void Scene::beginUnitsHand(bool on)
+{
+	sampleUnitsLatch();
+	const VPShellMode* b = m_unitsMode ? m_unitsMode->block() : nullptr;
+	if(b && (b->latchedPresent != 0 || b->filterState != VPFILTER_NOT_REPORTED))
+		m_unitsHand.begin(on);
+	else
+		m_unitsHand.atOnce(on);   // no compositor: no EXE picture to hand over to or from
+}
+
+void Scene::sampleUnitsLatch()
+{
+	const VPShellMode* b = m_unitsMode ? m_unitsMode->block() : nullptr;
+	uint32_t present = 0, word = 0;
+	if(!b || !ReadLatch(b, present, word))
+		return;
+	bool both = false, neither = false;
+	m_unitsHand.latch(present, word, both, neither);
+	if((both || neither) && m_unitsHandSaid++ < 20)
+		RNote("LOUD: units: live: frame %u: the units were drawn by %s (ticket 5730)", present, both ? "the EXE and the server" : "neither side");
+}
+
+bool Scene::unitsShadowSlotDropped() const { return m_lastShHave && m_shFrame.srv && m_shFrame.unitMaskDropped; }
+
+// Ticket 5731: ServerCombat's value in force for the units (UnitsOptions::triggerSection of the options as parsed now: "" with
+// ServerCombat = 0, and also with ServerUnits = 0, whose start writes no line for it)
+void Scene::setCombatLive(const std::wstring& section)
+{
+	joinUnitsJob(false);   // R3: no forked begin runs while the stream changes
+	m_triggersWant = section;
+	if(m_units)
+		unitsLiveStep();
+}
+
+void Scene::setTriggersLive(const std::wstring& section)
+{
+	if(m_triggersNow == section)
+		return;
+	joinUnitsJob(false);   // R3: the frame job writes the stream
+	m_units->setTriggers(section);
+	m_triggersNow = section;
+	m_dirty = true;
+}
+
+// Tickets 5730, 5731: the one wait of a switch of ServerUnits or ServerCombat, called every step with what it waits for now:
+// one line when a wait begins, one LOUD line after 60 s; the switch acts as soon as the wait ends, however long it took.
+void Scene::liveWait(LiveWait w)
+{
+	if(w != m_liveWait)
+	{
+		m_liveWait = w;
+		m_liveWaitLoud = false;
+		m_liveWaitQpc = Qpc();
+		if(w == kWaitNone || w == kWaitShadowSlot)   // the slot: a few frames at every switch off
+			return;
+	}
+	else if(w == kWaitNone || m_liveWaitLoud || QpcToMs(Qpc() - m_liveWaitQpc) <= 60000.0)
+		return;
+	else
+		m_liveWaitLoud = true;
+	const char* const loud = m_liveWaitLoud ? "LOUD: " : "";
+	const char* const how = m_liveWaitLoud ? "has waited 60 s" : "waits";
+	if(w == kWaitUnitsOn)
+		RNote("%sunits: live: ServerUnits = 1 %s: the server has not taken the units over yet (ready %d, unit bit %u): the game draws "
+		      "them; the units 1s line says what is missing (ticket 5730)", loud, how, m_units->ready() ? 1 : 0,
+		      m_unitsMode ? m_unitsMode->bit() : 0u);
+	else if(w == kWaitShadowSlot)
+		RNote("%sunits: live: ServerUnits = 0 %s: the game draws its units, and the last shadow map copied still lacks their shadows: "
+		      "the server draws those until the next copy (ticket 5731)", loud, how);
+	else if(w == kWaitCombatOn && m_units->readsForSwitch())   // ticket 5801
+		RNote("%sunits: live: ServerCombat = 1 %s for the trigger stream's data, which the live worker reads; until then the game plays its "
+		      "fights (ticket 5801)", loud, how);
+	else if(w == kWaitCombatOn && !m_units->fightsHeld())
+		RNote("%sunits: live: ServerCombat = 1 %s for the shell's answer about route S; until then the game plays its fights (ticket "
+		      "5731)", loud, how);
+	else
+		RNote("%sunits: live: %s %s until the fights held now end; it acts at the first moment without one (ticket 5731)", loud,
+		      w == kWaitUnitsOff ? "ServerUnits = 0" : w == kWaitCombatOff ? "ServerCombat = 0" : "ServerCombat = 1", how);
+}
+
+namespace {
+// The player's sentence for a unit scene that failed to open (its text: srv_units_scene.cpp fail())
+std::string UnitsRefusedText(const std::string& detail)
+{
+	const char kRows[] = " art rows failed: ";   // "... art rows failed: <unit type> (<art row>, style ..."
+	const size_t at = detail.find(kRows);
+	if(at == std::string::npos)
+		return "the unit pictures of this game cannot be opened";
+	const size_t open = detail.find(" (", at), end = detail.find(',', at);
+	std::string text = "the picture files of a unit cannot be used";
+	if(open != std::string::npos && end != std::string::npos && end > open + 2)
+		text += ": " + detail.substr(open + 2, end - open - 2);
+	return text;
+}
+}  // namespace
+
+// True: the switch on is refused (said, the sink called, the word set); the caller goes on as without units. May run inside
+// a frame, so the scene is parked by the next live step.
+bool Scene::refuseUnits(const std::string& why, const std::string& detail)
+{
+	if(m_unitsBitSeen || m_unitsParked || m_unitsRefused)
+		return false;
+	m_unitsRefused = m_unitsRefusePark = true;
+	if(m_unitsMode)
+		m_unitsMode->setLive(false, Qpc());   // the bit can no longer come
+	RNote("LOUD: units: live: ServerUnits = 1 is refused: %s; the game goes on and draws its units, and no switch on is tried before "
+	      "the next start of the game (%s; ticket 5731)", why.c_str(), detail.c_str());
+	if(m_unitsRefusedSink)
+		m_unitsRefusedSink(why, detail);
+	if(m_hdr)
+	{
+		MemoryBarrier();
+		InterlockedExchange((volatile LONG*)&VPSHELL_OVERLAY(m_hdr)->refused, (LONG)VPREF_UNITS);
+	}
+	return true;
+}
+
+void Scene::unitsLiveStep()
+{
+	if(!m_units)
+		return;
+	if(!m_unitsBitSeen && !m_unitsParked && !m_unitsRefused)   // ticket 5731: before the host's UnitsFatalStep sees a failure
+	{
+		std::string detail;
+		const VPShellMode* b = m_unitsMode ? m_unitsMode->block() : nullptr;
+		const uint32_t filter = b ? b->filterState : 0u;
+		if(m_units->failed(detail))
+			refuseUnits(UnitsRefusedText(detail), detail);
+		else if((filter & VPFILTER_STATE_MASK) == VPFILTER_CANNOT_DROP)
+			refuseUnits("the game's own units cannot be hidden on this system", "the compositor's unit filter cannot drop them, reason " +
+			            std::to_string((filter & VPFILTER_REASON_MASK) >> VPFILTER_REASON_SHIFT));
+	}
+	if(m_unitsRefusePark)
+	{
+		m_unitsRefusePark = m_unitsOffDue = false;
+		m_unitsHand.atOnce(false);   // the EXE never stopped drawing them: nothing to hand over; parked below
+	}
+	LiveWait w = kWaitNone;   // what a switch waits for in this step (ticket 5731: one rule for all, liveWait)
+	if(m_unitsOffDue)
+	{
+		if(m_units->fightsHeld())   // the server plays these fights: their units would stand still at the EXE
+			return liveWait(kWaitUnitsOff);
+		m_unitsOffDue = false;
+		setTriggersLive(std::wstring());   // ticket 5731: the fights go back before their units
+		beginUnitsHand(false);   // the latch as it is, before the bit goes
+		if(m_unitsMode)
+			m_unitsMode->setLive(false, Qpc());
+	}
+	else if(m_unitsHand.active())
+		sampleUnitsLatch();
+	if(m_unitsHand.toServer())
+		w = kWaitUnitsOn;
+	// the last shadow slot whose EXE mask was dropped still wants the server's
+	if(m_unitsHand.toExe() && m_unitsHand.left())
+	{
+		if(unitsShadowSlotDropped())
+			w = kWaitShadowSlot;
+		else
+			m_unitsHand.ended();
+	}
+	// ticket 5731: the fights follow the units: only while the server draws them, and back while no fight is held
+	if(!m_unitsParked && !m_unitsHand.toServer() && !m_unitsHand.toExe() && !m_unitsHand.atExe())
+	{
+		if(m_triggersNow != m_triggersWant)
+		{
+			if(m_triggersWant.empty() && m_units->fightsHeld())
+				return liveWait(kWaitCombatOff);
+			setTriggersLive(m_triggersWant);
+		}
+		if(m_units->triggersWait())
+			w = kWaitCombatOn;
+	}
+	liveWait(w);
+	if(m_unitsHand.atExe() && !m_unitsParked)
+	{
+		joinUnitsJob(false);
+		m_units->park();
+		m_unitsParked = true;
+		m_opt.unitsOpt.passes = false;
+		m_opt.unitsPositions = SceneOptions::kUnitsPositionsOwn;
+		const srvunits::UnitHandOver::Counters& h = m_unitsHand.counters();
+		RNote("units: live: ServerUnits = 0: the game draws its units again (frames checked %lld, drawn by both %lld, by neither %lld, not "
+		      "checked %lld; ticket 5730)", (long long)h.checked, (long long)h.both, (long long)h.neither, (long long)h.unchecked);
+		m_dirty = true;
+	}
+}
+
+bool Scene::unitsFrameIsOurs(int64_t frameId)
+{
+	if(!m_unitsHand.active())
+		return !m_unitsParked;
+	sampleUnitsLatch();
+	return m_unitsHand.serverDraws((uint32_t)frameId);
+}
+
+void Scene::unitsHandFrameDone()
+{
+	if(m_unitsHand.active())
+		m_unitsHand.frameDone(m_units && !m_unitsParked && m_units->ready(), m_unitsMode && m_unitsMode->bit() != 0);
+}
+
+void Scene::unitsHandText(char* out, size_t n) const
+{
+	const size_t used = strlen(out);
+	if(!m_unitsHand.used() || used + 1 >= n)
+		return;   // no switch in this session: the line as before
+	const srvunits::UnitHandOver::Counters& h = m_unitsHand.counters();
+	_snprintf_s(out + used, n - used, _TRUNCATE,
+	            " | live drawn_by=%s off_due=%d checked=%lld both=%lld neither=%lld unchecked=%lld shadow_checked=%lld shadow_both=%lld "
+	            "shadow_neither=%lld",
+	            m_unitsHand.name(), m_unitsOffDue ? 1 : 0, (long long)h.checked, (long long)h.both, (long long)h.neither,
+	            (long long)h.unchecked, (long long)h.shadowChecked, (long long)h.shadowBoth, (long long)h.shadowNeither);
+}
+
 // ---- epic 0040, issue 4753: the mode word's unit bit (srv_units_mode.h; unit-server-scene.md 8.1) ----------------------
 namespace {
 void UnitsModeLog(void*, const char* line) { RNote("%s", line); }
 }  // namespace
 
-void Scene::unitsModeOn()
+void Scene::makeUnitsMode()
 {
+	if(m_unitsMode)
+		return;
+	m_unitsMode = srvunits::MakeModeWriter();
 	if(!m_unitsMode)
 	{
-		m_unitsMode = srvunits::MakeModeWriter();
-		if(!m_unitsMode)
-		{
-			RNote("LOUD: units: mode: this program does not link server/src/units/srv_units_mode.cpp: no mode word is written");
-			return;
-		}
-		m_unitsMode->attach(m_hdr ? VPSHELL_MODE(m_hdr) : nullptr);
+		RNote("LOUD: units: mode: this program does not link server/src/units/srv_units_mode.cpp: no mode word is written");
+		return;
 	}
-	if(m_unitsMode->on())
+	m_unitsMode->attach(m_hdr ? VPSHELL_MODE(m_hdr) : nullptr);
+}
+
+void Scene::unitsModeOn()
+{
+	makeUnitsMode();
+	if(!m_unitsMode || m_unitsMode->on())
 		return;
 	m_unitsMode->setOptions(m_opt.unitsReadyHoldMs, m_opt.unitsPositions == SceneOptions::kUnitsPositionsExe);
 	m_unitsMode->configure(true, (uint32_t)GetCurrentProcessId(), QpcFreq(), &UnitsModeLog, nullptr);
@@ -3633,13 +4531,19 @@ void Scene::unitsModeFeed(const SrvFeed::Batch& b)
 		return;
 	for(const SrvFeed::Event& e : b.events)
 		if(e.kind == SrvFeed::kLoadBegin)
+		{
+			m_unitsHand.loadBegins();   // ticket 5730
 			m_unitsMode->onLoadBegin(Qpc());
+		}
 }
 
 void Scene::unitsFrameDone()
 {
 	if(m_units && m_unitsMode)
+	{
 		m_unitsMode->onFrame(m_units->ready(), Qpc());
+		m_unitsBitSeen = m_unitsBitSeen || m_unitsMode->bit() != 0;   // ticket 5731
+	}
 }
 
 // ---- epic 0042, ticket 4785: the units' shadow (srv_unit_shadow.h; research unit-combat-server.md 13) ----------------------
@@ -3648,7 +4552,7 @@ void Scene::unitShadowReadiness()
 {
 	if(!m_unitsMode)
 		return;
-	const bool wanted = m_units && m_opt.unitsShadow && m_opt.shadow && m_unitShadow && m_unitShadow->ready() && !m_shFailed;
+	const bool wanted = m_units && !m_unitsParked && m_opt.unitsShadow && m_opt.shadow && m_unitShadow && m_unitShadow->ready() && !m_shFailed;
 	m_unitsMode->setUnitShadow(wanted, Qpc());
 }
 
@@ -3658,7 +4562,7 @@ void Scene::unitShadowReadiness()
 // Returns true when the units' frame was begun here (the caller does not begin it again).
 bool Scene::unitShadowStep(ID3D11DeviceContext* ctx, const SceneFrame& f, c5t::Options& op)
 {
-	if(!m_units || !m_opt.unitsShadow || !m_opt.shadow || !m_dev)
+	if(!m_units || m_unitsParked || !m_opt.unitsShadow || !m_opt.shadow || !m_dev)
 	{
 		unitShadowReadiness();
 		return false;
@@ -3669,7 +4573,11 @@ bool Scene::unitShadowStep(ID3D11DeviceContext* ctx, const SceneFrame& f, c5t::O
 		std::unique_ptr<UnitShadow> u(new UnitShadow());
 		std::string why;
 		if(!u->init(m_dev, m_opt.exe, why))
-			shadowFail(why);   // D118: the server cannot cast its units' shadows; LOUD, the host's ShadowFatalStep ends it
+		{
+			// ticket 5731: at a switch on the switch is refused
+			if(!refuseUnits("the units' shadows cannot be drawn on this graphics card", "the units' shadow: " + why))
+				shadowFail(why);   // D118: the server cannot cast its units' shadows; LOUD, the host's ShadowFatalStep ends it
+		}
 		else
 		{
 			m_unitShadow = std::move(u);
@@ -3687,6 +4595,7 @@ bool Scene::unitShadowStep(ID3D11DeviceContext* ctx, const SceneFrame& f, c5t::O
 	if(!UnitShadowWanted(true, true, sf.unitMaskDropped, sf.quality, op.shadow.srv != nullptr, sf.rawWidth, sf.rawHeight, &why) ||
 	   !m_unitShadow)
 	{
+		m_unitsHand.shadow(sf.unitMaskDropped, false);   // ticket 5730 (counted in a hand-over only)
 		if(sf.unitMaskDropped)
 		{
 			// the EXE dropped its unit mask but the server adds none: a frame without unit shadows (counted, LOUD on a change)
@@ -3720,6 +4629,7 @@ bool Scene::unitShadowStep(ID3D11DeviceContext* ctx, const SceneFrame& f, c5t::O
 		shadowFail(w);
 	if(!maskOk)
 		m_usc.maskFails++;   // the unit scene counted and logged the pass's error; the merged map holds what was drawn
+	m_unitsHand.shadow(sf.unitMaskDropped, merged != nullptr && maskOk);   // ticket 5730
 	if(merged)
 	{
 		op.shadow.srv = merged;
@@ -3745,21 +4655,26 @@ bool Scene::unitShadowStep(ID3D11DeviceContext* ctx, const SceneFrame& f, c5t::O
 }
 
 // ---- ticket 0711 (J1): frame jobs, the units' begin as the first (research/07 architect-2026-11-23-frame-jobs.md 4-5) ----
+void Scene::handFog()
+{
+	const std::vector<c5r::fow::PlotState>& fs = m_fow.states();
+	m_units->setPlotStates(fs.empty() ? nullptr : reinterpret_cast<const uint8_t*>(fs.data()), fs.size(), m_fow.tableWidth(),
+	                       m_fow.tableHeight(), m_fow.fogGeneration());
+	HandPlotTable(*m_units, m_fow);   // ticket 5052 (T)
+}
+
 // The fork: the fog's plot states and plot table are final before decide (they change only in the feed's drain and the fog's
 // init, pan-coherence.md 5.16 item 1), so handing them here copies the values the begin got at its place before 0711. Then
 // the units' head on this thread and their body as the job, with the camera and ONE clock value by value (R1, R9).
 void Scene::forkFrameJobs(const SceneFrame& f)
 {
-	if(!m_units || m_unitsForked)
+	if(!m_units || m_unitsParked || m_unitsForked)
 		return;
 	vppacing::StageScope pace(vppacing::kStUnits, &Qpc);   // the head counts to the units' stage
 	m_unitsForked = true;
 	m_unitsForkFrame = f.frameId;
 	m_unitsForkNowMs = f.nowMs;
-	const std::vector<c5r::fow::PlotState>& fs = m_fow.states();
-	m_units->setPlotStates(fs.empty() ? nullptr : reinterpret_cast<const uint8_t*>(fs.data()), fs.size(), m_fow.tableWidth(),
-	                       m_fow.tableHeight(), m_fow.fogGeneration());
-	HandPlotTable(*m_units, m_fow);   // ticket 5052 (T)
+	handFog();
 	if(!m_units->beginHead(UnitsCameraOf(f), m_haveGrid ? &m_grid : nullptr))
 		return;   // not ready, no grid, not open: nothing more this frame (drawScene's own begin as before 0711)
 	srvunits::SceneUnits* u = m_units.get();
@@ -3805,6 +4720,7 @@ void Scene::joinFrameJobs()
 {
 	joinUnitsJob(false);
 	raJoinAll();   // ticket 5554 (R3): none is forked after a draw (its guard joined them); this is the host's after every path
+	publishOverlays(false);   // ticket 5729: two compares unless a pass began to fail in this frame
 }
 
 // ---- ticket 0753 (J3): record ahead (research/07 architect-2026-11-25-frame-gap-route.md 5, rules A1-A6) ----
@@ -3876,7 +4792,7 @@ void Scene::recordAhead(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv
 bool Scene::raPredictShadow(const c5t::Options& op, ID3D11ShaderResourceView*& srv) const
 {
 	srv = op.shadow.srv;
-	if(!m_units || !m_opt.unitsShadow || !m_opt.shadow || !m_dev)
+	if(!m_units || m_unitsParked || !m_opt.unitsShadow || !m_opt.shadow || !m_dev)
 		return true;
 	if(!m_unitShadow)
 		return m_unitShadowTried;   // tried and failed: the step merges nothing; not tried: the step makes it
@@ -4141,6 +5057,22 @@ bool Scene::recordTerrain(const c5t::Options& op)
 		m_rac.noPrediction++;
 		return true;
 	}
+	// ticket 5547: the moved wonders' step after the units' (draw()'s own conditions), predicted on the units' result; the
+	// frame camera's wrap period from the record point's inputs (m_raIn.f is this frame's); ticket 5708's poll job joined
+	// first, so that the step reads the same jobs as its prediction
+	if(m_wonderOn && m_models && m_lastShHave && pred)
+	{
+		const ShadowFrame& wsf = m_shFrame;
+		ID3D11ShaderResourceView* ws = nullptr;
+		if(!modelsJoined(ModelsPollJob::kAtBegin)
+		        ->wonderShadowPredict(pred, wsf.quality, wsf.rawWidth, wsf.rawHeight, wsf.matrices[0], m_raIn.f.cam.wrapPeriod, &ws))
+		{
+			m_rac.noPrediction++;
+			return true;
+		}
+		if(ws)
+			pred = ws;
+	}
 	c5t::Options opT = op;
 	opT.shadow.srv = pred;
 	opT.gpuTiming = false;   // A5: no query on the deferred context; gpuTimingBegin / End around the execute
@@ -4193,10 +5125,10 @@ void Scene::raCheckPrediction(const c5t::Options& op, int64_t frameId)
 	raDrop(kSceneListT);
 }
 
-// M: the arc, the extras, the path's depth copy (the record point's decision) and the trees on M's context, after the
+// M: the extras, the path's depth copy (the record point's decision) and the trees on M's context, after the
 // terrain's place (W1: the trees' Screen Overlay pass reads the LOD the terrain draw committed and shares its scratch,
 // pan-coherence.md 5.20.3 and 5.20.10 rows T7, M10), with the Options after the shadow step (row M12). Ticket 5554: M's job
-// (owners: the arc, the extras, the forest, the terrain renderer) or here.
+// (owners: the extras, the forest, the terrain renderer) or here. Ticket 5804: the arc went to E (after the units).
 void Scene::recordMiddle(const c5t::Options& op)
 {
 	c5t::Options opM = op;
@@ -4213,7 +5145,6 @@ void Scene::recordMiddle(const c5t::Options& op)
 				    vppacing::StageScope pace(vppacing::kStDraw, &Qpc);
 				    raTestBody(kSceneListM);
 				    const int64_t qa = Qpc();
-				    l.redraw = arcDraw(l.ctx, in.rtv, in.dsv, in.w, in.h, in.f);   // row S1: set into m_dirty at M's place
 				    extrasDraw(l.ctx, in.rtv, in.dsv, in.w, in.h, in.f, in.fog);
 				    pathSaveDepth(l.ctx, in.dsv, in.depth);
 				    RaAddPassDraw(Qpc() - qa);   // row S4: counts only on the render thread's pass timer
@@ -4232,11 +5163,11 @@ void Scene::recordMiddle(const c5t::Options& op)
 		    raFinish(kSceneListM);   // on failure: drawn inline at its place
 		    m_raOut[kSceneListM].ticks = Qpc() - q0;
 	    },
-	    {&m_ownArc, &m_ownExtras, &m_ownForest, &m_ownTerrain});
+	    {&m_ownExtras, &m_ownForest, &m_ownTerrain});
 }
 
-// E: the cloud planes, the particles and the path on E's context. Ticket 5554: E's job (owners: the fog scene, the path's
-// models) or here.
+// E: the arc, the cloud planes, the particles and the path on E's context. Ticket 5554: E's job (owners: the arc, the fog
+// scene, the path's models) or here. Ticket 5804: the arc first, so that it is executed after the units (E's place).
 void Scene::recordDrawEnd()
 {
 	raRun(
@@ -4250,8 +5181,10 @@ void Scene::recordDrawEnd()
 		    try
 		    {
 			    raTestBody(kSceneListE);
+			    l.redraw = arcDraw(l.ctx, in.rtv, in.dsv, in.w, in.h, in.f);   // row S1: set into m_dirty at E's place
 			    m_fow.afterWorld(l.ctx, in.rtv, in.dsv, in.w, in.h);
-			    l.redraw = pathDraw(l.ctx, in.rtv, in.dsv, in.w, in.h, in.f, in.fog, in.depth);   // row S1: set at E's place
+			    if(pathDraw(l.ctx, in.rtv, in.dsv, in.w, in.h, in.f, in.fog, in.depth))   // row S1: set at E's place
+				    l.redraw = true;
 		    }
 		    catch(...)
 		    {
@@ -4268,14 +5201,14 @@ void Scene::recordDrawEnd()
 		    RaAddPassDraw(t);   // row S4: counts only on the render thread's pass timer
 		    m_raOut[kSceneListE].ticks = t;
 	    },
-	    {&m_ownFog, &m_ownPath});
+	    {&m_ownArc, &m_ownFog, &m_ownPath});
 }
 
 void Scene::drawEnd(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
                     const SceneFrame& f)
 {
 	raJoin(kSceneListE, {}, true);   // ticket 5554 (W6): E joined at the end's place
-	if(raTake(kSceneListE, f.frameId, "the cloud planes and the path"))
+	if(raTake(kSceneListE, f.frameId, kRaWhat[kSceneListE]))
 	{
 		RaList& l = m_ra[kSceneListE];
 		const int64_t q0 = Qpc();
@@ -4295,6 +5228,14 @@ void Scene::drawEnd(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D1
 		return;
 	}
 	m_raEndInline = false;
+	// ticket 0199 part 2, placed by ticket 5804 (live-options.md 6.15): the ranged-attack arc after the trees, the cities and
+	// landmarks, the units and their particles, before the cloud planes, into the same colour and depth. Its depth pre-pass
+	// (stock's, arrows-and-movement-path.md 1.7) made everything drawn after it and behind it vanish when it stood before the
+	// trees (0199's place, from the code's call order in pass B); stock's capture has its two draws after the world's model
+	// draws (arrows-and-path-line.md 3), so those show through it, tinted red. A failure is LOUD and counted, the frame stands.
+	// With record ahead it is E's first stage, so the fog's GPU timing of a timed E list includes its two small draws.
+	if(arcDraw(ctx, rtv, dsv, w, h, f))
+		m_dirty = true;   // ticket 5553 (S1): the arc's request, by value
 	// issue 3954: the cloud planes after the terrain and the water, into the same colour and depth (fog-of-war.md 2.3, 5.1);
 	// a failure is LOUD and counted by the fog scene, the frame stands
 	raMay(m_ownFog, "FowScene::afterWorld (the end's place)");   // ticket 5554 (W5)
@@ -4319,36 +5260,262 @@ void Scene::dropRecorded()
 // UiBridge::Kind (proxy/src/proxy_ui_bridge.h), repeated here: the proxy's header is not included on this side.
 static const uint16_t kUiKindSpawnArrow = 1, kUiKindRemoveAllArrows = 2;
 
-void Scene::arcInit(ID3D11Device* dev, const SceneOptions& o)
+// ---- ticket 5729: the arc and the path switched in the running game (live-options.md 6.3) ----
+// The proxy decides who draws an overlay and changes that only while the overlay is hidden, so after a switch to off the
+// server may still have to draw for a while. The pass therefore stays as it was made (its records stop coming once the
+// proxy has handed the overlay back), and a later switch to on finds it ready.
+// Ticket 5801 (6.16): a pass that has to be made is made on the live worker: c5r's index of the install (0.6 to 1.5 s), the
+// settings, the models, the textures, the programs and the device objects. Its ready bit comes with the poll that takes it,
+// and the proxy waits for that bit, so until then the game goes on drawing its own. Switched off meanwhile: the pass is
+// finished and kept, as one made before. It could not be made: the lines of makeArc and makePath, no ready bit, nothing on
+// its way; the next switch to on tries again.
+struct Scene::OverlayJob : LiveWorker::Job
+{
+	ID3D11Device* dev = nullptr;   // AddRef'd
+	std::wstring exe, install;
+	bool arc = false, path = false, arcSettings = false;
+	const c5r::pathmodels::PathModels* models = nullptr;   // the scene's, if loaded (kept until the scene ends)
+	OverlayMade made;
+	int64_t postedQpc = Qpc();
+	double ms = 0;
+	~OverlayJob() override
+	{
+		made = OverlayMade();   // its device objects before the device
+		if(dev)
+			dev->Release();
+	}
+	void run() override
+	{
+		const int64_t q0 = Qpc();
+		if(LiveReadTestHook())
+			LiveReadTestHook()("overlays");
+		c5r::gamefs::GameFiles files;
+		const bool filesOk = !cancelled() && (path || arcSettings) && !install.empty() && files.open(install).ok();   // not open: the pass's own LOUD line
+		if(arc && !cancelled())
+			makeArc(dev, exe, install, filesOk ? &files : nullptr, arcSettings, made);
+		if(path && !cancelled())
+			makePath(dev, exe, install, filesOk ? &files : nullptr, models, made);
+		ms = QpcToMs(Qpc() - q0);
+	}
+};
+
+bool Scene::overlayOnItsWay(bool arc) const
+{
+	for(const auto& j : m_ovlJobs)
+		if(arc ? j->arc : j->path)
+			return true;
+	return false;
+}
+
+void Scene::overlaysLive(ID3D11Device* dev, const SceneOptions& next, const SceneLiveChange& ch, std::string& done)
+{
+	auto add = [&done](const char* name, bool on, bool ready) {
+		done += std::string(done.empty() ? "" : "; ") + name +
+		        (!on ? " handed back to the game once it is hidden" :
+		         ready ? " ready on the server as it was made before" :
+		                 " is made on the live worker: the game goes on drawing it until it is ready (ticket 5801)");
+	};
+	bool arcMake = false, pathMake = false;
+	if(ch.arc)
+	{
+		m_opt.arc = next.arc;
+		m_arcKept = true;
+		m_arcOn = m_arcOn || next.arc;
+		arcMake = next.arc && (!m_arcR || m_arcErrRow >= kOverlayErrRow) && !overlayOnItsWay(true);
+	}
+	if(ch.path)
+	{
+		m_opt.path = next.path;
+		m_pathKept = true;
+		m_pathOn = m_pathOn || next.path;
+		pathMake = next.path && (!m_pathR || m_pathErrRow >= kOverlayErrRow) && !overlayOnItsWay(false);
+	}
+	if(ch.terrain)
+		return;   // the re-init that follows makes both (releaseDevice ends a job under way first)
+	if(arcMake || pathMake)
+	{
+		std::shared_ptr<OverlayJob> j = std::make_shared<OverlayJob>();
+		j->dev = dev;
+		dev->AddRef();
+		j->exe = next.exe;
+		j->install = next.install;
+		j->arc = arcMake;
+		j->path = pathMake;
+		j->arcSettings = arcMake && !m_arcSettingsRead;
+		j->models = m_pathM.get();
+		if(arcMake)   // one that failed its draws goes now
+		{
+			m_arcR.reset();
+			m_arcC.ready = false;
+			m_arcErrRow = 0;
+		}
+		if(pathMake)
+		{
+			m_pathR.reset();
+			m_pathC.ready = false;
+			m_pathErrRow = 0;
+		}
+		m_ovlJobs.push_back(j);
+		m_liveWorker->post(this, j);
+	}
+	if(ch.arc)
+		add("the arc", next.arc, m_arcC.ready);
+	if(ch.path)
+		add("the path's markers", next.path, m_pathC.ready);
+	publishOverlays(false);
+}
+
+// Once per poll, between draws: what the live worker has made comes into force, with its ready bit
+void Scene::overlaysPoll()
+{
+	while(!m_ovlJobs.empty() && m_ovlJobs.front()->done())
+	{
+		const std::shared_ptr<OverlayJob> j = m_ovlJobs.front();
+		m_ovlJobs.erase(m_ovlJobs.begin());
+		for(const std::string& l : j->made.lines)
+			RNote("%s", l.c_str());
+		if(!j->threw().empty())
+			RNote("LOUD: options: live: the overlays' passes could not be made: %s (ticket 5801)", j->threw().c_str());
+		const int64_t q0 = Qpc();
+		if(j->arc)
+			arcTake(j->made);
+		if(j->path)
+			pathTake(j->made);
+		publishOverlays(true);
+		m_dirty = true;
+		const double waited = QpcToMs(q0 - j->postedQpc), here = QpcToMs(Qpc() - q0);
+		for(int k = 0; k < 2; ++k)
+		{
+			if(!(k ? j->path : j->arc))
+				continue;
+			const bool ready = k ? m_pathC.ready : m_arcC.ready;
+			RNote("%soptions: live: %s %s (%.0f ms on the live worker, %.0f ms after the switch, taken in %.1f ms; ticket 5801)", ready ? "" : "LOUD: ",
+			      k ? "the path's markers" : "the arc",
+			      ready ? "made on the server and ready" : "is NOT ready on the server (its line above): the game goes on drawing it", j->ms, waited, here);
+		}
+	}
+}
+
+// The ready bits for the proxy (shell_shared.h VPShellOverlay). Render thread, no job of the frame running: after init, a
+// live change and every frame (joinFrameJobs), and before the device's objects go. A pass that failed kOverlayErrRow draws
+// in a row is not ready: the proxy then gives the overlay back to the EXE at its next hidden moment. It is made again, and
+// may be ready again, with the device or at a switch to on.
+void Scene::publishOverlays(bool made)
+{
+	const uint32_t bits = (m_arcOn && m_arcR && m_arcErrRow < kOverlayErrRow ? VPOVL_ARC : 0u) |
+	                      (m_pathOn && m_pathR && m_pathM && m_pathErrRow < kOverlayErrRow ? VPOVL_PATH : 0u);
+	if(m_hdr)
+	{
+		VPSHELL_OVERLAY(m_hdr)->drawn[0] = (uint32_t)m_arcC.drawnFrames;
+		VPSHELL_OVERLAY(m_hdr)->drawn[1] = (uint32_t)m_pathC.drawnFrames;
+	}
+	if(bits == m_ovlBits && !made)
+		return;
+	if(m_hdr)
+	{
+		VPShellOverlay* b = VPSHELL_OVERLAY(m_hdr);
+		if(made)
+			b->generation = ++m_ovlGen;
+		if(b->bits & ~bits)
+			b->losses = b->losses + 1;
+		b->serverPid = GetCurrentProcessId();
+		MemoryBarrier();
+		InterlockedExchange((volatile LONG*)&b->bits, (LONG)bits);
+		b->changes = b->changes + 1;
+	}
+	m_ovlBits = bits;
+}
+
+// Ticket 5801: what both passes are made from. The device alone is used (ID3D11Device is free-threaded; buffers, textures
+// and states are created, the textures and the path's meshes with their data): no Map, no UpdateSubresource and no mip
+// generation, all of which need the immediate context, which neither function is given. Any thread.
+static std::string OverlayLine(const char* fmt, ...)
+{
+	char b[1024];
+	va_list a;
+	va_start(a, fmt);
+	_vsnprintf_s(b, sizeof(b), _TRUNCATE, fmt, a);
+	va_end(a);
+	return b;
+}
+
+void Scene::makeArc(ID3D11Device* dev, const std::wstring& exe, const std::wstring& install, const c5r::gamefs::GameFiles* files,
+                    bool readSettings, OverlayMade& out)
+{
+	if(readSettings)
+	{
+		if(!files)
+		{
+			out.lines.push_back(OverlayLine("LOUD: arc: render_arc=1 but the install's index is not open ('%ls'): no %s, the arc is not drawn",
+			                                install.c_str(), c5r::arc::kSettingsFile));
+			return;
+		}
+		std::vector<uint8_t> bytes;
+		std::string origin, note;
+		c5r::arc::Settings s;
+		c5r::Status as = files->read(c5r::arc::kSettingsFile, bytes, &origin);
+		if(as.ok())
+			as = c5r::arc::parseSettings(reinterpret_cast<const char*>(bytes.data()), bytes.size(), s, &note);
+		if(!as.ok())
+		{
+			out.lines.push_back(OverlayLine("LOUD: arc: %s not read from the install '%ls': %s; the arc is not drawn", c5r::arc::kSettingsFile,
+			                                install.c_str(), as.str().c_str()));
+			return;
+		}
+		out.settings = s;
+		out.settingsRead = true;
+		out.lines.push_back(OverlayLine("arc: %s from %s (target_height %.2f, anim_speed %.2f s, alpha %.2f, ambient %.2f)%s%s",
+		                                c5r::arc::kSettingsFile, origin.c_str(), s.targetHeight, s.animSpeed, s.alpha, s.ambient,
+		                                note.empty() ? "" : "; defaults kept for: ", note.c_str()));
+	}
+	std::unique_ptr<c5r::arc::Renderer> r(new c5r::arc::Renderer());
+	const int64_t q0 = Qpc();
+	const c5r::Status st = r->init(dev, exe);
+	if(!st.ok())
+	{
+		out.lines.push_back(OverlayLine("LOUD: arc: render_arc=1 but the renderer did not start (ArrowShader from '%ls'): %s; the arc is not drawn",
+		                                exe.c_str(), st.str().c_str()));
+		return;
+	}
+	out.arc = std::move(r);
+	out.lines.push_back(OverlayLine("terrain scene: render_arc=1: the ranged-attack arc (c5r::arc, ArrowShader from the EXE, %.1f ms), drawn "
+	                                "after the units, before the cloud planes (ticket 5804)",
+	                                QpcToMs(Qpc() - q0)));
+}
+
+void Scene::arcTake(OverlayMade& m)
+{
+	if(m.settingsRead)
+	{
+		m_arc.setSettings(m.settings);
+		m_arcSettingsRead = true;
+	}
+	if(!m.arc)
+		return;
+	m_arcR = std::move(m.arc);
+	m_arcC.ready = true;
+}
+
+void Scene::arcInit(ID3D11Device* dev, const SceneOptions& o, const c5r::gamefs::GameFiles* files)
 {
 	m_arcR.reset();
 	m_arcC.ready = false;
-	if(!o.arc)
+	m_arcErrRow = 0;
+	if(!m_arcOn)
 	{
 		RNote("terrain scene: render_arc=0: no ranged-attack arc (the EXE draws its own unless its Arrows view bit is cleared)");
 		return;
 	}
-	if(!m_arcSettingsRead)
-		return;   // LOUD above
-	std::unique_ptr<c5r::arc::Renderer> r(new c5r::arc::Renderer());
-	const int64_t q0 = Qpc();
-	const c5r::Status st = r->init(dev, o.exe);
-	if(!st.ok())
-	{
-		RNote("LOUD: arc: render_arc=1 but the renderer did not start (ArrowShader from '%ls'): %s; the arc is not drawn", o.exe.c_str(),
-		      st.str().c_str());
-		return;
-	}
-	m_arcR = std::move(r);
-	m_arcC.ready = true;
-	RNote("terrain scene: render_arc=1: the ranged-attack arc (c5r::arc, ArrowShader from the EXE, %.1f ms), drawn after the water and "
-	      "the ice, before the trees and the units",
-	      QpcToMs(Qpc() - q0));
+	OverlayMade m;
+	makeArc(dev, o.exe, o.install, files, !m_arcSettingsRead, m);
+	for(const std::string& l : m.lines)
+		RNote("%s", l.c_str());
+	arcTake(m);
 }
 
 void Scene::arcFeed(const SrvFeed::Batch& b)
 {
-	if(!m_opt.arc)
+	if(!m_arcOn)
 		return;
 	for(const SrvFeed::Event& e : b.events)
 	{
@@ -4373,8 +5540,8 @@ void Scene::arcFeed(const SrvFeed::Batch& b)
 bool Scene::arcDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
                     const SceneFrame& f)
 {
-	raMay(m_ownArc, "Scene::arcDraw");   // ticket 5554 (W5): M's job owns the arc from its fork to its join
-	if(!m_opt.arc || !m_arcR)
+	raMay(m_ownArc, "Scene::arcDraw");   // ticket 5554 (W5): E's job (M's before 5804) owns the arc from its fork to its join
+	if(!m_arcOn || !m_arcR)
 		return false;
 	const double now = f.nowMs >= 0 ? f.nowMs : QpcToMs(Qpc());
 	c5r::arc::DrawInput in;
@@ -4435,6 +5602,7 @@ bool Scene::arcDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D1
 	if(!us.ok())
 	{
 		fail(m_arcC.drawErrors, "update", us);
+		m_arcErrRow++;   // ticket 5729 (publishOverlays, after the frame's jobs)
 		return false;
 	}
 	if(!m_arc.visible())
@@ -4444,8 +5612,10 @@ bool Scene::arcDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D1
 	if(!st.ok())
 	{
 		fail(m_arcC.drawErrors, "draw", st);
+		m_arcErrRow++;
 		return false;
 	}
+	m_arcErrRow = 0;
 	m_arcC.drawnFrames++;
 	m_arcC.uploads += ds.uploads;
 	// the next frame grows it further, also when the camera holds still: the request goes back as a value (ticket 5553, row
@@ -4463,60 +5633,79 @@ static const uint32_t kUiPathIndexMask = 0xFF, kUiPathCountShift = 8, kUiPathTes
 // path-models.md 7.1) [C].
 static const float kPathFloorZ = 10.116731f;
 
-void Scene::pathInit(ID3D11Device* dev, const SceneOptions& o, const c5r::gamefs::GameFiles* files)
+// Ticket 5801: as makeArc (its comment). models: the 18 models loaded before; null: loaded here.
+void Scene::makePath(ID3D11Device* dev, const std::wstring& exe, const std::wstring& install, const c5r::gamefs::GameFiles* files,
+                     const c5r::pathmodels::PathModels* models, OverlayMade& out)
 {
-	m_pathR.reset();
-	m_pathC.ready = false;
-	if(!o.path)
+	const int64_t q0 = Qpc();
+	if(!files)
 	{
-		RNote("terrain scene: render_path=0: no move-order path markers (the EXE draws its own unless its MovementPath view bit is cleared)");
+		out.lines.push_back(OverlayLine("LOUD: path: render_path=1 but the install's index is not open ('%ls'): no %s, the path is not drawn",
+		                                install.c_str(), models ? "textures" : "models"));
 		return;
 	}
-	const int64_t q0 = Qpc();
-	if(!m_pathM)
+	if(!models)
 	{
-		if(!files)
-		{
-			RNote("LOUD: path: render_path=1 but the install's index is not open ('%ls'): no models, the path is not drawn", o.install.c_str());
-			return;
-		}
 		std::unique_ptr<c5r::pathmodels::PathModels> m(new c5r::pathmodels::PathModels());
 		const c5r::Status ls = m->load(*files);
 		if(!ls.ok())
 		{
-			RNote("LOUD: path: render_path=1 but the 18 models of assets/UI/Overlays did not load from '%ls': %s; the path is not drawn",
-			      o.install.c_str(), ls.str().c_str());
+			out.lines.push_back(OverlayLine("LOUD: path: render_path=1 but the 18 models of assets/UI/Overlays did not load from '%ls': %s; the "
+			                                "path is not drawn",
+			                                install.c_str(), ls.str().c_str()));
 			return;
 		}
-		m_pathM = std::move(m);
-	}
-	if(!files)
-	{
-		RNote("LOUD: path: render_path=1 but the install's index is not open ('%ls'): no textures, the path is not drawn", o.install.c_str());
-		return;
+		out.pathModels = std::move(m);
+		models = out.pathModels.get();
 	}
 	std::unique_ptr<c5r::pathmodels::PathRenderer> r(new c5r::pathmodels::PathRenderer());
-	c5r::Status st = r->openPrograms(o.exe);
+	c5r::Status st = r->openPrograms(exe);
 	if(st.ok())
-		st = r->create(dev, *m_pathM, c5r::pathmodels::gameFilesReader(*files));
+		st = r->create(dev, *models, c5r::pathmodels::gameFilesReader(*files));
 	if(!st.ok())
 	{
-		RNote("LOUD: path: render_path=1 but the renderer did not start (UIShader from '%ls', the textures from the install): %s; the "
-		      "path is not drawn",
-		      o.exe.c_str(), st.str().c_str());
+		out.lines.push_back(OverlayLine("LOUD: path: render_path=1 but the renderer did not start (UIShader from '%ls', the textures from the "
+		                                "install): %s; the path is not drawn",
+		                                exe.c_str(), st.str().c_str()));
 		return;
 	}
-	m_pathR = std::move(r);
+	out.path = std::move(r);
+	out.lines.push_back(OverlayLine("terrain scene: render_path=1: the move-order path's models (c5r::pathmodels, 18 assets, UIShader from the "
+	                                "EXE, %.1f ms), drawn at the end of the world pass",
+	                                QpcToMs(Qpc() - q0)));
+}
+
+void Scene::pathTake(OverlayMade& m)
+{
+	if(m.pathModels)
+		m_pathM = std::move(m.pathModels);
+	if(!m.path)
+		return;
+	m_pathR = std::move(m.path);
 	m_pathC.ready = true;
 	m_pathChanged = true;   // a device rebuild with a path shown draws it again
-	RNote("terrain scene: render_path=1: the move-order path's models (c5r::pathmodels, 18 assets, UIShader from the EXE, %.1f ms), "
-	      "drawn at the end of the world pass",
-	      QpcToMs(Qpc() - q0));
+}
+
+void Scene::pathInit(ID3D11Device* dev, const SceneOptions& o, const c5r::gamefs::GameFiles* files)
+{
+	m_pathR.reset();
+	m_pathC.ready = false;
+	m_pathErrRow = 0;
+	if(!m_pathOn)
+	{
+		RNote("terrain scene: render_path=0: no move-order path markers (the EXE draws its own unless its MovementPath view bit is cleared)");
+		return;
+	}
+	OverlayMade m;
+	makePath(dev, o.exe, o.install, files, m_pathM.get(), m);
+	for(const std::string& l : m.lines)
+		RNote("%s", l.c_str());
+	pathTake(m);
 }
 
 void Scene::pathFeed(const SrvFeed::Batch& b)
 {
-	if(!m_opt.path)
+	if(!m_pathOn)
 		return;
 	for(const SrvFeed::Event& e : b.events)
 	{
@@ -4646,7 +5835,7 @@ ScenePathDepth Scene::pathDepthPrepare(ID3D11DepthStencilView* dsv)
 	raMay(m_ownPath, "Scene::pathDepthPrepare");   // ticket 5554 (W5): before E's fork (E owns the path's models)
 	ScenePathDepth no;
 	// only while a path is shown (the list may be rebuilt at this frame's pathDraw: shown is enough)
-	if(!m_opt.path || !m_pathR || !m_pathShown || !dsv || !m_dev)
+	if(!m_pathOn || !m_pathR || !m_pathShown || !dsv || !m_dev)
 		return no;
 	ID3D11Resource* res = nullptr;
 	dsv->GetResource(&res);
@@ -4700,7 +5889,7 @@ bool Scene::pathDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D
                      const SceneFrame& f, const FowView& fog, const ScenePathDepth& depth)
 {
 	raMay(m_ownPath, "Scene::pathDraw");   // ticket 5554 (W5): E's job owns the path's models
-	if(!m_opt.path || !m_pathR || !m_pathM)
+	if(!m_pathOn || !m_pathR || !m_pathM)
 		return false;
 	if(depth.saved && depth.view)
 		dsv = depth.view;   // the depth before the trees and the units (pathSaveDepth)
@@ -4864,8 +6053,10 @@ bool Scene::pathDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D
 		if(!st.ok())
 		{
 			pathFail(m_pathC.drawErrors, "draw", st, f.frameId);
+			m_pathErrRow++;   // ticket 5729
 			return false;
 		}
+		m_pathErrRow = 0;
 		m_pathC.draws += (int64_t)items.size();
 		drew = true;
 	}
@@ -4921,6 +6112,111 @@ void Scene::configureExtras(const Vp64Opt::Options& o, bool fogConfigured)
 	}
 	if(m_dev)
 		m_extras->initDevice(m_dev);
+}
+
+// Ticket 5670 (D426 step 5; research/06-tooling-and-workflows/live-options.md 5.4, 5.5): a live revision of the options. The
+// fight options and the unit extras go to the unit scene; the scene's extras are configured again; the model module is
+// configured again; a change of what the terrain draws from (the roads, the farm fields, the bake radius) takes the path of
+// a lost device without a new device: the road and farm producers that changed are dropped (init makes them again from
+// next, and the kept field's re-apply gives them the world and the table, as at a load), every device object of the scene
+// is released and made again on the same device and the kept field is re-applied, so the residency bakes every tile again
+// with the new inputs. Render thread, between frames.
+c5r::Status Scene::applyLiveOptions(ID3D11Device* dev, ID3D11DeviceContext* ctx, const SceneOptions& next, const Vp64Opt::Options& o,
+                                    bool unitsAreOurs, const SceneLiveChange& ch, std::string& done)
+{
+	auto add = [&done](const char* what) {
+		if(!done.empty())
+			done += "; ";
+		done += what;
+	};
+	if(ch.units)   // ticket 5730, before the units' other options: a switch on takes them with it
+	{
+		setUnitsLive(next.units != 0, next, o);
+		add(next.units != 0 ? "ServerUnits switched on" : "ServerUnits switched off");
+	}
+	if(ch.combat)   // ticket 5731, after the units: the fights follow them
+	{
+		setCombatLive(next.unitsOpt.triggerSection);
+		add(next.unitsOpt.triggerSection.empty() ? "the fights to the game" : "the fights to the server");
+	}
+	if(m_units && (ch.fight || ch.unitExtras))
+	{
+		joinUnitsJob(false);   // R3: no forked begin of the units runs while their options change
+		m_units->liveOptions(next.unitsOpt, o, unitsAreOurs, ch.fight, ch.unitExtras);
+		m_opt.unitsOpt.quickCombat = next.unitsOpt.quickCombat;
+		m_opt.unitsOpt.airAnimMax = next.unitsOpt.airAnimMax;
+		m_opt.unitsOpt.hitlessCityStrike = next.unitsOpt.hitlessCityStrike;
+		if(ch.fight)
+			add("the fight options from the next fight");
+		if(ch.unitExtras)
+			add("the unit extras made again, every unit placed again");
+	}
+	else if(ch.fight || ch.unitExtras)
+		add("no unit scene (render_units=0): the fight options and unit extras act on nothing");
+	if(ch.sceneExtras)
+	{
+		configureExtras(o, m_opt.fow != 0);   // made, configured or dropped as at a start with o
+		add(m_extras ? "the scene's extras configured again" : "the scene's extras dropped (none in effect)");
+	}
+	if(ch.models)
+	{
+		std::string why;
+		if(!configureModels(next.models, why, true))
+			RNote("LOUD: options: live: the model module could not be configured again: %s (ticket 5670)", why.c_str());
+		add("the model module configured live (cities, landmarks, wonder placement, model store)");
+	}
+	if(ch.arc || ch.path)
+		overlaysLive(dev, next, ch, done);   // ticket 5729
+	if(ch.grid)   // ticket 5701: from the next frame; switched on, the grid is warmed here, before that frame
+	{
+		m_opt.factor2Grid = next.factor2Grid;
+		if(m_opt.factor2Grid && !ch.terrain)   // a terrain re-init below warms it after its field
+		{
+			raJoinAll();   // nothing recorded ahead holds the terrain renderer while the warm-up draws with it
+			warmFactor2Grid(ctx, "a live switch on");
+		}
+		add(next.factor2Grid ? "the terrain's factor-2 grid on" : "the terrain's factor-2 grid off (the tessellated draw)");
+	}
+	m_dirty = true;
+	if(!ch.terrain)
+		return c5r::Status::Ok();
+	if(ch.roads && m_roads)
+	{
+		m_roads.reset();   // made again by init with RoadLayoutChoiceSlot() as the re-parse left it
+		if(CutOverlaySlot().roadsActive())
+			CutOverlaySlot().setRoads(nullptr, nullptr);
+		m_roadsCutSeen = 0;
+		add("the road producer made again");
+	}
+	if(ch.farm && m_farm)
+	{
+		m_farm.reset();   // made again by init; its pillage rule is read again (FarmFieldsProducer::pillageAtOnce)
+		if(CutOverlaySlot().active())
+			CutOverlaySlot().set(nullptr);
+		m_farmCutSeen = 0;
+		add("the farm producer made again");
+	}
+	if(ch.frameJobs && m_jobs)
+	{
+		joinUnitsJob(false);   // R3: nothing forked outlives its pool
+		raJoinAll();
+		m_jobs.reset();        // stopped and joined; init makes it again with next.frameJobs workers
+		add("the frame-jobs pool made again");
+	}
+	const int64_t q0 = Qpc();
+	// ticket 5670: the model renderer stays as it is on the same device. Made again, its identity set came back with the
+	// landmarks only (cities 0) and the cities' readiness stayed lost until the 30 s bound ended the game (SLOT of
+	// 2026-12-17 18:08, RoadLayout live on c5h-551-b); the models draw into the scene's targets per frame, nothing of
+	// theirs hangs on the terrain's device objects
+	m_liveSameDevice = true;
+	releaseDevice();
+	const c5r::Status st = init(dev, ctx, next);
+	m_liveSameDevice = false;
+	char line[160];
+	_snprintf_s(line, sizeof(line), _TRUNCATE, "the terrain's device objects made again and the kept field re-applied in %.0f ms%s",
+	            QpcToMs(Qpc() - q0), st.ok() ? "" : " (FAILED)");
+	add(line);
+	return st;
 }
 
 void Scene::extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,

@@ -94,8 +94,14 @@ public:
 		for(size_t i = 0; i < m_slots.size(); ++i)
 		{
 			Slot& s = m_slots[i];
+			const bool was = s.running;
 			s.running = false;
 			const char* nm = s.x->name();
+			if(s.failed)   // ticket 5670 (re-review 3): off for the session stays off when the values are taken again
+			{
+				say("units extra %s: off: failed earlier in the session", nm);
+				continue;
+			}
 			Vp64Opt::ExtraState st;
 			try
 			{
@@ -146,8 +152,21 @@ public:
 				continue;
 			}
 			s.running = true;
+			if(m_configured && !was)   // ticket 5670: switched on in a running game: its kept history as a load would have it
+			{
+				try
+				{
+					s.x->settle();
+				}
+				catch(...)
+				{
+					fail(s, "settle: an exception");
+					continue;
+				}
+			}
 			say("units extra %s: in effect", nm);
 		}
+		m_configured = true;
 	}
 
 	bool anyOn() const override { return inEffect() != 0; }
@@ -177,6 +196,24 @@ public:
 			catch(...)
 			{
 				fail(s, "onBatch: an exception");
+			}
+		}
+	}
+
+	// ticket 5670 (srv_units_scene.h UnitsExtras::track): the history of the extras not in effect
+	void track(const SrvFeed::Batch& b) override
+	{
+		for(Slot& s : m_slots)
+		{
+			if(s.running || s.failed)
+				continue;
+			try
+			{
+				s.x->onBatch(b);
+			}
+			catch(...)
+			{
+				fail(s, "onBatch (its history while off): an exception");
 			}
 		}
 	}
@@ -335,6 +372,7 @@ public:
 	}
 
 private:
+	bool m_configured = false;   // ticket 5670: configure ran once (a later run is a live change)
 	struct Slot
 	{
 		std::unique_ptr<UnitExtra> x;

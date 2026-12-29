@@ -235,7 +235,9 @@ Read this before the first picture round of any task; each line cost a live epic
   0401, huge save, 3 runs): 8 of 30 captures flat, 2 UI-less, against 0 of 30 back-buffer dumps; the presented frame is
   never grey. Since 0401 `shot` / `cli.py shot` retake a one-colour, not black capture up to 4 times, 1 s apart (result
   fields `flat`, `flat_retakes`; `--flat-retakes 0` for the raw capture); UI-less captures are still not caught
-  (`05-graphics-composition/terrain-surface-verification.md` 13).
+  (`05-graphics-composition/terrain-surface-verification.md` 13). Such a capture lacks the game's other last passes too, so **the column of light
+  over a selected unit is missing in it** although the player has it: about a third of the captures at 30 fps with a unit selected, at ServerPath 0 and 1
+  (ticket 5803, 2026-12-20, `live-options.md` 6.17) `[L]`. `server/evidence/5803/burst5803.py still` retakes until the interface's top bar is there.
   **During fights (ticket 5224, 2026-12-05, 0.1b7, Large save, 20 fights) [L]:** 120 of 1,142 PrintWindow captures
   (10.5 %; city attacks 12.2 %, other fights 8.8 %) lack the EXE's interface or part of it, while 0 of 3,144 presented
   frames do (the composite's per-Present probe); each capture with the interface equals a presented frame bit for bit
@@ -542,6 +544,21 @@ guard writes `civbg_guard_<pid>_<creation time UTC YYYYMMDD-HHMMSS-mmm>.log`. It
 (offset 1284), and `launch()` records it in the state file (`guard_log`). Live, 17:15: one `FocusGuardInstall` line
 per log, path recorded, found again from pid + creation time. The server's guard (`srv_guard.cpp`, owned by epic 2700)
 still uses the old name.
+
+**5. Mode "offscreen" showed the main window at the end of start-up; on the workstation it is now cloak plus the park
+(ticket 5689, 2026-12-17).** Seen [L]: `cli.py launch --mode offscreen --wait-window 240 --timing` on c5h-551-a (EXE
+26577625), 3 of 3 launches 06:19-06:44 EST: the start-up watch had `WinClass_FXS` uncloaked and on screen for 3 polls
+(about 70 ms), foreground 0 (FILE REQUEST #45690). Cause [C, guard log `civbg_guard_11884_20261217-114340-646.log` and
+launch.py before 5689]: "offscreen" set `CIVBG_CLOAK=0`; the guard cloaked the window at creation (1118, 06:44:07.369),
+its 100 ms watcher then applied the wish 0 (`cloak(...) = 0` at 07.404) at the creation place on the primary monitor,
+and `launch()` parked it off-screen only after its window wait returned (window_seen 07.42, watch end 07.55).
+`--timing` plays no part (the cap is a separate variable). Since 5689 every mode starts with `CIVBG_CLOAK=1`; "offscreen"
+lifts the cloak only after the park (`uncloak_after_park` in harness.log), and on the workstation (or with no readable
+host name) never: there `--mode offscreen` with any `--park` stays cloaked from creation to exit (`offscreen_kept_cloaked`,
+state file `cloak.wish` 1; `guard.back` re-cloaks by it). A separate test desktop (`desktop=`) keeps the old meaning.
+Tests: `tools/harness/tests/test_offscreen_cloak_5689.py` (7, failing first). Not measured: a workstation timing run's
+frame numbers are now a cloaked window's; no difference to an off-screen uncloaked one is known [I]. The 3-launch live
+start-up watch at a desk place was not run in 5689.
 
 **Follow-up, 2026-11-10 17:26-17:45: no live test on the owner's desktop.** `test_core_standin.py` and
 `test_live_server_guard.py` started their stand-ins on the interactive desktop (2501's "hidden" case put only the
@@ -1130,6 +1147,7 @@ screen by this fix; 9034 read GameState 1 there through the same channel.
   pressing scripts outside the harness, `tools/i0b/answer_precondition.py` (epic 1900's one-off, authorised 2026-11-10)
   and `server/evidence/2500/press_ok.py` (retired by D29), to be removed by their owners, and since 0390 the MC's
   real-input exception off the workstation (`REAL_INPUT_OFF_WORKSTATION`, 11.5).
+  *Since 2026-12-23 (ticket 6035)* the test reads every `.py` and `.sh` git tracks or would add, outside third-party folders (before: `tools/`, and `server/` for the presses), and also fails on a kill (`taskkill`, `Stop-Process`, `TerminateProcess`, `os.kill`, a psutil `.kill()` on a process not started in the same function; in shell a `kill` of anything but the script's own `$!`). A new site needs a line in its `ALLOWED` list: file, function, ticket, reason.
 
 ### 11.2 The SHA-256 backup's standard set (`tools/harness/backup.py`; issue 0144, 2026-11-13) [C, offline]
 
@@ -1766,7 +1784,7 @@ Local\VPMemSnapshot_c5h-a Local\VPMemSnapshotDone_c5h-a TurnByTurn_c5h-a` (one D
 (1108) put the vp-dll-dev skill's `MainMenu.lua`/`FrontEnd.lua` into the copy's `Assets\UI\FrontEnd\` (pure_vp's
 copy has a different, Vox Deorum-patched `MainMenu.lua`, `5c525c54...`; its `FrontEnd.lua` equals the skill's,
 `35dd0987...`; its `LoadScreen.lua` equals Steam's, `b55f4563...`; the skill has no LoadScreen asset). Enabling and
-activating CP/VP/EUI worked unattended (65 s). **The auto-load did not (fixed in 1114, section 12.1: `frontend.prepare` falls back to the save's absolute path; the empty list's cause is still open): at every MainMenu execution
+activating CP/VP/EUI worked unattended (65 s). **The auto-load did not (fixed in 1114, section 12.1: `frontend.prepare` falls back to the save's absolute path; the empty list was a counting error: the EXE's list starts at index 0, so one save counted as 0 `[I for this run]`, 5944/5958, 2026-12-22, `../03-dll-engine-boundary/cut-saves.md` 7.2): at every MainMenu execution
 `UI.SaveFileList` (both lists) returned 0 files ("no save files found"), although the save was in
 `ModdedSaves\single`**; the Load Game screen, opened by posted clicks (harness `input.click`, cloaked, no focus),
 listed it at once and loaded it. Cause not established [I: the owner's `Saves\single` is never empty, so the skill never
@@ -1837,7 +1855,7 @@ identified [I]. CEG [L]: before the launch steam.exe (4972) already held `STEAM_
 held none of the three handshake objects at the poller's resolution (one round can take several seconds; the
 mutex was first seen by the poller in a round that began 6 s before the shim's timestamp). Observe-only, as 1108.
 
-**Unattended save load: works [L], cause of the empty list still open.** `frontend.prepare` (1114) adds a harness
+**Unattended save load: works [L]; the "empty list" below was most likely a list of one save counted from index 1 (correction 2026-12-22, 5958, `../03-dll-engine-boundary/cut-saves.md` 7.2 `[I]`).** `frontend.prepare` (1114) adds a harness
 block to the skill's patched MainMenu.lua (after `getSaveToLoad`): it prints what each list call returns and, when
 the skill's search finds nothing, loads the save the harness picked by its **absolute path**. Lua.log, attempt 3,
 after mods activation (3 mods active):
@@ -1893,7 +1911,7 @@ active, load and turn normal), so no lasting effect was seen. This is against th
 path may call `force_unsafe=True` automatically and that a game in the front end is escalated, not forced; the
 stop-safety rules become task 1115.
 
-Not verified: why MainMenu's `UI.SaveFileList` is empty; the
+Not verified: the
 cause of the ~22-24 s before the Steam client object's construction; the route on a second instance at the same time (1109);
 `frontend.prepare`'s block with a MainMenu other than the skill's (it is skipped when there is no `getSaveToLoad`).
 
@@ -2557,20 +2575,37 @@ the 64-bit Python; nothing is read from the process's memory).
   Not checked live: the module list of a game in fallback, a game in game on the tag DLL (the decision was not run
   against a real channel-less game; the tests' fake game is a Python process), and a modpack-form instance's front end.
 
-**Decision table** (`tools/harness/tests/test_stop_nolua.py`, 28 tests, offline; five start a fake game that really
+**Decision table** (`tools/harness/tests/test_stop_nolua.py`, 44 tests, offline; five start a fake game that really
 loads copies of `python3.dll` carrying the channel names, the proxy marker or neither, so the module listing is real):
 
 | Mapped game DLLs | Channel | `cli.py stop` |
 |---|---|---|
-| base game's DLL only (front end) | not known | usual stop |
+| base game's DLL only, no started game in this run's Lua.log (front end) | not known | usual stop |
+| base game's DLL only, a started game in this run's Lua.log (5839) | not known | `stop_nolua`'s check, and cache\ still |
 | a DLL without the names (tag DLL in place) | no | `stop_nolua` |
 | a DLL with the names | yes | usual stop |
 | the proxy only (64-bit path) | the proxy's names | usual stop |
 | the proxy + a fallback without the names | no | `stop_nolua` |
 | none mapped, or not readable | the launch's `dll_names` (`none` = no, if the manifest has a DLL) | `stop_nolua` or usual |
 
-`--coordinator-override` keeps the usual stop (no override added: D60). Not covered: a stock game without the mods (the
-base game's DLL in game) still ends in the usual stop's "needs a decision".
+`--coordinator-override` keeps the usual stop (no override added: D60).
+
+**A started game on the base game's own DLL (ticket 5839, 2026-12-20) `[C]`, offline tests, not yet run live.** A host without
+Vox Populi. The usual stop could never end it: the Lua question stays silent, and `turns.frontend_state` counts this run's
+`LoadScreen:` / `InGame:` lines as a started game for good, so it waited 300 s and ended with exit 6 (5779, 2026-12-19, 8 min
+lost; which line its Lua.log had is `[I]`). `cli.py stop` now tells it from the front end by those lines, only in a Lua.log
+written since the process started, and stops it when, for 60 s counted from the call (a change starts them again), nothing
+in the save folders changed, no save is in progress, cache\ is still and no database journal is held open (the player may be
+back at the main menu activating mods). No `auto` folder under `Saves\` or `ModdedSaves\`, or a save folder that cannot be
+read: exit 6 at once, one line, the game left running. Without such a line in Lua.log (logging off) the usual stop and its
+300 s stay. Tests: `tools/harness/tests/test_stop_base_host.py` (14, faked clock and module list). (Replaced: "Not covered: a stock game
+without the mods ... still ends in the usual stop's needs a decision".)
+
+**The other DLLs without the channel (ticket 5865, 2026-12-20) `[C]`, offline tests, not yet run live.** `stop_nolua.py`, by name or
+taken by `cli.py stop`, has the same rule (`cli._autosaves_unseen`): no `auto` folder or an unreadable save folder at the start is
+exit 6 at once, the game left running; a folder lost during the wait is never "still" (exit 4 at `--timeout`, left running), and once it
+is back every file in it must be unchanged for the 60 s as usual. Before, such a game was ended after 60 s without anything to look at. A copy whose
+channel-less game has never autosaved is therefore refused too: quit it in-game, or a coordinator decides.
 
 ### 16.1 The main menu after a played game (ticket 0411, 2026-11-16)
 
@@ -2590,7 +2625,7 @@ every gate; no override, no new kill path):
   logs written on a timer are left out (`FE_PATCH_PERIODIC_LOGS`, ticket 0506, below);
 - the fresh front end's conditions: no journal held open, no mod activation in progress, cache\ quiet 10 s; and, in
   `launch.stop`, the newest save settled for `--settle`, the dialog refusal, the PID and creation-time checks.
-Without CP's shutdown line (a stock game without the mods) nothing changes: the stop still needs a decision.
+Without CP's shutdown line (a stock game without the mods) it is still a started game: 5839's check (section 16) stops it.
 
 **Measured [L, c5h-c, 2026-11-16 07:13-07:23 EST].** DX11 EXE, test instance, 32-bit pin `i0ship-26234371-ia` (3C2F47DA...)
 set with `provision.py set-dll` for the run, front end prepared with cp+vp and `--load C5H-3600-TINY_0008`; probe
@@ -2605,6 +2640,10 @@ set with `provision.py set-dll` for the run, front end prepared with cp+vp and `
   Shutdown` 145546.453, the front-end contexts (LoadMenu, SelectCivilization, GameSetupScreen, InstalledPanel), then
   `MainMenu: vp-dll-dev: requested mods are already active` 145549.656 (about 10.6 s after the shutdown line). The same
   lines in the same order are in 0392's Lua.log (HI trace, exit by the game's menu).
+- **After `Events.ExitToMainMenu()` a launch with `new_game` starts a SECOND new game** [L, 2026-12-19 09:09 EST, ticket 5817, c5h-551-a, VP 5.5.1]: the main menu is rebuilt, the hook in
+  `MainMenu.lua` runs again and only a load has an issued-once mark (`vpDevLoadIssued`), so clicks meant for the menu (MODS, NEXT, BACK) go nowhere and no second activation comes. Launch with
+  `--load` (as ticket 5812 did), or lay `server/evidence/5817/once_5817.py` over the front-end assets and set its mark with `Modding.SetSystemProperty` from `InGame` before the exit. The hook must
+  not set the mark itself: the menu is rebuilt WITHIN one start too, and the second call is the one that takes. `once_test_5817.py` runs the real hook file offline in our own Lua 5.1 DLL.
 - At the idle main menu nothing in `Logs\` was written after 07:17:04 (checked at 07:17:48 and again by the stop at
   07:23: Logs\ quiet 384.6 s). The game's post-load autosave (`AutoSave_Post_0008 BC-3680`, 07:16:53) was settled.
 - Before the change `turns.py frontend` said BUSY "a game was loaded or is loading" for the whole 120 s after the exit;
@@ -3432,6 +3471,28 @@ pid 8528 ended only after its creation time (1795049044.7105432) and image match
 `out/` and `work/` (autosaves aside, stats.db collected, `set-proxy --original`, the RC extras by hash, the front-end
 and std-backup restores, the save copy by hash, `provision.py verify` rc 0), `leftovers` empty. A pattern for a series
 that ended with exit 6 when the game itself is already stopped.
+
+**(b) left an endless loop in `patch_processes` (ticket 5833, fixed 2026-12-19) [C, code and tests; the loop of the day
+itself I].** The walk over the descendants of matched processes goes on while a pass finds something new. Since (b) its
+`add()` refuses the calling process and the harness's watchers, but the walk still counted them as new, so every later
+pass found them again: a pure CPU loop, without a system call (all creation times are kept). It needs the caller to
+stand below a matched process, which happens after the game has ended: its pid, or a recorded child's, goes to a
+short-lived process (Git Bash starts many), that one starts a shell and ends, and `cli.py status` runs below the shell.
+The reused-parent rule of 17.4 cannot refuse it, because the pid's second holder is gone too. So the same call answers
+before and after, from another shell. Seen once: 2026-12-19 10:12:46 EST, `status --json` of c5h-551-b right after its
+launcher stop, 764 s of CPU in about the same wall time, until it was ended by hand (live-options.md 6.11). That day's
+process table was not kept, so that it was this loop is [I]: it is the only unbounded loop found on the path of an ended
+game, and it fits the full core, the stop before it and the good calls around it. Reproduced [L] on the workstation with
+the unchanged `cli.py` in a real process tree without a game: 17.3 s of CPU in 20 s and no answer; with the fix 1.6 s and
+exit 1. `stop`, `dismiss` and the dialog watcher use the same walk. Now only a pass that added a process asks for
+another one. The other loops of `status`, read the same day: `children.descendants` and psutil's own walk keep a "seen"
+set; `process_snapshot`, `EnumWindows` and `EnumChildWindows` end with Windows' own list; window texts wait at most 1 s
+each (`SendMessageTimeout`); the run logs were read to their end, now at most their last 4 MB; the state file and the
+manifest are read once (a half-written state file reads as empty); the state file's replace is tried at most 10 times in
+2 s; the save folders are walked once. And whatever it meets, `status` now ends by itself after 60 s
+(`cli.STATUS_LIMIT_S`): exit 4, nothing on stdout for that copy, one line on stderr with the calls it was in. Not covered: a hang
+while Python still imports the modules, and C code that never lets go of the interpreter lock. Tests:
+`tools/harness/tests/test_status_bound.py`.
 
 ### 17.9 Why a process walk with psutil takes seconds, and `pool.py list` without it (ticket 5412, 2026-12-10)
 

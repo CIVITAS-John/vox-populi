@@ -20,7 +20,9 @@ reference_saves, reference_counts, economic_strategies. Optional: loc_db_sha256,
 player_dll_sha256, player_dll_43_sha256, test_db_source, reference_counts_pins, notes, shell_config, options,
 purity_allowed_drops, pgo_commit_override (ticket 5087: parse_pgo_override). A missing required field, an unknown field, a value
 of the wrong type, a tag that does not match the file name or a file that is missing or not JSON raises one
-DescriptorError naming the file and the field. Paths are absolute, written with forward slashes, returned as Path.
+DescriptorError naming the file and the field. Paths are absolute, written with forward slashes, returned as Path; one
+under the user folder starts with %USERPROFILE%/, which stands for Path.home() (ticket 5697). `raw` keeps the file's text;
+--field and the whole print give the path expanded.
 
 shell_config (issue 2602, MC #3197): the release's shell configuration, "thin" (increment 1's thin client) or "i2"
 (increment 2's D119 A'': vp64helper on, ServerRenderer = 1, the compositor). Absent = thin; d.shell_config is then None
@@ -206,9 +208,26 @@ def _int(src, fld, v, minimum=0):
     return v
 
 
+HOME_VAR = '%USERPROFILE%'   # ticket 5697: the user folder in a descriptor's path, at its start only
+
+
+def expand_home(v):
+    """v with a leading %USERPROFILE%/ of every string in it as the user folder, forward slashes; the rest as it is."""
+    if isinstance(v, str):
+        return Path.home().as_posix() + v[len(HOME_VAR):] if v.startswith(HOME_VAR + '/') else v
+    if isinstance(v, list):
+        return [expand_home(x) for x in v]
+    if isinstance(v, dict):
+        return {k: expand_home(x) for k, x in v.items()}
+    return v
+
+
 def _path(src, fld, v):
     _str(src, fld, v, what='an absolute path')
-    p = Path(v)
+    try:
+        p = Path(expand_home(v))
+    except RuntimeError as e:   # Path.home(): no user folder in the environment
+        raise DescriptorError(src, fld, f'{HOME_VAR} cannot be expanded: {e}') from None
     if not p.is_absolute() or '\\' in v:
         raise DescriptorError(src, fld, f'must be an absolute path with forward slashes, not {v!r}')
     return p
@@ -463,10 +482,10 @@ def main(argv=None) -> int:
         if a.field not in d.raw:
             print(f'descriptor: {d.file}: {a.field}: not in the descriptor', file=sys.stderr)
             return 2
-        v = d.raw[a.field]
+        v = expand_home(d.raw[a.field])
         print(v if isinstance(v, (str, int)) else json.dumps(v, indent=1))
     else:
-        print(json.dumps(d.raw, indent=1))
+        print(json.dumps(expand_home(d.raw), indent=1))
     if a.check_files:
         bad = d.check_files()
         for b in bad:

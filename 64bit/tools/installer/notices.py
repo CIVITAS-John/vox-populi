@@ -196,10 +196,11 @@ def source_text(source, tools_commit, fork_commit, fork_commit_43):
 
 
 def notice(*, release_name, vp_version, tools_commit, fork_commit, fork_commit_43=None, shell_config, inno_licence,
-           deps_dir=None, test_build=False, vp_fixes=None, source=None):
+           deps_dir=None, test_build=False, vp_fixes=None, source=None, rebuilt=None):
     """VP64-NOTICE.txt (CRLF): what the patch is, its licence, where its source is, the third-party notices.
     vp_fixes (ticket 0638): None, or {'release', 'files'} of Vox Populi's own Lua fixes the installer may place.
-    source (D261): see source_text."""
+    source (D261): see source_text. rebuilt (ticket 6054): None, or what a file with a proxy built again after the release
+    journeys says about it (rebuilt_proxy.py's binding)."""
     lua_txt, zlib_txt = licence_texts(deps_dir)
     hz_version, hz_txt = helper_zlib_text(deps_dir)   # ticket 5456
     fixes_txt = vp_fixes_text(vp_version, vp_fixes)
@@ -215,10 +216,11 @@ def notice(*, release_name, vp_version, tools_commit, fork_commit, fork_commit_4
     src = source_text(source, tools_commit, fork_commit, fork_commit_43)
     test =('THIS IS A TEST BUILD. It is not a release and was not checked with the release journeys.\n\n'
             if test_build else '')
+    how = f'How this file was checked: {rebuilt.strip()}\n\n' if rebuilt else ''
     t = f"""Vox Populi 64-bit patch {release_name}, for Vox Populi {vp_version}
 {'=' * (len('Vox Populi 64-bit patch ') + len(release_name) + len(', for Vox Populi ') + len(vp_version))}
 
-{test}What this is: an add-on to an installed Vox Populi {vp_version}. The game's own 32-bit EXE stays as it is and draws
+{test}{how}What this is: an add-on to an installed Vox Populi {vp_version}. The game's own 32-bit EXE stays as it is and draws
 the game; Vox Populi's game DLL runs in a separate 64-bit program (VP64Server.exe), so the game's 32-bit address space
 no longer holds the DLL's game state. The installer keeps your own Vox Populi DLL beside the patch and can remove the
 patch again, putting back every file it replaced.

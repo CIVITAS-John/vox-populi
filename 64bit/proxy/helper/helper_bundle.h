@@ -74,9 +74,16 @@ private:
 // last tail bytes, each cut at a line start (head back to its last line end, tail on from its first), with one line
 // between them: "[... <label>: <n> bytes of this file left out here; the first <h> KB and the last <t> KB are kept ...]".
 // *size is the file's size. The file is opened with read, write and delete sharing (a log still being written can be
-// read). False with *err when it cannot be opened or read.
+// read). False with *err when it cannot be opened or read. A UTF-16 file (by its mark, or nearly every second byte 0) comes
+// out as UTF-8 without a mark (ticket 6029).
 bool ReadCut(const std::wstring& path, size_t wholeMax, size_t head, size_t tail, const char* label, std::string* out,
              bool* cut, unsigned long long* size, DWORD* err);
+
+// Ticket 6029: e-mail addresses, IPv4 and IPv6 addresses and short Steam ids ([U:1:N], STEAM_x:y:N) of a UTF-8 text as <email>,
+// <ip>, <steamid>. A version number of four small parts looks like an IPv4 address: networkLog (NetworkLogName: net_*) says that
+// the text is a network log, where only a version word before it keeps it. The rule: bug-report-bundle.md 5.2a.
+std::string CleanPersonal(const std::string& text, bool networkLog);
+bool NetworkLogName(const std::string& entryName);
 
 // The whole file (any size up to maxBytes; larger: false with *err = ERROR_FILE_TOO_LARGE), for the saves and dumps.
 bool ReadWhole(const std::wstring& path, unsigned long long maxBytes, std::string* out, DWORD* err);

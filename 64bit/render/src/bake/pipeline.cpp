@@ -763,6 +763,47 @@ struct PipelineBaker::Impl {
     int slowLogged = 0, firstUseLogged = 0;
     bool warming = false;  // the warm-up's own bakes are neither counted nor logged
     WarmReport warmRep;
+    // ticket 6014: the near bakes' post step by part, since the last "pipeline post split 1s:" line
+    struct PostSplit {
+        uint32_t n = 0, two = 0, decalTiles = 0;
+        double postMs = 0, postMax = 0, runShare = 0;
+        PostStepTimes s;   // sums
+        Clock::time_point first;
+    } split;
+    void noteSplit(const BakeRequest& req) {
+        const PostStepTimes& s = steps.post;
+        if (!split.n) split.first = Clock::now();
+        ++split.n;
+        split.two += req.nearCache[1] != nullptr;
+        split.decalTiles += req.decals && !req.decals->indices.empty();
+        split.postMs += steps.postMs;
+        split.postMax = std::max(split.postMax, steps.postMs);
+        split.runShare += s.runShare * s.totalMs;   // weighted by the time it is a share of
+        static double PostStepTimes::* const kSum[] = {
+            &PostStepTimes::setupMs, &PostStepTimes::gridsMs, &PostStepTimes::uploadMs, &PostStepTimes::decalsMs,
+            &PostStepTimes::mipsMs, &PostStepTimes::normalMs, &PostStepTimes::shadowMs, &PostStepTimes::nearMs,
+            &PostStepTimes::cacheMs, &PostStepTimes::compressMs, &PostStepTimes::outputMs, &PostStepTimes::cleanupMs,
+            &PostStepTimes::totalMs,
+            &PostStepTimes::shadowGridMs, &PostStepTimes::cacheGridMs, &PostStepTimes::indexGridMs, &PostStepTimes::freeMs};   // 6039
+        for (double PostStepTimes::* m : kSum) split.s.*m += s.*m;
+        split.s.faults += s.faults;
+        split.s.gridFaults += s.gridFaults;
+    }
+    void splitLine() {
+        if (!split.n) return;
+        const double ago = std::chrono::duration<double, std::milli>(Clock::now() - split.first).count();
+        if (ago < 1000.0) return;
+        const double d = split.n;
+        const PostStepTimes& s = split.s;
+        logf("pipeline post split 1s: near n=%u two=%u decal_tiles=%u ago=%.0f post=%.4f post_max=%.3f sum=%.4f rest=%.4f run=%.3f | "
+             "decals=%.4f mips=%.4f normal=%.4f shadow=%.4f near=%.4f cache=%.4f compress=%.4f output=%.4f setup=%.4f "
+             "grids=%.4f upload=%.4f cleanup=%.4f gshadow=%.4f gcache=%.4f gindex=%.4f gfree=%.4f faults=%.1f gfaults=%.1f",
+             split.n, split.two, split.decalTiles, ago, split.postMs / d, split.postMax, s.sum() / d, (split.postMs - s.sum()) / d,
+             s.totalMs > 0 ? split.runShare / s.totalMs : 0.0, s.decalsMs / d, s.mipsMs / d, s.normalMs / d, s.shadowMs / d,
+             s.nearMs / d, s.cacheMs / d, s.compressMs / d, s.outputMs / d, s.setupMs / d, s.gridsMs / d, s.uploadMs / d,
+             s.cleanupMs / d, s.shadowGridMs / d, s.cacheGridMs / d, s.indexGridMs / d, s.freeMs / d, s.faults / d, s.gridFaults / d);
+        split = PostSplit();
+    }
     void logf(const char* fmt, ...) {
         if (!cfg.log) return;
         char b[2048];
@@ -1433,6 +1474,7 @@ Status PipelineBaker::bake(const BakeRequest& req, BakedTile& out) { return bake
 
 Status PipelineBaker::bakeWith(const BakeRequest& req, const Overrides& ov, BakedTile& out) {
     Impl& p = *p_;
+    p.splitLine();   // ticket 6014: before the bake's own clock starts
     p.steps = PipelineStepTimes();
     const uint64_t decalTex0 = p.decals ? p.decals->counters().texturesLoaded : 0;
     const size_t loads0 = p.textures.loads().size(), decalLoads0 = p.decals ? p.decals->loads().size() : 0;
@@ -1449,6 +1491,7 @@ Status PipelineBaker::bakeWith(const BakeRequest& req, const Overrides& ov, Bake
         p.lc.waitMsMax = std::max(p.lc.waitMsMax, p.steps.loaderWaitMs);
     }
     if (p.warming) return st;
+    if (st.ok() && req.nearCache[0]) p.noteSplit(req);   // ticket 6014
     const bool slow = p.steps.totalMs >= p.cfg.slowBakeMs;
     const bool first = p.steps.firstUse();
     if (slow) ++p.slow;
@@ -1676,6 +1719,7 @@ Status PipelineBaker::Impl::bakeBody(const BakeRequest& req, const Overrides& ov
     PostOutputs po;
     const Status posted = p.post.run(p.ctx, pin, po);
     p.steps.postMs = lap(lapAt);
+    p.steps.post = p.post.lastSteps();
     C5R_TRY(posted);
 
     // 3. Into the caller's array slices, or returned.

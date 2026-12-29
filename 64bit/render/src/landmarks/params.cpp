@@ -32,6 +32,11 @@ Status materialParams(const uint8_t* data, size_t size, const c5m::StringDatabas
     c5m::RawFile f;
     c5m::Error e;
     if (!f.load(data, size, strings, &e)) return Status::fail(Err::BadLayout, "gr2 not loaded: " + e.what);
+    return materialParams(f, out);
+}
+
+Status materialParams(const c5m::RawFile& f, std::vector<std::vector<MaterialParam>>& out) {
+    out.clear();
     try {
         c5m::Object root = f.root();
         if (!root.has("Materials")) return Status::Ok();

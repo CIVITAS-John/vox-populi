@@ -406,7 +406,7 @@ Background: `observer-switch-minimap.md` 6.2 and 6.6 (the system's blocks, cells
     ticket 5207 6.4: 60 x 40 gives 299.17 -> 299 and paddingX 10, the EXE's panel matches only with 299]. Replaced: "With
     ox = W x 32 and oy = H x 27.71" and the interval [1.6500, 1.6553) as the grid's own aspect.*
   - The drawn area: when the map's world aspect (width / height of that rectangle) is at least 320/190, paddingX = 0
-    and the drawn width = 320; else the drawn width = round(320 x mapAspect / (320/190)), paddingX = (320 - drawn width)
+    and the drawn width = 320; else the drawn width = trunc(320 x mapAspect / (320/190)) (*"round" until 2026-12-21, 4.11*), paddingX = (320 - drawn width)
     / 2 (integer halving), and R+0x114 = drawn width / 190. Every "Minimap" pass uses the viewport (paddingX, 0, drawn
     width, 190); the bars beside it keep the clear colour [C]. Huge 128 x 80: 320 / 0 [L, 2.11]; Small 66 x 42: 314 / 3
     [L].
@@ -523,8 +523,18 @@ NW k2-k3 (corners of 2.1).
   direction whose bit is set adds N points of the boundary curve (N of 2.2 step 4); the fan closes from the last point of
   one direction to the first of the next [C].
 - **The boundary curve of edge d** [C; L the variant, 2.11]:
-  1. Quarter points: an edge e of a hex gives two points, at 1/4 and 3/4 of the way from its first corner F(e) to its
+  1. (*Corrected 2026-12-22, section 8: only where the edge has no entry in the edge database; a land / coast edge inside
+     the map takes the shoreline's points.*) Quarter points: an edge e of a hex gives two points, at 1/4 and 3/4 of the way from its first corner F(e) to its
      second S(e): F / S = NE k2 / k1, W k4 / k3, SE k0 / k5, SW k5 / k4, E k1 / k0, NW k3 / k2.
+     *Correction 2026-12-22 (ticket 5922) [C, build 4390913; L on one map, `server/evidence/5922/coast-20261222.txt`]: that holds for the **fog** list
+     only. In the class and owner lists an edge first asks the GameSplineDatabase (0xBA3BC8); where it has an entry, the edge's two points are the
+     entry's, and only without one the quarter points (0x645100 -> 0x43F950; the fog's caller 0x648790 never asks). The database is filled while the
+     terrain is made: for each edge between land and water two successive points of the live terrain's shoreline, after its smoothing and its random
+     shift (`c5r::liveterrain::coastPolylines`, the map's random seed, gives the same points), and for river edges two points of the river's shifted
+     centre line (0x6D51D0 -> 0x484BD0; it matters for territory borders along rivers). So stock's coast on the minimap is the world's own shoreline,
+     **on every map, wrapping or not**. `c5r::minimap` does the same since ticket 5946 (section 8). An edge at the map's rim (the hex across is outside)
+     keeps the quarter points [C, L]: the store function drops an edge whose neighbour is outside the MAP's rows, or, without wrap, outside the MAP's columns; the
+     grid's rows and columns, margins included, play no part (section 8.1).*
   2. The chain: the edge before (P) is E for NE, NW for W, SW for SE, W for SW, SE for E, NE for NW; the edge after (X)
      is NW for NE, SW for W, E for SE, SE for SW, NE for E, W for NW. When P is not a boundary of this hex (its bit
      clear), P is replaced by the hex across P and that hex's edge "before" the direction opposite P ((P + 3) mod 6);
@@ -534,7 +544,11 @@ NW k2-k3 (corners of 2.1).
   4. The curve: the uniform quadratic B-spline over those four control points (basis (1 - t)^2 / 2, (1 + 2t - 2t^2) / 2,
      t^2 / 2), evaluated at parameter 2u for u = 0, 1/(N-1), .., 1 (at 2 the last segment at t = 1). With N = 2 the edge
      becomes the segment from the midpoint of the first two smoothed points to the midpoint of the last two.
-  5. Points are in the grid's sample space and taken to world with the grid's scale and offsets (as plot centres).
+  5. Points are in the grid's sample space and taken to world with the grid's scale and offsets (as plot centres). *2026-12-22 [C]: quarter points,
+     centres and spline points all go through the same hex-to-world matrix, scale and offsets, on a map without wrap too.*
+- *The spare cell's edge bits are 0 and stay so (0x549DF0; the fog handler clears them) [C], so a hex outside the map is a plain hex in the fog list:
+  along the map's outer edge the fog ends in straight hex sides and the land behind shows as tips at the corners [L, 5922]. `c5r::minimap` draws
+  them plain since ticket 5946 (section 8; until then curved). North and south edges of wrapping maps are concerned as well [C].*
 - Neighbouring cells of different classes build the same curve from both sides (same chain), so land and water meet
   without a gap [I].
 - The vertex stream holds x, y only (8 bytes); the index lists are split into draws of at most 0x3000 indices [C].
@@ -718,7 +732,7 @@ stock picture equals stock2's panel in 60,790 of 60,800 pixels. Scripts (numbers
 | frame: frustum on z = 10.1167, white, alpha sqrt(c), 5 px along the diagonals, ring 0-1-3-2 = bl-tl-tr-br | per pixel over click1's panel | 1,080 of 1,080 pixels within 8 levels, median 0.2, max 2.1; z = 0 or 12, 4.5 or 5.5 px, or the other assignment are worse | yes |
 | territory = colour B, majors' SecondaryColor (the BACKGROUND colours), city-states' COLOR_PLAYER_MINOR_ICON | England (108,2,0), Germany (179,177,184), Aztec (161,57,34), Maya (197,140,98), Egypt (255,251,3), Ottoman (247,248,199), city-states (0,0,0) | each present exactly (513-2,087 px) | yes |
 | city dots = colour A, majors' PrimaryColor (ICON), city-states' SecondaryColor | Germany (36,43,32), Maya (23,62,65), Aztec (136,238,212), Egypt (82,0,208), Ottoman (18,82,30), England (255,255,255); city-states' light colours | each present exactly in small clusters (17-83 px) | yes |
-| curved land edges (2.4) against straight hexes | land / water class of 47,244 pixels away from fog and sprites | curves as read 98.96 % agree, straight hexes 98.34 %, the quarter points reversed 98.81 % | the curve as read fits best |
+| curved land edges (2.4) against straight hexes | land / water class of 47,244 pixels away from fog and sprites | curves as read 98.96 % agree, straight hexes 98.34 %, the quarter points reversed 98.81 % | the curve as read fits best (*2026-12-22: the rest is at least in part the coast's own points, 2.4 step 1 [I]; not measured again*) |
 | the view step with padding (not clamped), the drawn width and the fog curves on a small box: 0552's stock 'revealed' shot (`F:/c5-64bit-work/0552/shots/c5h-a-s-revealed.png`, Small Continents 66 x 42, box low (11, 20) high (49, 25) from mm_cells, the block 42..49 x 20..25 explored; `python -I server/evidence/5201/fog_check.py <shot> 3 314`) | paddingX 3, drawn width 314 (W1's broadcast): rectangle x -1569.02..1281.02, y -779.13..945.41 (wide case, pad 161.0), 0.11017 px per unit, N = 2 | land green / water blue against the fog texture in the panel window x 215-319, y 55-134 | **8,400 of 8,400 pixels agree** (curves as read; straight hexes 98.36 %, quarter points reversed 99.29 %; with paddingX 0 / 320 only 97.14 %, a 2-3 px x shift: the drawn width matters) |
 | the fog texture | fixed to the panel, not to the world | 0552's shots: the parchment with the game's logo at the same panel place in every state | yes |
 | the frame's threshold (drawn only while the minimap rectangle is larger than the frame box) | t0 of 0552 (a box of 7 x 5 plots, rectangle 603 units wide): no frame | no frame in the t0 shot; a frame in the revealed shot | yes |
@@ -1150,8 +1164,84 @@ to the EXE's, 70.24 % within 2 levels; the frame 40-43 px north, a pure y transl
 | server.exe, the proxy | runbook 1.2 (`--offline --no-proxy`, C5_RELEASE=Release-5.5, the lock's 126d6de1a copy) and 1.4 | `build_server: OK in 369 s`, `build_proxy: OK in 70 s` |
 | every builder of the changed shared sources (`tools/exebuild/compiled_by.py` on srv_minimap.cpp/.h: 5203's phase 1 list; c5r::minimap through c5render, the shell build above) | `C5_ALLB_OWNER=<t> C5_5203_W=<work>/allb C5_5203_R=<server build>/render C5_5203_SRV=<server build> GAME=<install> C5R_EXE=<exe> bash server/evidence/5203/allb_5203.sh 1`, then `C5_RENDER_TEST_BUILD=<work>/allb/rtests/bin C5R_GAME_DIR=<install> PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -I -m pytest -q -p no:cacheprovider server/tests/render/test_render_host.py` (11:05-11:54) | `PHASE 1 OK`: build_render_tests, farm fields, forest, fow, overlay scene, scene shadow, unit shadow, units, units extras, unitfeed, sceneshot `--smoke` all OK; scene-bundle suite `5 passed` (bundle_format 1314, minimap_inputs 68, recorder 276, sceneshot 374, sources 24); test_render_host `174 passed in 310.22s` |
 
-Not verified: live (W7 re-runs 5204's row 1 on this build); the truncation of the drawn width (read in no code); the
-vertical alignment step firing with the moved map rectangle (no recorded picture of a map that wide).
+Not verified: live (W7 re-runs 5204's row 1 on this build); the vertical alignment step firing with the moved map
+rectangle (no recorded picture of a map that wide). *(The truncation of the drawn width, listed here until 2026-12-21, is
+read now: [C], next paragraph.)*
+
+**A map that does not wrap (ticket 5922, 2026-12-21): which world size stock's minimap uses.** *The grid record's own,
+margin columns included: 64 (W + 4) x 0.866 x 64 (H + 4).* [C, build 4390913, read as instructions on 2026-12-21; L]
+- The game's start (0x549DF0) sets D+0x22C and D+0x230, then calls 0x5D39C0, which makes the map rectangle, the aspect, the
+  drawn width and paddingX from the grid object's +0xB4, +0xB8, +0xC0 and +0xC4 alone. No step in either tests the wrap or
+  takes a margin off. The view step (0x48B3F0) clamps its padding against that rectangle's width and height, wrap or not.
+- The grid is (W + 4) x (H + 4) plots on such a map (fog-of-war.md 15.2: its size helper 0x6D10D0, case 0 [C]; 36 x 24 on
+  the owner's 32 x 20 map [L]).
+- [L, the owner's run 20261219-154229-51960-1 (0.1b9h2, EXE 26577625, 32 x 20, wrap 0), read-only copy]: the EXE's 16
+  broadcasts all say `320 x 190, paddingX 0`. 36 x 24 has the aspect 1.732 (at least 320 / 190 = 1.684: paddingX 0); the
+  server's old defaults, 32 x 24, have 1.540 and would give drawn width 292, paddingX 14. (The run does not tell 36 x 24
+  from 32 x 20, 1.848; the read does.)
+- The drawn width is **truncated** (the conversion runs in round-to-zero mode) [C]: 2.1's "round(...)" is wrong, 4.11's and
+  5207's [I, L] were right.
+- The dot half size D+0x22C = 0.5 x (the larger grid world size) / (the larger of **the map interface's** W and H,
+  the two getters that also size the 32 x 20 block, not the grid's) [C]: on 32 x 20 without wrap 0.5 x 2304 / 32 = **36** units, not 32. `c5r::minimap` (`draw.cpp`)
+  computes the same from MapInfo, so it follows the grid width.
+
+**Before 5922** `MinimapFillMap` asked `samplesX == 64 W`, refused that grid and took the defaults (64 W wide). Plot centres came
+out right; the dot size (32 for 36), the padding clamp and, where the panel is padded, one pixel of the drawn width did not:
+85 x 68 (Europe.lua) needs 271 at paddingX 24 and got 320 - 2 x 24 = 272. On 32 x 20 with everything explored the rectangle is
+2304 units wide in stock and was 2080 (the padding clamped to 0): the land about 11 % larger.
+**Fix** [C code; tested offline 2026-12-22, below]: `MinimapFillMap` reads `MapInfo::wrapX` and uses 5850's rule
+(`c5r::heightfield::marginCols`, `marginLeft`): samplesX = 64 (W + marginCols); the world size is the grid's; ox = the grid's ox
+less (the hex-to-world x translation - 32) x sx = 32 W + 32 (*32 W until 2026-12-22, wrong by 32 units, live row below*). Without a camera block the width is 64 (W + marginCols)
+too, and the tick's torn-read test uses the same number (that line has no offline case).
+**Live, the fix alone changes nothing** [L, the same run; C]: the server's minimap **never goes live on a map that does not
+wrap**. vpproxy.log: `minimap route (a) (ticket 5203): the EXE's box: not of the loaded map's size (ticket 5206: not live, the EXE
+draws its own minimap) (slot 0, block 32 x 20, box 6,5..13,10, map 36 x 20)`, and the run has no `LIVE` line, where the wrapping
+run after it has them. Cause: the proxy's `UiBridge::MapSizeFromGrid` (5206) takes the grid's columns for the map's. So the
+player saw the EXE's own minimap there, not a wrong one of the server's. The two belong together: with the proxy mended alone
+the server would show the picture described above. **Both halves are on 5922's branch and merge together** (the MC's route (a), #54986,
+2026-12-21; until then the proxy's half was a patch file): `MapSizeFromGrid` takes the camera block's `wrapX` and leaves 4 columns
+off when it is not 1.
+**Offline** [L, 2026-12-22 02:50-03:05 EST, workstation, commit da666cf65, `server/evidence/5922/results-20261222.txt`]: minimap_inputs_test
+149 of 149, plain and under ASan; on main's `srv_minimap.cpp` exactly the 11 wanted checks fail; 18,802 cases of maps that wrap
+give the same bytes on both. ui_bridge 253 of 253, plain and ASan; on main's proxy exactly the 3 wanted checks fail.
+**The merge's live row** (a condition of the merge; RUN 2026-12-22, **FAILED**, results below): 5921's job on a new 32 x 20 Boreal map, arm m = this branch over
+0.1b9h3. **`[Renderer] ServerMinimap` ships as 0** [C, 0.1b9h3's options table], and 5921's arm m does not set it: with that job as it is
+both arms would show the EXE's own minimap and agree for the wrong reason. `job5922.py` sets it to 1; `panel5922.py` asks for the
+LIVE line, the broadcast's size and paddingX, and measures the box of the map, the box of the land and the scale against stock. By the rule
+the map's box on the panel is columns 16-303, rows 17-172; the fault (clamped to 2048 units, drawn 320 wide) 0-319, 9-180, the
+land 1.11 times as large [C, computed]. A stock that used 32 columns throughout would give 14-305, 17-172, paddingX 14.
+**Stock's picture agrees with the rule** [L, 2026-12-22, 5921's stock arm, job 20261222-000422-933b, oldpc tb1-551, EXE 4390913, seed
+5921, every plot revealed, panel5922.py]: the map's box is columns 16-303, rows 18-172, in both open views.
+**Live, 2026-12-22** [L, oldpc tb1-551, EXE 4390913, job 20261222-032809-c551, this branch's set mset.txt 7b928ce3 over 0.1b9h3, ServerMinimap 1,
+against 5921's stock arm; `server/evidence/5922/live-20261222.txt`]: **the server's minimap goes LIVE on a map that does not wrap for the first
+time** (`box 11,5..16,11, map 32 x 20`, no refusal), 320 x 190 at paddingX 0; the map's and the land's box are within 1 px of
+stock's and the scale is 1.00, so the grid's world size is right. **The picture is not stock's:**
+- **The camera frame and the rivers stand 32 units (half a plot) left of stock's**: 4 px in the open views, about 12 px at the
+  start. Cause [L]: the EXE's hex-to-world matrix on this map has the x translation **127.9986** (composite log, `grid constants
+  read`), where a map that wraps has 32.0007. The margin does not add 64 x 2 to the 32: it is 128 in all. The camera says the
+  same: over plot (16, 0) it stands at x = 0.0, by this section's rule 32. So a plot's centre is 64 q + 32 r + 128 - 1152, and with
+  `plotCentre`'s own 32 the offset is ox = the grid's ox - (h2w[12] - 32) x sx = **1056 on 32 x 20, not 1024**. y has been taken from
+  h2w[13] since 5205's fault.
+  **Mended 2026-12-22** (commit 0284ec9b2) [C: the grid's set-up 0x535BF0 shifts the layout by 2 columns and 2 rows with a cube step that comes to
+  64 + 64 = 128 in x without wrap, 32 with it; L against the recorded pictures; live 2026-12-22, below]: `MinimapFillMap` takes ox from h2w[12]
+  (128 where it is not within 1 of that) on a map that does not wrap; without a camera block 32 W + 32. The camera's x falls on stock's pixel within
+  0.1 px in the start, N-open and S-open pictures (it was 12.4, 4.4 and 4.5 px left). 18,802 cases of maps that wrap: the same bytes as before.
+- **The coast's shape differs** [L]. **Cause found 2026-12-22** [C, L; `server/evidence/5922/coast-20261222.txt`, `coast5922.py`]: stock takes the points of a
+  land/water edge from the live terrain's shifted shoreline, not from the hex edge's quarter points (2.4 step 1, corrected). On this map, where the two
+  rules differ, stock's picture agrees with the shoreline in 546 of 552 pixels at the start, 554 of 705 and 550 of 698 in the open views (the rest: rim
+  edges, rivers); with the shoreline of another seed it agrees less than with the quarter points. The blue tips at the outer edge are the second,
+  smaller fault: 2.4, the spare cell. **It is not special to maps that do not wrap** (until 2026-12-22 this list called that likely): 5204's start view had
+  no coast in it (5.7), and 5201's 98.96 % (2.11) was not looked into. Seen on a wrapping map since: 8.6 [L].
+  The two earlier leads: (1) curve points and centres in two different transforms: **wrong** [C]; (2) edge bits toward the spare cell: right for the tips
+  only. **Mended by ticket 5946** (section 8), live on a wrapping map; on this map with both changes: below.
+- What the judge's land overlap (0.95 asked) becomes, computed by moving the layers of our own recorded picture [I]: x offset mended 0.957 (N-open) and 0.947 to
+  0.950 (S-open, on the limit); the plain fog hexes too 0.962 and 0.954; the coast too 0.978 and 0.971. The same model gives the run's own 0.932 and 0.894.
+- The mountains (overlap 0.98 as they are) and the fog's edge agree with stock.
+- **Second live run, both changes in (2026-12-22)** [L, build 4390913, VP 5.5.1; job 20261222-065617-2ac2, build d2de38d40, the same map and seed against the same
+  stock arm; `server/evidence/5922/live2-20261222.txt`]: **every row of the rule pushed before it holds.** Land overlap 0.998 (N-open) and 1.000 (S-open), shift 0, 0
+  px; the camera frame at most 0.02 px off in the seven views that have one, the rivers 0 px; 208 shoreline edges with the map's seed; no refusal. With the
+  blinking dot at the player's start in the same state, 0 to 3 of the panel's 60,800 pixels differ by more than 24 levels in every view.
+Commands: runbook 1.6b, `server/evidence/5922/gap5922.sh`.
 
 ### 4.12 The observer toggle: the server's minimap stopped while route (a) stayed live; fixed (ticket 5206, 2026-12-01)
 
@@ -2032,3 +2122,131 @@ arms compare approximately, not the same view), single player, hidden through th
 - Camera note [L]: the 0.1b8 arm's first view after the new game sat at the map's north edge (polar ice and the off-map
   cloud), which made the world look fogged after the Glance; `ige5472.lua look` (UI.LookAt the first unit) gives a view of
   the revealed land. PrintWindow gave interface-less frames for two of the shots; the back-buffer dump has none of that.
+
+## 8. Which points a boundary edge takes: the shoreline, the quarter points, the plain hexes outside (ticket 5946, 2026-12-22)
+
+Read on build 4390913 (ImageBase 0x400000) and tested on recorded pictures by impl-5922 / impl-5946. This section replaces
+2.4 step 1 where it says that every edge gives its quarter points, and 2.4's table where it lets the fog list's cells
+outside the map have edge bits. Build 26577625 was not read. The mend is in `c5r::minimap` and the server since this ticket (8.4), proven offline and in one live run (8.6).
+
+### 8.1 The rule, edge by edge
+
+A hex of a list asks for two points for each of its boundary edges and for each neighbour edge of the chain (2.4 steps 1
+and 2). Each edge picks its source on its own, so one chain may mix both sources.
+
+| list | edge | source | confidence |
+|---|---|---|---|
+| fog | any boundary edge between two hexes of the map | quarter points; this list never asks the edge database (0x648790) | [C, L] |
+| fog | every edge of a hex outside the map | none: the hex is plain (the spare cell's edge bits stay 0) | [C, L] |
+| class 0, class 1, owner | an edge with an entry in the edge database (0xBA3BC8; asked by 0x43F950 > 0x5369A0 > 0x786260) | the entry's two points | [C, L] |
+| class 0, class 1, owner | an edge without an entry | quarter points (0x702220) | [C, L] |
+
+Which edges have an entry:
+
+| edge | entry | confidence |
+|---|---|---|
+| land / coast (`coastlines.cpp` line type 0), both hexes in the map | the shoreline's two points for that edge, after smoothing and jitter | [C, L] |
+| the same across the seam of a wrapping map | the same: both hexes are in the map | [C]; no recording with land at the seam |
+| land / ocean without a coast plot between, coast / ocean (type 1), owner borders on land or water | none | [C] |
+| a map plot / a hex outside the map | none (below) | [C, L] |
+| an edge with a river | the river's own jittered points (0x484BD0, called by 0x6D51D0 after the coast step). It matters to owner borders along rivers only. The order of the points was not read, and our code has no source for them: **not in 5946** | [C] that they are stored, [I] the rest |
+
+**Why the rim keeps the quarter points [C, L].** The store function 0x5C8030 first brings the edge's own hex into the map
+(0x56EDA0, modulo the MAP's width and height), steps across the edge, and drops the entry when the neighbour's row is
+outside 0..H-1 (0x4BFBC0, on every map) or, on a map that does not wrap (0xD90FBC = 0), its column is outside 0..W-1
+(0x4B7A00). The layout it asks (0xD91130, made by 0x535BF0) has the map's W and H, not the grid's W + 4 and H + 4 (that is
+0xD911D0). So the north and south rims have no entries on any map, the west and east rims have none on a map that does not wrap.
+
+**Order of the two points: as the quarter points, the F(e) end first, then the S(e) end [C, L].** The shoreline is walked
+from the S end for a forward edge, and 0x5C0630 hands each pair on reversed. An entry is stored for a hex and its
+directions 0..2; for d = 3..5 the neighbour's entry (d - 3) is read and its points are swapped. Wrong pixels on 5921's
+stock pictures with F first | S first: start 319 | 388, north 403 | 559, south 397 | 556.
+
+**Place [C].** A point is stored relative to its hex centre and added to the centre of the hex asked for at its unwrapped
+column, so the copies across the seam get it too. World = (x, 0.8660 y) of the sample units. The chain, the smoothing
+and the spline of 2.4 follow unchanged.
+
+**Life [C].** The database is emptied at the start and the end of a world (0x5DACB0, called at 0x581033 and 0x7A236B) and
+filled only by CreateTerrain: the lines are those of the load. A plot changed later does not move them.
+
+### 8.2 Measured against stock's pictures (2026-12-22) [L, offline]
+
+- **5921's stock job** (oldpc, tb1-551, 32 x 20, no wrap, map seed 5921; classes read from the pictures), panel pixels on
+  which the two rules disagree, right with the shoreline | with the quarter points: start 546 | 7, north 551 | 21, south
+  547 | 23. Outer fog hexes, plain | curved: 612 | 54 and 610 | 56.
+- **The wrapping map** `C5H-VP8P-HUGE_0350` (128 x 80, map seed 109008130; 5202's states, real textures), texels beyond
+  8 levels in `huge_load`, before | with the mend (its scratch trial, same rule): coast 162 | 101, land 66 | 63, territory 286 | 277,
+  fog 29 | 1; within 8 levels 99.03 % | 99.20 %. `small_revealed` counts are unchanged. In a Python drawing the wrong
+  land / water pixels away from fog, ice, sprites and frame are 204 with the map's seed and 226 to 270 (mean 248, sd 11)
+  over 40 other seeds; the quarter points give 209. At 26 world units a pixel the whole-map picture hardly tells
+  the two rules apart; the seed test and the coast texels do.
+- **No zoomed stock picture of a wrapping map** with known plots and seed was found. The live run brings the first.
+
+### 8.3 The cases
+
+`render/tests/minimap/coast_test.cpp` with `coast_cases.inl`, made by `server/evidence/5946/cases5946.py` (numbers only).
+Pixels right of those listed:
+
+| case | expected from | main 0de2b6899 | the mend | wanted |
+|---|---|---|---|---|
+| flat-start / north / south | stock's picture | 12 of 553, 61 of 572, 63 of 570 | 553, 571, 569 | 535, 540, 536 |
+| fog-north / south | stock's picture | 63 of 666, 65 of 666 | 627, 627 | 599, 597 |
+| huge-coast (box 98,24..112,33) | the shoreline, drawn by the script | 0 of 785 | 785 | 770 |
+| seam (5921's map taken as wrapping, box -5,4..5,11) | the shoreline, drawn by the script | 0 of 189 | 189 | 186 |
+
+The server's own way from the feed's records and the EXE's grid block gives the same counts
+(`server/tests/render/scenebundle/minimap_shoreline_test.cpp`). `coast_test.cpp` also checks that every land / coast edge inside
+each of the three maps has an entry and no other edge has one, and the refusals of 8.5.
+
+### 8.4 The mend (built 2026-12-22) [C code, L offline]
+
+- `liveterrain::coastEdgePoints(frame, plotFlags, seed, out)` (coastlines.cpp): the walk and the jitter of `coastPolylines`,
+  given per type-0 edge {x, y, d 0..2, two points}. The other callers of the walk do not pay for it (asked for by a flag).
+- `minimap::Inputs::shoreline`: `ShoreEdge` {plot, d, two points in world units from the plot's centre}, 24 bytes; 1,545 edges on
+  the huge map = 37 KB. Compared by `meshKey` like the meshes, so no byte is added to the three keys `update()` encodes each tick.
+- C5MM: version 3 (u32 count, 24 bytes an edge, after version 2's river block), written only when a shoreline is given. Files
+  without one stay version 2 byte for byte; readers before this ticket refuse a version 3 file (BadVersion).
+- The extraction took 5.2-5.5 ms on the huge map (three runs, workstation in use), once a load, on the render thread.
+- **Where the server reads the seed and the plots [C]:** from the live terrain's own journal of the load
+  (`Scene::liveTerrain()->journal()`): the table, `CvPreGame::mapRandomSeed` and the grid block its producer was given when the
+  field was handed over (`liveTerrainStep`, step 2). There is no second read, so the two cannot part. Thread: the render
+  thread, for the terrain's write and the minimap's read. Complete when the journal is open: the EXE has built the load's field,
+  which it does after the DLL has read the save or made the map. The table stays the load's, as stock's database does (8.1).
+- **A load in the running game, a second game (`MinimapShore`):** the feed's load begin drops the coast at once. The old journal,
+  still there under the load screen, is not taken for the new game (its load number is the old one) unless its land, coast
+  and ocean plots are the new table's, plot for plot: the same save loaded again. The new load's journal is always taken when it comes.
+  Left open [I]: two games of the same land with another seed would show the old coast until the new
+  field comes: the player would see land and sea in the right hexes with the coast line off by less than a hex, for the seconds before
+  the field is there, most or all of them behind the load screen. Not seen, not tested live.
+- **`ServerMinimap = 0`:** the host's call stands inside `if(h.minimap.on())`, and an off pass keeps nothing it is handed.
+  Switched off in a running game, the list is freed; switched on, it is made from the load's journal.
+- Everything else as main's: `server/evidence/5946/same5946.sh` draws 5202's four recorded states on origin/main's tree and on
+  this one. Outside the outermost row of hexes (and, with the shoreline, outside hexes at a coast) the pictures are equal
+  byte for byte, and so are the C5MM bytes and the coast and farm lines.
+- Proven offline 2026-12-22 (GAP #55218 at fc50d61bc) `[L]`: c5r_minimap_test, c5r_minimap_coast_test and the coast tests of
+  liveterrain and farmfields (6 of 6), minimap_inputs_test 121 and minimap_shoreline_test 20,138 checks, plain and ASan; the two
+  minimap tests of c5render under ASan built by themselves against the ASan c5render.lib (runbook 1.6b says why).
+
+### 8.5 No shoreline, or a bad one: the quarter points and one log line
+
+| what | where it is caught | line |
+|---|---|---|
+| no producer in this load, no seed, seed 0, a table or grid block that does not fit | `MinimapShoreline` | `minimap: load seq N: no shoreline for the coast (why): the hex edges' quarter points are drawn (ticket 5946)`, once a load |
+| no live terrain, or still the load before, after 10 s of ticks | `MinimapShore::step` | the same without the load number, once a load |
+| a count over 3 a plot, a plot or direction out of range, a point not finite or over 256 units from its plot | `checkShoreline`, by the pass before each full redraw | `Minimap::shoreNote`; the server logs it once |
+| a version 3 tail cut short, with a wrong count, an edge out of range or bytes after it | `decodeInputs`: `Inputs::shoreError` | `Minimap::shoreNote`, and at the end of `Minimap::statsLine`, which a replay prints |
+
+A bad list is left out whole; the picture itself is never refused for it. With `C5_RENDER_LIVE_TERRAIN=0` or
+`C5_RENDER_LIVE_LANDWATER=0` (test switches) there is no journal or no seed, so the quarter points are drawn.
+
+### 8.6 The live run on a map that wraps (2026-12-22) [L]
+
+Lakes at duel size, 24 x 16, seed 5946, five land / water edges across the seam; oldpc, VP 5.5.1, build 4390913, stock against the build of
+fc50d61bc with ServerMinimap = 1 (job 20261222-054234-45ed; numbers in `server/evidence/5946/live-20261222.txt`). The land overlaps
+stock's by 1.000 (start), 1.000 (seam) and 0.999 (every plot revealed), scale 1.00, shift 0, 0 px; 2, 1 and 13 pixels of the panel's
+60,800 differ by more than 24 levels. The server named 199 edges with the map's seed; no refusal. **By the rule written before the run the
+verdict is FAIL, by one row:** the camera frame in the view with every plot revealed. The row's finder (panel5922.py) does not know a frame that passes over the panel's
+sides, as it does on a map that wraps, and stock's own first and third picture fail it as well (11 px). The frame's corner and leg that lie
+inside the panel agree within 0.01 px. **With the finder mended after the run** (`judge5946.py` frame_in: the line and its legs followed round the panel's
+sides) the row passes: 0.01, 0.01 and 0.05 px in the three views, limit 1 px. Before it read our arm it was proven on drawn frames (a move of
+1, 4 or 6 px fails, wrapped or not) and on stock against stock (9 pairs, 0.00 px). Not measured live: the quarter points on this map, a load in a running game.

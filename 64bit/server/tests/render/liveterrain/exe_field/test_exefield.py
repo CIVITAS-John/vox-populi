@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 CASES = ["write_readback", "wrap_split", "nothing_to_do", "refusals", "mapped_view", "image_page", "rollback",
-         "open_target", "run_inside", "requery", "cost", "build_addresses"]
+         "open_target", "run_inside", "requery", "packed", "cost", "build_addresses"]
 REPO = Path(__file__).resolve().parents[5]
 WRITER = [REPO / "server" / "src" / "render" / "srv_liveterrain_exefield.cpp",
           REPO / "server" / "src" / "render" / "srv_liveterrain_exefield.h"]

@@ -11,8 +11,10 @@
 // states of stock's ice draw and the module's own seven textures (t0-t6). setMesh() takes the ice mesh the EXE built at
 // load (the tap of issue 4307: the IMMUTABLE VB and R16 IB, the chunk records and the Ice object's fields). draw() fills
 // one IceFrame per map copy (1, or 3 when the map wraps) from the camera, the object's fields and the frame's globals
-// (computeIceFrame, the row map of polar-ice.md 7) and draws every chunk of every copy with one DrawIndexed, at the place
-// the caller chooses (stock: after the ocean, before the second terrain pass, the waves and the models).
+// (computeIceFrame, the row map of polar-ice.md 7) and draws each chunk of each copy with one DrawIndexed, at the place
+// the caller chooses (stock: after the ocean, before the second terrain pass, the waves and the models). A chunk of a copy
+// is skipped when it lies outside the cull box (if given) or wholly outside the call's clip volume (cullToCamera, ticket
+// 5675, polar-ice.md 15): the same pixels and depth, less vertex work.
 //
 // Conventions: as c5r/terrain/terrain.h (D3DX row-major matrices, row vectors, the EXE's world units and axes).
 // Errors: every call returns a c5r::Status; nothing throws. A missing input fails with a reason naming it (D118 / D125:
@@ -116,8 +118,13 @@ struct FrameInputs {
     Fog fog;
     float worldWidth = 0.0f;       // [0xD90FD8] - [0xD90FCC]; > 0 when wrapX
     bool wrapX = false;            // [0xD90FBC] != 0: three copies
-    bool haveCullBox = false;      // the cull box of copy 0 (0xDA1B60, 0xDA1B64, 0xDA1B90, 0xDA1B94); false: every
-    float cullBox[4] = {0, 0, 0, 0};   // chunk of every copy is drawn (the same pixels, more work)
+    bool haveCullBox = false;      // the cull box of copy 0 (0xDA1B60, 0xDA1B64, 0xDA1B90, 0xDA1B94); false: no box
+    float cullBox[4] = {0, 0, 0, 0};   // test (with cullToCamera off: every chunk of every copy, the same pixels, more work)
+    // Ticket 5675 (fork #100): skip a chunk of a copy whose bounds (chunkBounds) lie wholly outside one plane of this
+    // call's clip volume (boundsOnCamera against the copy's IceFrame rows 0-3, the matrix the VS uses). Such a chunk makes
+    // no pixel and no depth, so the picture is the same as with it off; it holds for the scene and the reflection camera
+    // alike. Applied after the cull box. Off: every chunk the box keeps is drawn (the module before 5675).
+    bool cullToCamera = true;
     // The frame's shared inputs, required (draw fails naming a missing one): t7 the distance-fog ramp [0xDA12B4], t8 the
     // FOW mask [0xDA12AC], t9 the cloud base [0xDA12B0], t10 the TerrainFOW ColorKey LUT [0xD90E60] (32^3).
     ID3D11ShaderResourceView* fogRamp = nullptr;
@@ -140,6 +147,24 @@ bool iceFrameStored(uint32_t off);
 void copyCullBox(const FrameInputs& in, uint32_t copy, float out[4]);
 bool chunkVisible(const Chunk& c, const float box[4]);
 
+// The camera test of ticket 5675. A chunk's bounds: the world box of every vertex its index range reaches, placed as the
+// VS places it (polar-ice.md 7: x, y = lerp(mesh box min, max, snorm * 0.5 + 0.5) with snorm = max(s / 32767, -1);
+// z = TEXCOORD1.w * row 6.x + row 7.x), widened by kBoundsMargin world units on every side for the GPU's float
+// arithmetic. Not the chunk record's box (Chunk::box is the EXE's cull box, not checked to hold the vertices).
+const float kBoundsMargin = 1.0f;
+struct ChunkBounds {
+    float lo[3] = {0, 0, 0};
+    float hi[3] = {0, 0, 0};
+};
+// One ChunkBounds per chunk of m, in its order. Errors: as setMesh's checks of the fields, the buffers and the chunks'
+// ranges (BadLayout, NotFound); out is left empty on failure.
+Status chunkBounds(const Mesh& m, std::vector<ChunkBounds>& out);
+// False only when all eight corners of b, as row vectors (x, y, z, 1) times clip (row-major, D3DX), lie strictly outside
+// the same one of the six planes of D3D's clip volume (-w <= x <= w, -w <= y <= w, 0 <= z <= w), by more than a relative
+// tolerance; then no point of the box (and no triangle inside it) reaches the viewport or the depth range. Conservative:
+// true for any box it cannot rule out (also for non-finite products).
+bool boundsOnCamera(const ChunkBounds& b, const float clip[16]);
+
 // What init() checks the EXE's programs against (polar-ice.md 8): VS input TEXCOORD0.xy + TEXCOORD1.xyzw (float), cb1
 // only, at most 30 rows; PS cb1 only, exactly 30 rows (= kIceFrameBytes); PS resources t0 cube, t1 t2 t4-t9 2D, t10 3D
 // (a declared slot outside this, or another dimension, fails; t3 is bound like stock's but not declared); PS samplers
@@ -158,7 +183,9 @@ const D3D11_INPUT_ELEMENT_DESC* iceInputLayout(uint32_t* count);
 const char* textureFile(uint32_t slot);
 
 struct FrameStats {
-    uint32_t copies = 0, draws = 0, chunksCulled = 0;
+    // chunksCulled: chunks of a copy outside the cull box; chunksOffCamera: chunks the box kept that boundsOnCamera
+    // rejected (ticket 5675). draws + chunksCulled + chunksOffCamera = copies x chunks.
+    uint32_t copies = 0, draws = 0, chunksCulled = 0, chunksOffCamera = 0;
     uint64_t indices = 0;
     double cpuMs = 0;
 };

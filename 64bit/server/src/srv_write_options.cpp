@@ -1,4 +1,5 @@
-// srv_write_options.cpp - server.exe --write-options / --write-options-schema (one-off 9081). Hand-written.
+// srv_write_options.cpp - server.exe --write-options / --write-options-schema (one-off 9081) / --write-options-live
+// (ticket 5722). Hand-written.
 // Interface and formats: srv_write_options.h. Self-contained on purpose (no srv_common.h, no DLL header): the
 // hermetic installer tests link it with options/src/vp64_options.cpp alone.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -13,6 +14,7 @@ namespace
 {
 const char kVerbIni[] = "--write-options";
 const char kVerbSchema[] = "--write-options-schema";
+const char kVerbLive[] = "--write-options-live";   // ticket 5722
 
 // Writes the bytes to path (replacing a file there); deletes what it wrote on a failure. False with why.
 bool WriteAll(const char* path, const std::string& bytes, std::string& why)
@@ -114,6 +116,42 @@ std::string SchemaText()
 	return t;
 }
 
+// Ticket 5722 (epic 5672, D426): one row per row of SchemaText, in its order and with its id and key, then the option's
+// LiveGroup letter and Multiplayer name (Def::live, Def::multiplayer; TextDef the same):
+//   id <TAB> key <TAB> A..E <TAB> must match | picture only | unknown
+// ('?' for a row the table leaves unsorted; tools/release/package.py refuses it).
+std::string LiveText()
+{
+	std::string t;
+	for (int i = 0; i < Vp64Opt::kCount; ++i)
+	{
+		const Vp64Opt::Def& d = Vp64Opt::Definition((Vp64Opt::Id)i);
+		if (!d.key || !d.key[0] || d.testOnly) continue;   // the rows SchemaText leaves out
+		PutInt(t, i);
+		t += '\t';
+		t += d.key;
+		t += '\t';
+		t += Vp64Opt::LiveGroupLetter(d.live);
+		t += '\t';
+		t += Vp64Opt::MultiplayerName(d.multiplayer);
+		t += '\n';
+	}
+	for (int i = 0; i < Vp64Opt::kTextCount; ++i)
+	{
+		const Vp64Opt::TextDef& d = Vp64Opt::TextDefinition((Vp64Opt::TextId)i);
+		t += 't';
+		PutInt(t, i);
+		t += '\t';
+		t += d.key;
+		t += '\t';
+		t += Vp64Opt::LiveGroupLetter(d.live);
+		t += '\t';
+		t += Vp64Opt::MultiplayerName(d.multiplayer);
+		t += '\n';
+	}
+	return t;
+}
+
 std::string IniText()
 {
 	const size_t n = Vp64Opt::DefaultFileText(NULL, 0);
@@ -126,7 +164,7 @@ std::string IniText()
 int Usage(const char* why)
 {
 	fprintf(stderr, "server: %s\nusage: server.exe --write-options <ini path> --write-options-schema <tsv path> "
-	                "(either or both)\n", why);
+	                "--write-options-live <tsv path> (any of them)\n", why);
 	return 2;
 }
 }  // namespace
@@ -135,17 +173,20 @@ int SrvWriteOptionsVerb(int argc, char** argv)
 {
 	bool any = false;
 	for (int i = 1; i < argc; ++i)
-		if (argv[i] && (!strcmp(argv[i], kVerbIni) || !strcmp(argv[i], kVerbSchema))) any = true;
+		if (argv[i] && (!strcmp(argv[i], kVerbIni) || !strcmp(argv[i], kVerbSchema) || !strcmp(argv[i], kVerbLive)))
+			any = true;
 	if (!any) return -1;
 	const char* ini = NULL;
 	const char* schema = NULL;
+	const char* live = NULL;   // ticket 5722
 	for (int i = 1; i < argc; ++i)
 	{
 		const bool isIni = !strcmp(argv[i], kVerbIni);
 		const bool isSchema = !strcmp(argv[i], kVerbSchema);
-		if (!isIni && !isSchema) return Usage("the options verbs take no other argument");
+		const bool isLive = !strcmp(argv[i], kVerbLive);
+		if (!isIni && !isSchema && !isLive) return Usage("the options verbs take no other argument");
 		if (i + 1 >= argc || !argv[i + 1][0]) return Usage("a verb without its path");
-		const char*& slot = isIni ? ini : schema;
+		const char*& slot = isIni ? ini : isSchema ? schema : live;
 		if (slot) return Usage("a verb given twice");
 		slot = argv[++i];
 	}
@@ -158,6 +199,11 @@ int SrvWriteOptionsVerb(int argc, char** argv)
 	if (schema && !WriteAll(schema, SchemaText(), why))
 	{
 		fprintf(stderr, "server: --write-options-schema: %s\n", why.c_str());
+		return 1;
+	}
+	if (live && !WriteAll(live, LiveText(), why))
+	{
+		fprintf(stderr, "server: --write-options-live: %s\n", why.c_str());
 		return 1;
 	}
 	return 0;

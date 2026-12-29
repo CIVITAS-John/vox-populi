@@ -77,6 +77,19 @@ bool LogHas(const char* s) { return g_log.find(s) != std::string::npos; }
 
 volatile LONG g_now = 1000;
 DWORD Clock() { return (DWORD)g_now; }
+// Time that passes in frames (5778: a jump of the clock between two frames is a standstill, which no bound counts): frames of
+// at most 100 ms, the last one at exactly `ms` from now.
+void Pass(DWORD ms)
+{
+	CH::OnFrame();
+	while (ms)
+	{
+		const DWORD step = ms < 100 ? ms : 100;
+		InterlockedExchangeAdd(&g_now, (LONG)step);
+		ms -= step;
+		CH::OnFrame();
+	}
+}
 
 // ---- the fake queue ------------------------------------------------------------------------------------------------
 const DWORD kHalfBytes = 4u << 20;
@@ -342,8 +355,7 @@ void CaseWatchdog()
 	CHECK(CH::Arm(GoodTarget()));
 	Fight(401, 4);
 	Pump();
-	g_now += CH::kLimitAirMs + CH::kGraceMs - 1;
-	CH::OnFrame();
+	Pass(CH::kLimitAirMs + CH::kGraceMs - 1);
 	CHECK(CounterOf(401) == 1 && CH::Test::Held() == 1);
 	g_now += 1;
 	CH::OnFrame();
@@ -359,11 +371,9 @@ void CaseWatchdog()
 	CHECK(CH::Arm(GoodTarget()));
 	g_now = (LONG)0xFFFFF000u;
 	Fight(402, 5);
-	g_now = (LONG)(0xFFFFF000u + CH::kLimitMs + CH::kGraceMs - 1);
-	CH::OnFrame();
+	Pass(CH::kLimitMs + CH::kGraceMs - 1);
 	CHECK(CounterOf(402) == 1);
-	g_now = (LONG)(0xFFFFF000u + CH::kLimitMs + CH::kGraceMs);
-	CH::OnFrame();
+	Pass(1);
 	CHECK(CounterOf(402) == 0 && CH::Test::DropsWatchdog() == 1);
 	// the TEST seam: an OwnerEnd endMs after the take
 	Fresh();
@@ -385,8 +395,7 @@ void CaseWatchdog()
 	CH::OwnerEnd(0, true);
 	CH::OnFrame();
 	CHECK(CounterOf(405) == 1 && CH::Test::UnknownEnd() == 1 && CH::Test::DropsEnd() == 0);
-	g_now += CH::kLimitAirMs + CH::kGraceMs;
-	CH::OnFrame();
+	Pass(CH::kLimitAirMs + CH::kGraceMs);
 	CHECK(CounterOf(405) == 0 && CH::Test::DropsWatchdog() == 1);
 	Post(0x59, 0, MakeKeys(8), 1);
 	CH::AfterCombatCall(0);
@@ -473,8 +482,7 @@ void CaseTakeGate()
 	CHECK(CounterOf(1107) == 0 && CH::Test::DropsEnd() == 1);
 	// a hold of the current opening never started: the outer bound and the watchdog sink, as before 5238
 	Fight(1109, 44);
-	g_now += CH::kLimitAirMs + CH::kGraceMs;
-	CH::OnFrame();
+	Pass(CH::kLimitAirMs + CH::kGraceMs);
 	CHECK(CounterOf(1109) == 0 && CH::Test::DropsWatchdog() == 1 && CH::Test::DropsOuter() == 1);
 	CHECK(g_wdCalls == 1 && g_wdId == 1109);
 	char line[700];
@@ -523,14 +531,12 @@ void CaseBurst()
 	{
 		if (k == 4) continue;
 		CH::FightStarted(2001 + 2 * k);
-		g_now += 4500;
-		CH::OnFrame();
+		Pass(4500);
 		CH::OwnerEnd(2001 + 2 * k, true);
 		CH::OnFrame();
 	}
 	CHECK(CH::Test::DropsEnd() == 8 && CH::Test::DropsWatchdog() == 0 && CH::Test::Held() == 1);
-	g_now = t0 + 5 * (CH::kLimitAirMs + CH::kGraceMs) - 1;
-	CH::OnFrame();
+	Pass((DWORD)(t0 + 5 * (CH::kLimitAirMs + CH::kGraceMs) - 1 - g_now));
 	CHECK(CH::Test::Held() == 1);
 	g_now += 1;
 	CH::OnFrame();
@@ -543,10 +549,9 @@ void CaseBurst()
 	Fight(3001, 80);
 	Fight(3003, 81);
 	Pump();
-	g_now += 10000;
+	Pass(10000);
 	CH::FightStarted(3003);
-	g_now += CH::kLimitAirMs + CH::kGraceMs - 1;
-	CH::OnFrame();
+	Pass(CH::kLimitAirMs + CH::kGraceMs - 1);
 	CHECK(CH::Test::DropsWatchdog() == 1 && CH::Test::Held() == 1);   // 3001 never started: its outer bound (22 s) fired
 	g_now += 1;
 	CH::OnFrame();
@@ -572,8 +577,7 @@ void CaseLoadDuringFight()
 	CHECK(CH::Test::Gone() == 1 && LogHas("the record is gone (a record of this event id with other keys"));
 	// the other one's record is gone altogether: the watchdog finds nothing (603 was taken second: queue position 1, its
 	// outer bound two fights long, 4783)
-	g_now += 2 * (CH::kLimitAirMs + CH::kGraceMs);
-	CH::OnFrame();
+	Pass(2 * (CH::kLimitAirMs + CH::kGraceMs));
 	CHECK(CH::Test::Gone() == 2 && CH::Test::Held() == 0 && LogHas("no RunCombatSim record of this event id in either half"));
 	CHECK(CH::CurrentState() == CH::kActive && g_reports == 0);
 }

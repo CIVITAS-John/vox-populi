@@ -1177,6 +1177,22 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 	o.constantRgba = c.constantRgba;
 	o.pass = c.pass;
 	o.tess = c.tess;
+	// ticket 5676: the player's BicubicTerrainTessSubdiv as recorded (render_lod_subdiv, the value PlayerTessSubdiv gave the
+	// live scene, so no GraphicsSettingsDX11.ini of this machine is read); a bundle without it was recorded at 2
+	if(rc.count("render_lod_subdiv"))
+	{
+		const std::string sd = get("render_lod_subdiv");
+		double dsd = 0;
+		if(!ParseNum(sd, 1, c5r::terrain::kMaxTessSubdiv, dsd) || dsd != (int)dsd)
+			return Fail(kUnsupported, "render_lod_subdiv '" + sd + "': a whole number 1.." + std::to_string(c5r::terrain::kMaxTessSubdiv));
+		o.lodSubdiv = (int)dsd;
+	}
+	Emit("sceneshot: render_config: terrain lod subdiv %d%s", o.lodSubdiv, rc.count("render_lod_subdiv") ? "" : " (not recorded)");
+	// ticket 5701: the factor-2 grid as recorded (render_factor2_grid=1, written only when on; ParseHostConfig checked it);
+	// --set render_factor2_grid=0|1 replaces it for the grid-against-tessellation compare of a recording (a diagnosis)
+	o.factor2Grid = get("render_factor2_grid") == "1";
+	Emit("sceneshot: render_config: terrain factor-2 grid %d%s", o.factor2Grid ? 1 : 0,
+	     rc.count("render_factor2_grid") ? "" : " (not recorded: off)");
 	o.water = c.water;
 	o.waterMode = water == "placeholder" ? WaterSceneOptions::kPlaceholder : WaterSceneOptions::kFull;
 	o.waterFreeze = freeze == "1";
@@ -1481,6 +1497,10 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 		// a bundle recorded before 0883, or "0": every figure without a strike closed in to the reach)
 		o.unitsOpt.attackerStepHold = get("render_units_attacker_step_hold") == "1";
 		Emit("sceneshot: render_config: units attacker_step_hold %d", o.unitsOpt.attackerStepHold ? 1 : 0);
+		// ticket 5978: a fight across the seam as recorded (render_units_fight_across_seam "1"; absent, a bundle recorded before
+		// 5978, or "0": the attackers ran the long way round)
+		o.unitsOpt.fightAcrossSeam = get("render_units_fight_across_seam") == "1";
+		Emit("sceneshot: render_config: units fight_across_seam %d", o.unitsOpt.fightAcrossSeam ? 1 : 0);
 		// ticket 0886 (rule A): an answering attacker's hold as recorded (render_units_answerer_holds "1"; absent, a bundle
 		// recorded before 0886, or "0": an attacker that can answer ran up under melee_reach)
 		o.unitsOpt.answererHolds = get("render_units_answerer_holds") == "1";
@@ -1562,6 +1582,17 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 	o.bake.res.nearCaches = get("render_bake_near") == "1";
 	o.bake.res.nearOptions.minClass = o.bake.res.sizeClass;   // as the server's (srv_render_host.cpp, issue 0371)
 	Emit("sceneshot: render_config: near pairs %d", o.bake.res.nearCaches ? 1 : 0);
+	// ticket 5643: the terrain bake order (render_bake_fresh_first as ParseHostConfig read it from render_config; no
+	// recorder writes it, so absent: the TEST variable C5_RENDER_BAKE_FRESH_FIRST, else 0). Like the budgets above it
+	// changes when a tile is baked, not what is baked, so the settled picture and the run's P1 stand (the 5643 proof)
+	{
+		const char* src = nullptr;
+		const char* badEnv = nullptr;
+		const int ff = RenderBakeFreshFirst(&src, &badEnv);
+		o.bake.res.freshFirst = ff >= 1;
+		o.bake.res.balancedBake = ff == 1;
+		Emit("sceneshot: render_config: bake fresh first %d (%s)%s%s", ff, src, badEnv ? "; ignored: " : "", badEnv ? badEnv : "");
+	}
 	// ticket 0495 (format version 8): the trees as recorded (render_forest "1": their state from forest.bin, their table
 	// reads from feed.bin's PLOTS caller 4); a bundle without the key draws none
 	o.forest = get("render_forest") == "1" ? 1 : 0;

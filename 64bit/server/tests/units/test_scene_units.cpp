@@ -886,7 +886,9 @@ std::string Tsv(const std::vector<std::vector<std::string>>& rows)
 
 // The 4352 fixture's warrior and trireme (render/tests/units/units_fixture.h) with the ID columns the scene reads; `bad`
 // adds UNIT_NOART (an art row the database HAS whose member's model is in no package: ModelNotFound, the pre-check fails;
-// ticket 5080: a row the database lacks is no longer fatal, test_units_missing_art.cpp); `noArt` leaves the art tables out.
+// ticket 5080: a row the database lacks is no longer fatal, test_units_missing_art.cpp) and, since ticket 5859, drops the
+// warrior's and trireme's ArtDefine_UnitInfos rows, so that the one failing row is every row with art (one failing row
+// beside good ones is left out: test_units_missing_art.cpp); `noArt` leaves the art tables out.
 std::unique_ptr<c5m::TsvTables> TestDb(bool bad, bool noArt = false, bool noAnimTables = false)
 {
 	std::unique_ptr<c5m::TsvTables> db(new c5m::TsvTables());
@@ -899,8 +901,12 @@ std::unique_ptr<c5m::TsvTables> TestDb(bool bad, bool noArt = false, bool noAnim
 	db->add("Units", Tsv(units), &e);
 	if(!noArt)
 	{
-		std::vector<std::vector<std::string>> infos = {{"Type", "Formation", "DamageStates"}, {"ART_DEF_UNIT__WARRIOR", "Warrior", "1"},
-		                                               {"ART_DEF_UNIT_TRIREME", "\\N", "3"}};
+		std::vector<std::vector<std::string>> infos = {{"Type", "Formation", "DamageStates"}};
+		if(!bad)   // ticket 5859: one failing row beside good ones is left out, so `bad` keeps the fixture's two without art rows
+		{          // (NoArtRow, a database gap): UNIT_NOART is then every row with art, and its failure is still D125's route
+			infos.push_back({"ART_DEF_UNIT__WARRIOR", "Warrior", "1"});
+			infos.push_back({"ART_DEF_UNIT_TRIREME", "\\N", "3"});
+		}
 		std::vector<std::vector<std::string>> infoMembers = {{"UnitInfoType", "UnitMemberInfoType", "NumMembers"},
 		                                                     {"ART_DEF_UNIT__WARRIOR", "ART_DEF_UNIT_MEMBER_WARRIOR_V2", "3"},
 		                                                     {"ART_DEF_UNIT__WARRIOR", "ART_DEF_UNIT_MEMBER_WARRIOR", "6"},
@@ -3238,7 +3244,7 @@ bool CaseAnimFile()
 	const ca::TimelineStatus ts = ca::readTimelineFile(c5r::gamefs::fromUtf8(file), back, start);
 	EXPECT(ts.ok() && back.frames.size() == 2 && back.frames[0].events.size() == 1 && back.frames[0].events[0].kind == ca::EventKind::Create);
 	EXPECT(back.frames[0].seq == 1 && back.frames[0].exe_frame == 41 && back.frames[1].seq == 2 && back.frames[1].exe_frame == 42 &&
-	       back.frames[1].dt == 0.25 && back.players.size() == 1);
+	       back.frames[1].dt == 0.2 && back.players.size() == 1);   // ticket 5798: the step of a 0.25 s frame (the controller always cut it so)
 	// the folder gone: LOUD once, the scene draws on
 	DeleteFileA(file.c_str());
 	RemoveDirectoryA(dir.c_str());
@@ -4787,8 +4793,10 @@ bool CaseWalkTurnEdges()
 // Ticket 5508 (CombatParams::walk_home_turned, unit-combat-server.md 18.121): a unit whose survivors walked home turned
 // keeps the turned facing after its fight (stock's [L W348]): keepTurned takes the facing of the yaw (facing 1 at 90
 // degrees, turned 120 degrees to facing 5 at 210 = -150), draws it at once (no 0685 turn) while the unit stands, and the
-// unit's next move walks from it; a turn, an arrival, a place, a create or a removal ends it; a yaw no facing has, or a
-// unit not followed, keeps nothing.
+// unit's next move walks from it; a turn, an arrival, a place, a create or a removal ends it; a yaw that is not finite, or a
+// unit not followed, keeps nothing. Ticket 5591 (18.133): a yaw between two facings (a target off the line; before 5591
+// refused) is kept exactly: the scene's unit has it beside the nearest facing, nothing turns it back or turns it twice, and
+// the next move's walk turns from it.
 bool CaseFightKeepsTurnedFacing()
 {
 	const double dt = 1.0 / 60.0;
@@ -4808,9 +4816,9 @@ bool CaseFightKeepsTurnedFacing()
 	wf.follow(TurnFrame({TurnEv(ca::EventKind::Create, 1)}, dt));
 	wf.advance(dt, kRate075);
 	EXPECT(drawn(wf) == 1);
-	EXPECT(!wf.keepTurned(kTurnKey, (float)(-120.0 * deg)));   // no facing has this yaw
+	EXPECT(!wf.keepTurned(kTurnKey, (float)std::nan("")));
 	EXPECT(drawn(wf) == 1);
-	EXPECT(wf.keepTurned(kTurnKey, (float)(-150.0 * deg + 0.01)));
+	EXPECT(wf.keepTurned(kTurnKey, (float)(-150.0 * deg + 0.0005)));   // the facing's own but for rounding
 	int fc = -1;
 	EXPECT(wf.kept(kTurnKey, fc) && fc == 5 && drawn(wf) == 5);
 	wf.follow(TurnFrame({}, dt));
@@ -4836,6 +4844,60 @@ bool CaseFightKeepsTurnedFacing()
 		EXPECT(w2.keepTurned(kTurnKey, (float)(30.0 * deg)) && drawn(w2) == 2);
 		w2.follow(TurnFrame({TurnEv(k, 1, 0, 1)}, dt));
 		EXPECT(!w2.kept(kTurnKey, fc) && drawn(w2) == 1);
+	}
+	// 5591: 115 degrees clockwise of 0, 25 from facing 4 (-90) and 35 from facing 5 (-150)
+	auto unit = [](const WalkFacings& w) {
+		cu::UnitScene sc;
+		cu::UnitInput u;
+		u.player = 0;
+		u.id = 1001;
+		u.facing = 1;
+		sc.units.push_back(u);
+		w.apply(sc);
+		return sc.units[0];
+	};
+	const float off = (float)(-115.0 * deg);
+	WalkFacings w3;
+	w3.follow(TurnFrame({TurnEv(ca::EventKind::Create, 1)}, dt));
+	w3.advance(dt, kRate075);
+	EXPECT(!unit(w3).has_yaw);
+	EXPECT(w3.keepTurned(kTurnKey, off));
+	for(int k = 0; k < 60; ++k)
+	{
+		w3.follow(TurnFrame({}, dt));
+		w3.advance(dt, kRate075);
+		const cu::UnitInput u = unit(w3);
+		float yaw = 0;
+		EXPECT(u.facing == 4 && u.has_yaw && u.yaw == off && w3.turnYaws().empty() && !w3.drawnYaw(kTurnKey, fc, yaw));
+	}
+	// a held view (5591: the frames after a fight's end) has the old facing: the kept heading goes over it
+	{
+		cu::UnitScene sc;
+		cu::UnitInput u;
+		u.player = 0;
+		u.id = 1001;
+		u.facing = 1;
+		sc.units.push_back(u);
+		w3.applyKept(sc);
+		EXPECT(sc.units[0].facing == 4 && sc.units[0].has_yaw && sc.units[0].yaw == off);
+	}
+	// the move walks from it: laid at the facing, drawn at the kept yaw and turning from there at the unit's rate (4.5 a frame)
+	w3.follow(TurnFrame({TurnEv(ca::EventKind::Move, 0, 2)}, dt));
+	w3.advance(dt, kRate075);
+	{
+		const cu::UnitInput u = unit(w3);
+		float yaw = 0;
+		EXPECT(u.facing == 4 && !u.has_yaw && w3.drawnYaw(kTurnKey, fc, yaw) && fc == 4);
+		EXPECT(std::fabs(TurnDeg(yaw) + 110.5) < 0.01);
+	}
+	for(ca::EventKind k : {ca::EventKind::Turn, ca::EventKind::Arrive, ca::EventKind::Place, ca::EventKind::Create,
+	                       ca::EventKind::Remove})
+	{
+		WalkFacings w2;
+		w2.follow(TurnFrame({TurnEv(ca::EventKind::Create, 1)}, dt));
+		EXPECT(w2.keepTurned(kTurnKey, off) && unit(w2).has_yaw);
+		w2.follow(TurnFrame({TurnEv(k, 1, 0, 1)}, dt));
+		EXPECT(!unit(w2).has_yaw && unit(w2).facing == 1);
 	}
 	return true;
 }
@@ -5134,6 +5196,8 @@ bool CaseWalkHeadingHost()
 #include "test_scene_units_fights.inc"   // issue 4774: the fight_* cases
 #include "test_scene_units_merge.inc"    // ticket 4724 item 0: where 4772 and 4774 meet (the merge_* cases)
 #include "test_scene_units_motion.inc"   // ticket 4724: the fights' figure motion (the motion_* cases)
+#include "test_scene_units_seam.inc"     // ticket 5978: a fight across the seam of a wrapping map (the seam_* cases)
+#include "test_scene_units_seamdump.inc" // ticket 6050: the TEST ONLY dump of a seam fight (the seam_dump case)
 #include "test_scene_units_walkopen.inc" // ticket 5066: the walk home when the attacker's walk is open (walkopen_* cases)
 #include "test_scene_units_afterwalk.inc"   // ticket 5065: the hold behind an open walk (the afterwalk_* cases)
 #include "test_scene_units_routework.inc"   // ticket 5222: a worker on Route To keeps its work (the routework_* cases)
@@ -5143,6 +5207,10 @@ bool CaseWalkHeadingHost()
 #include "test_scene_units_moorleave.inc"   // ticket 5502: the walk's yaw on the drawn root, an extra's heading handed over
 #include "test_scene_units_fogattack.inc"   // ticket 5129: an attack out of the fog (the fogattack_* cases)
 #include "test_scene_units_fightend.inc"    // ticket 5117: the fights' end lines, a queued fight, dead entries (fightend_*)
+#include "test_scene_units_givenup.inc"     // ticket 5794: a fight the shell let go ends at once (the givenup_* cases)
+#include "test_scene_units_framestep.inc"   // ticket 5798: a frame gives a fight at most 0.2 s (the framestep_* cases)
+#include "test_scene_units_unseen.inc"      // ticket 5806: the strategic view: frames closed without a picture (the unseen_* cases)
+#include "test_scene_units_leaderscreen.inc"   // ticket 5819: a leader's screen: the fights stand behind it (the stand_* cases)
 #include "test_scene_units_heldembark.inc"  // ticket 5118: a unit embarked out of view and held in a fight (heldembark_*)
 #include "test_scene_units_embattack.inc"   // ticket 5463: an embarked unit walks, attacks a land unit and advances (embattack_*)
 #include "test_scene_units_walkquiet.inc"   // ticket 5150: F9's walk end in time, not drawn frames (the walkquiet_* cases)
@@ -5150,6 +5218,150 @@ bool CaseWalkHeadingHost()
 #include "test_scene_units_corelessfight.inc"   // ticket 5515: the coreless walk's fight bound (the corelessfight_* cases)
 #include "test_scene_units_particles.inc"   // ticket 4790 stage 4: the particles drawn after the units (particles_after_units)
 #include "test_scene_units_smoke.inc"       // ticket 4989: a unit extra's own particles with render_particles 0 (extras_smoke)
+#include "test_scene_units_live.inc"        // ticket 5730: ServerUnits switched in the running game (live_*)
+#include "test_scene_units_smokelive.inc"   // ticket 5980: a unit extra's own particles switched in the running game (live_smoke*)
+#include "test_scene_units_loadretry.inc"   // ticket 5986: what is off for a load is tried again at the next one (load_retry_*)
+
+// Ticket 5591 (unit-combat-server.md 18.133, 18.137), on MotionRig (test_scene_units_motion.inc: the host's frame, every
+// placed figure). (1) An attacker that stood with its back to the defender keeps the heading its fight gave it: in the 2 s
+// after the End nobody runs or jumps (before 5591 the unit's held view, kept while its figures walk back, still had the
+// facing from before the fight, by reading: a run back to the old slots, then a jump). (2) A heading between two facings is
+// drawn exactly and stays; the next fight starts from the places drawn. (3) The same for a unit in the fog, whose start
+// places come from the table (AnimRunner::tableInput).
+bool CaseMotionKeptHeading()
+{
+	g_log.clear();
+	MotionRig r;
+	if(!r.open())
+	{
+		printf("motion_kept_heading: open: %s\n", r.why.c_str());
+		return false;
+	}
+	typedef std::map<uint16_t, std::pair<float, float>> Figs;
+	r.runner.setUnplacedFromTable(true);   // the product's default
+	r.fog.assign(80, 0);
+	for(SrvFeed::PlayerRecord& p : r.port.players)
+		p.activeTeam = 1;   // the opponent looks: the fog never hides the active team's own units
+	const float kStep = 3.0f;   // units a figure may go in a frame (its run: 1.7)
+	// how far any figure of `a` is from the nearest of `b`: once a fight has ended a place is drawn as that place's own
+	// figure, whichever walked there, so the figures' numbers do not compare across the end
+	auto apart = [](const Figs& a, const Figs& b) {
+		float m = 0;
+		for(const auto& kv : a)
+			m = (std::max)(m, MinDistTo(b, kv.second.first, kv.second.second));
+		return m;
+	};
+	uint32_t seq = 3;
+	int damage[2] = {0, 0};
+	const uint16_t flags = (uint16_t)((kFightFlags & ~SrvFeed::kCombatAttackerAdvances) | SrvFeed::kCombatDefenderRetaliates);
+	auto units = [&]() {   // the attacker faces west (4), its opponent stands east of it and faces it
+		r.port.units = {Rec(0, 1001, 7, 22, 4, cu::kFlagVisible, damage[0], 100, seq), Rec(1, 2001, 7, 23, 4, cu::kFlagVisible, damage[1], 100, seq)};
+	};
+	units();
+	r.core.onBatch(BatchOf({Ev(1, SrvFeed::kUnitCreated, 0, 1001, 7, 0, 22), Ev(2, SrvFeed::kUnitCreated, 1, 2001, 7, 0, 23)}), r.t);
+	for(int k = 0; k < 3; ++k)
+		EXPECT(r.frame());
+	const Figs old = r.figs(0, 1001);
+	EXPECT(old.size() >= 2);
+	auto attack = [&](int a, int d) {
+		damage[0] += a;
+		damage[1] += d;
+		SrvFeed::Batch b = BatchOf({});
+		AddCombat(b, seq, 0, 1001, 1, 2001, flags, 4242 + seq, damage[0], damage[1]);
+		b.events.push_back(Ev(seq + 1, SrvFeed::kUnitSetDamage, 1, 2001, damage[1], damage[1] - d));
+		b.events.push_back(Ev(seq + 2, SrvFeed::kUnitSetDamage, 0, 1001, damage[0], damage[0] - a));
+		seq += 3;
+		units();
+		r.core.onBatch(b, r.t);
+	};
+	// frames until the fight is over; first: how far the attacker's first drawn figures are from their places in `from`;
+	// longest: the longest step any of them makes in one frame
+	float first = 0, longest = 0;
+	auto play = [&](const Figs& from) {
+		Figs prev;
+		first = longest = 0;
+		int fight = 0;
+		for(int k = 0; k < 30 * 14; ++k)
+		{
+			if(!r.frame())
+				return false;
+			const Figs now = r.figs(0, 1001);
+			if(!now.empty())
+			{
+				if(prev.empty())
+					first = MaxShift(now, from);
+				else
+					longest = (std::max)(longest, apart(now, prev));
+				prev = now;
+			}
+			if(r.af.hold().named(0, 1001))
+				++fight;
+			else if(fight)
+				return true;
+		}
+		return false;
+	};
+	attack(0, 20);
+	EXPECT(play(old));
+	const Figs end = r.figs(0, 1001);
+	float after = 0, step = 0;
+	Figs prev = end;
+	for(int k = 0; k < 60; ++k)
+	{
+		EXPECT(r.frame());
+		const Figs now = r.figs(0, 1001);
+		step = (std::max)(step, apart(now, prev));
+		after = (std::max)(after, apart(now, end));
+		prev = now;
+	}
+	int fc = -1;
+	const int64_t key = UnitKeyOf(0, 1001);
+	const bool kept = r.runner.walkFacings().kept(key, fc);
+	printf("motion_kept_heading: (1) longest step in the fight %.2f, after its end %.2f, farthest from the end place %.2f, from the "
+	       "start place %.2f; kept %d facing %d\n",
+	       longest, step, after, MaxShift(prev, old), kept ? 1 : 0, fc);
+	// a survivor within walk_home_min_move (1 unit) of its place goes there only after the end
+	EXPECT(longest < kStep && step < kStep && after < 1.05f && kept && fc == 1);
+	EXPECT(MaxShift(prev, old) > 5.0f);   // turned slots, not the old ones
+	// (2) 25 degrees off facing 1 (90), as a fight off the line leaves it
+	const float yaw = (float)(115.0 * kTurnPi / 180.0), by = (float)(25.0 * kTurnPi / 180.0);
+	EXPECT(const_cast<WalkFacings&>(r.runner.walkFacings()).keepTurned(key, yaw));
+	float rx = 0, ry = 0;
+	EXPECT(cu::plotCentre(r.g, 2, 2, rx, ry).ok());
+	Figs want;
+	for(const auto& kv : prev)
+	{
+		const float ex = kv.second.first - rx, ey = kv.second.second - ry, c = std::cos(by), s = std::sin(by);
+		want[kv.first] = std::make_pair(rx + c * ex - s * ey, ry + s * ex + c * ey);
+	}
+	const uint64_t twice = r.runner.walkYawPlaced();
+	for(int k = 0; k < 60; ++k)
+	{
+		EXPECT(r.frame());
+		EXPECT(MaxShift(r.figs(0, 1001), want) < 0.01f);
+	}
+	EXPECT(r.runner.walkYawPlaced() == twice);   // laid at the yaw, not turned to it
+	attack(0, 10);
+	EXPECT(play(want));
+	printf("motion_kept_heading: (2) the fight that starts at 115 degrees: %.2f from the places drawn, longest step %.2f\n", first, longest);
+	EXPECT(first < kStep && longest < kStep);
+	// (3) in the fog when the fight names it
+	for(int k = 0; k < 90; ++k)
+		EXPECT(r.frame());
+	EXPECT(const_cast<WalkFacings&>(r.runner.walkFacings()).keepTurned(key, yaw));
+	r.fog[22] = 1;
+	for(int k = 0; k < 3; ++k)
+		EXPECT(r.frame());
+	EXPECT(r.figs(0, 1001).empty());
+	const uint64_t fromTable = r.runner.motionCounters().sidesFromTable;
+	attack(0, 10);
+	EXPECT(play(want));
+	printf("motion_kept_heading: (3) the same out of the fog: %.2f, longest step %.2f, sides from the table %llu\n", first, longest,
+	       (unsigned long long)(r.runner.motionCounters().sidesFromTable - fromTable));
+	EXPECT(r.runner.motionCounters().sidesFromTable == fromTable + 1 && first < kStep && longest < kStep);
+	EXPECT(LogCount("issue 4724") == 0);
+	return true;
+}
 
 // Ticket 5256 (unit-combat-server.md 18.96, "The second record"): the logs must name a fight that ends with owner 0.
 // (1) 25 AnimFailed notes of another kind use up the per-status limit (the first 20, then every 100th), as the embarked-art
@@ -5524,6 +5736,21 @@ const Case kCases[] = {
     {"fightend_queued_controller", CaseFightEndQueuedController, true},   // ticket 5117 (2): the queue refuses nothing
     {"fightend_queued_not_held", CaseFightEndQueuedNotHeld, true},        // ticket 5117 (2): a side not held: Refused, named
     {"fightend_dead_entry", CaseFightEndDeadEntry, true},                 // ticket 5117 (4): 5102's repair line and count
+    {"givenup_queued", CaseGivenUpQueued, false},            // ticket 5794: let go while it waits in the clock
+    {"givenup_playing", CaseGivenUpPlaying, false},          // ticket 5794: let go in its middle; the next one starts
+    {"givenup_behind_walk", CaseGivenUpBehindWalk, false},   // ticket 5794: let go behind an open walk; what must wait waits
+    {"givenup_ids", CaseGivenUpIds, false},                  // ticket 5794: early, late, twice, across a load, nonsense
+    {"givenup_controller", CaseGivenUpController, true},     // ticket 5794: the product path, two living fighters
+    {"framestep_feed", CaseFrameStepFeed, false},            // ticket 5798: the feed's step after a gap
+    {"framestep_gap", CaseFrameStepGap, true},               // ticket 5798: a 20 s gap in a fight, the product path
+    {"framestep_log", CaseFrameStepLog, true},               // ticket 5798: the trigger records at 60, 30 and 5 frames a second
+    {"unseen_same_records", CaseUnseenSameRecords, true},    // ticket 5806: the same records with the strategic view open
+    {"unseen_word", CaseUnseenWord, true},                   // ticket 5806: the section's unseen frame, and when none is closed
+    {"stand_same", CaseStandSame, true},                     // ticket 5819: the same records and pictures after a leader's screen
+    {"stand_late_records", CaseStandLateRecords, true},      // ticket 5819: the records come behind the screen
+    {"stand_kill", CaseStandKill, true},                     // ticket 5819: a unit dies in a fight that stood
+    {"stand_bound", CaseStandBound, true},                   // ticket 5819: 10 min of one screen at most
+    {"stand_others", CaseStandOthers, true},                 // ticket 5819: no fight; a live change that waits for one
     {"heldembark_plain", CaseHeldEmbarkPlain, true},           // ticket 5118: the flushed Embark and the attack in one drain
     {"heldembark_teleport_hold", CaseHeldEmbarkTeleportHold, true},   // ticket 5118: behind 0973's queue
     {"heldembark_barrier", CaseHeldEmbarkBarrier, true},       // ticket 5118: a fight names the unit before its Embark passes
@@ -5547,6 +5774,19 @@ const Case kCases[] = {
     {"motion_others", CaseMotionOthers, true},   // issue 4726: the interceptor and a damage member through the adapter
     {"fight_overkill", CaseFightOverkill, true},   // issue 4726: an unclamped final damage (found live) plays
     {"motion_hidden_return", CaseMotionHiddenReturn, true},   // issue 4729: a unit hidden in its fight walks back drawn
+    {"motion_kept_heading", CaseMotionKeptHeading, true},     // ticket 5591: the heading a fight gave is drawn, and starts the next
+    {"seam_foot", CaseSeamFoot, true},
+    {"seam_kill", CaseSeamKill, true},
+    {"seam_riders", CaseSeamRiders, true},
+    {"seam_ranged", CaseSeamRanged, true},
+    {"seam_city", CaseSeamCity, true},
+    {"seam_elsewhere", CaseSeamElsewhere, true},
+    {"seam_place0", CaseSeamPlace0, true},
+    {"seam_place1", CaseSeamPlace1, true},
+    {"seam_place2", CaseSeamPlace2, true},
+    {"seam_place3", CaseSeamPlace3, true},
+    {"seam_digest", CaseSeamDigest, true},   // ticket 5978
+    {"seam_dump", CaseSeamDump, true},       // ticket 6050: the dump holds a seam attacker seen in the wrap copy -1
     // ticket 5066: the walk home when the attacker's walk is open at its fight's start (test_scene_units_walkopen.inc)
     {"walkopen_move_attack_rush", CaseWalkOpenMoveAttackRush, true},
     {"walkopen_move_attack_foot", CaseWalkOpenMoveAttackFoot, true},
@@ -5687,6 +5927,29 @@ const Case kCases[] = {
     // setSwapWaitsBehind(false) = main's lines byte for byte
     {"embattack_off", CaseEmbAttackOff, true},
     {"embattack_gone", CaseEmbAttackGone, true},   // ticket 5470: the attacker removed while its swap waits
+    {"live_start_parked", CaseLiveStartParked, true},   // ticket 5730
+    {"live_park_again", CaseLiveParkAgain, true},
+    {"live_park_precheck", CaseLiveParkPrecheck, true},
+    {"live_waits_positions", CaseLiveWaitsForPositions, true},
+    {"live_combat", CaseLiveCombat, true},   // ticket 5731
+    {"live_combat_walk", CaseLiveCombatWalk, true},
+    {"live_trigger_reads", CaseLiveTriggerReads, true},   // ticket 5801
+    {"live_first_switch", CaseLiveFirstSwitch, true},
+    {"live_reads_twice", CaseLiveReadsTwice, true},
+    {"live_units_twice", CaseLiveUnitsTwice, true},
+    {"live_units_many", CaseLiveUnitsMany, true},
+    {"live_dropped_ends", CaseLiveDroppedEnds, true},
+    {"live_reads_fail", CaseLiveReadsFail, true},
+    {"live_reads_end", CaseLiveReadsEnd, true},
+    {"live_walk_at_switch", CaseLiveWalkAtSwitch, true},   // ticket 5802: a unit that walks at a switch to 1 runs, off row too
+    {"live_smoke", CaseLiveSmoke, true},   // ticket 5980: AircraftDamageSmoke switched in the running game
+    {"live_smoke_load", CaseLiveSmokeLoad, true},
+    {"live_smoke_no_stream", CaseLiveSmokeNoStream, true},
+    {"live_smoke_fight", CaseLiveSmokeFight, true},
+    {"live_smoke_off", CaseLiveSmokeOff, true},
+    {"load_retry_extras", CaseLoadRetryExtras, true},   // ticket 5986
+    {"load_retry_refused", CaseLoadRetryRefused, true},
+    {"load_retry_routes", CaseLoadRetryRoutes, true},
 };
 
 // ------------------------------------------------------------------------------------- issue 4460: the pre-check mode

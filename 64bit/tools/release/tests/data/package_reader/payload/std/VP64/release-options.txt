@@ -1,0 +1,2 @@
+# the release's option set (synthetic)
+Extras	HiddenEmbarks	1

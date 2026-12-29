@@ -70,7 +70,7 @@ bool readFile(const std::wstring& p, std::string& out)
 
 }  // namespace
 
-size_t loadScriptTable(const std::wstring& install, c5m::TableSource* db, ScriptTable& out)
+size_t loadScriptTable(const std::wstring& install, c5m::TableSource* db, ScriptTable& out, const std::atomic<bool>* cancel)
 {
 	std::vector<std::wstring> files;
 	if(!install.empty())
@@ -82,6 +82,8 @@ size_t loadScriptTable(const std::wstring& install, c5m::TableSource* db, Script
 	size_t rows = 0;
 	for(const std::wstring& p : files)
 	{
+		if(cancel && *cancel)
+			return rows;
 		std::string text;
 		if(readFile(p, text))
 			rows += out.loadXml(text);
@@ -273,18 +275,145 @@ TriggerStream::~TriggerStream()
 	close(why);
 }
 
-bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, std::string& why)
+// ---- ticket 5801: what open() reads, read beforehand ----
+bool RowsKept::rows(const std::string& table, const std::vector<std::string>& columns, std::vector<c5m::DbRow>& out, c5m::Error* err)
 {
+	std::string key = table;
+	for(const std::string& c : columns)
+		key += '\n' + c;
+	auto it = kept_.find(key);
+	if(it == kept_.end())
+	{
+		if(!keep_)
+		{
+			++missed_;
+			if(else_)
+				return else_->rows(table, columns, out, err);
+			if(err)
+				err->what = "table " + table + " was not read beforehand";
+			return false;
+		}
+		Answer a;
+		a.ok = keep_->rows(table, columns, a.rows, &a.err);
+		it = kept_.emplace(key, std::move(a)).first;
+	}
+	out = it->second.rows;
+	if(!it->second.ok && err)
+		*err = it->second.err;
+	return it->second.ok;
+}
+
+namespace {
+
+const char* const kNoScripts = "no 3D script under the install's Assets nor in Audio_3DSounds: no loop flag known";
+
+// ArtDefine_UnitMemberCombatWeapons as open() asks for it
+bool weaponRows(c5m::TableSource& db, std::vector<c5m::DbRow>& rows, c5m::Error& e)
+{
+	return db.rows("ArtDefine_UnitMemberCombatWeapons", {"UnitMemberType", "Index", "WeaponTypeTag", "WeaponTypeSoundOverrideTag"}, rows, &e);
+}
+
+// The install's files for a read that may be cancelled: from then on it holds none, so the library's load ends at once
+class CancellableFiles : public c5m::FileProvider
+{
+public:
+	CancellableFiles(c5m::FileProvider& f, const std::atomic<bool>* c) : f_(f), c_(c) {}
+	bool read(const std::string& n, c5m::Bytes& out, std::string* origin) override { return !(c_ && *c_) && f_.read(n, out, origin); }
+	bool exists(const std::string& n, std::string* origin) override { return !(c_ && *c_) && f_.exists(n, origin); }
+
+private:
+	c5m::FileProvider& f_;
+	const std::atomic<bool>* c_;
+};
+
+double msNow()
+{
+	LARGE_INTEGER t, f;
+	QueryPerformanceCounter(&t);
+	QueryPerformanceFrequency(&f);
+	return 1000.0 * (double)t.QuadPart / (double)f.QuadPart;
+}
+
+}  // namespace
+
+bool readTriggerStreamData(const TriggerStreamConfig& cfg, c5m::TableSource& db, const std::atomic<bool>* cancel, TriggerStreamData& out,
+                           std::string& why)
+{
+	auto stop = [&]() {
+		if(!cancel || !*cancel)
+			return false;
+		why = "cancelled";
+		return true;
+	};
+	why.clear();
+	const double t0 = msNow();
+	// the tables first, as open() asks for them: what each reader makes of its rows is thrown away here, its rows stay
+	out.rows.keepFrom(&db);
+	{
+		std::vector<c5m::DbRow> r;
+		c5m::Error e;
+		std::string w;
+		PlotTags tags;
+		c5r::unitanim::CombatArtTables tables;
+		FightGeometry geo;
+		weaponRows(out.rows, r, e);
+		if(cfg.plotTerrain)
+			loadPlotTags(out.rows, tags, w);
+		c5r::unitanim::loadCombatTables(out.rows, tables, w);
+		geo.open(out.rows, w);
+	}
+	const double t1 = msNow();
+	out.rowsMs = t1 - t0;
+	if(stop())
+		return false;
+	std::shared_ptr<ScriptTable> scripts = std::make_shared<ScriptTable>();
+	loadScriptTable(cfg.install, &out.rows, *scripts, cancel);
+	out.rows.keepFrom(nullptr);
+	out.scripts = scripts;
+	const double t2 = msNow();
+	out.scriptsMs = t2 - t1;
+	if(stop())
+		return false;
+	if(scripts->empty())
+	{
+		why = kNoScripts;
+		return false;
+	}
+	if(cfg.effects && cfg.files && cfg.provider)
+	{
+		std::shared_ptr<c5m::EffectLibrary> lib = std::make_shared<c5m::EffectLibrary>();
+		CancellableFiles files(*cfg.provider, cancel);
+		if(c5r::effects::loadInstallEffects(*cfg.files, files, *lib, out.effectsWhy))
+			out.effects = lib;
+		else if(out.effectsWhy.empty())
+			out.effectsWhy = "not read";
+	}
+	out.effectsMs = msNow() - t2;
+	return !stop();
+}
+
+bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& dbOpen, std::string& why, TriggerStreamData* data)
+{
+	if(data)
+		data->rows.elseFrom(&dbOpen);
+	c5m::TableSource& db = data ? static_cast<c5m::TableSource&>(data->rows) : dbOpen;   // ticket 5801
 	why.clear();
 	if(em_)
 	{
 		why = "the trigger stream is already open";
 		return false;
 	}
-	loadScriptTable(cfg.install, &db, scripts_);
-	if(scripts_.empty())
+	if(data)
+		scripts_ = data->scripts;
+	else
 	{
-		why = "no 3D script under the install's Assets nor in Audio_3DSounds: no loop flag known";
+		std::shared_ptr<ScriptTable> scripts = std::make_shared<ScriptTable>();
+		loadScriptTable(cfg.install, &db, *scripts);
+		scripts_ = scripts;
+	}
+	if(!scripts_ || scripts_->empty())
+	{
+		why = kNoScripts;
 		return false;
 	}
 	subs_.reset(new Subs());
@@ -300,8 +429,7 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 	{
 		std::vector<c5m::DbRow> rows;
 		c5m::Error e;
-		if(!db.rows("ArtDefine_UnitMemberCombatWeapons", {"UnitMemberType", "Index", "WeaponTypeTag", "WeaponTypeSoundOverrideTag"},
-		            rows, &e))
+		if(!weaponRows(db, rows, e))
 		{
 			why = "ArtDefine_UnitMemberCombatWeapons: " + e.what;
 			return false;
@@ -317,6 +445,12 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 	geo_.reset(new FightGeometry());
 	effectsWhy_.clear();
 	bool effects = cfg.effects;
+	// ticket 5801: in place before the particle scenes take a reference to it; read here below where none was given
+	std::shared_ptr<c5m::EffectLibrary> ownFx;
+	if(data && data->effects)
+		fxlib_ = data->effects;
+	else
+		fxlib_ = ownFx = std::make_shared<c5m::EffectLibrary>();
 	{
 		std::string gw;
 		if(!geo_->open(db, gw))
@@ -349,7 +483,7 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 		particlesWhy_ = "no install files given to the trigger stream";
 	if(particles)
 	{
-		pscene_.reset(new SrvParticleScene(*cfg.provider, fxlib_, true));   // 5424: 4794's TEST ONLY switches, this scene only
+		pscene_.reset(new SrvParticleScene(*cfg.provider, *fxlib_, true));   // 5424: 4794's TEST ONLY switches, this scene only
 		// 5422 (effects-server.md 5.30): stock's curve age and first-frame burst update, for render_particles=1 only
 		c5r::effects::SimOptions so;
 		so.curveBeforeStep = true;
@@ -410,7 +544,7 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 	EmitterParams ep = cfg.params;
 	ep.effectsByTrigger = ep.effectsByTrigger || particles;
 	em_.reset(new TriggerEmitter(*sink, ep));
-	em_->setScripts(&scripts_);
+	em_->setScripts(scripts_.get());
 	em_->setSubstitutions(subs_.get());
 	em_->setPositions(geo_.get());
 	tap_.reset(new AnimTriggerTap(*em_));
@@ -440,17 +574,19 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 	if(effects)
 	{
 		std::string ew;
-		if(!c5r::effects::loadInstallEffects(*cfg.files, *cfg.provider, fxlib_, ew))
+		if(data && !data->effects)
+			ew = data->effectsWhy;
+		if(ownFx && (data || !c5r::effects::loadInstallEffects(*cfg.files, *cfg.provider, *ownFx, ew)))
 			effectsWhy_ = "the install's effect definitions: " + ew;
 		else
 		{
-			names_.reset(new c5r::effects::EffectNames(fxlib_));
+			names_.reset(new c5r::effects::EffectNames(*fxlib_));
 			geo_->setNames(names_.get());
 			if(ep.effectsByTrigger)   // 5378: each effect's hold after its last post is its definition's own duration
 			{
 				std::map<std::string, double> holds;
-				for(const std::string& n : fxlib_.names(c5m::FxKind::VisEffect))
-					if(const c5m::VisEffectDef* v = fxlib_.vis_effect(n))
+				for(const std::string& n : fxlib_->names(c5m::FxKind::VisEffect))
+					if(const c5m::VisEffectDef* v = fxlib_->vis_effect(n))
 						holds[n] = c5m::EffectLibrary::duration(*v, -1.0f);
 				em_->setEffectHolds(&holds);
 			}
@@ -459,7 +595,7 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 			routes_.reset(new EffectRoutes(*em_, *names_, cfg.routes));
 			routes_->setSubstitutions(subs_.get());
 			routes_->setPositions(geo_.get());
-			routes_->setScripts(&scripts_);
+			routes_->setScripts(scripts_.get());
 			auto files = [this](const std::string& file) -> const c5m::TriggerSystem* {
 				const c5m::TriggerSystem* ts = nullptr;
 				return ctl_ && ctl_->logic() && ctl_->logic()->triggers(file, ts).ok() ? ts : nullptr;
@@ -483,8 +619,8 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 		else
 		{
 			std::map<std::string, float> d;
-			for(const std::string& n : c5r::effects::modelOnlyEffects(fxlib_, *cfg.provider))
-				if(const c5m::VisEffectDef* v = fxlib_.vis_effect(n))
+			for(const std::string& n : c5r::effects::modelOnlyEffects(*fxlib_, *cfg.provider))
+				if(const c5m::VisEffectDef* v = fxlib_->vis_effect(n))
 					d[n] = (std::max)(0.0f, v->base_duration * v->base_duration_scale);
 			if(d.empty())
 				modelEffectsWhy_ = "no model-only VisEffect in the install's effect definitions";
@@ -499,33 +635,14 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 		else
 		{
 			std::vector<std::string> mixed;
-			std::map<std::string, float> d = c5r::effects::particleOnlyEffects(fxlib_, *cfg.provider, &mixed);
+			std::map<std::string, float> d = c5r::effects::particleOnlyEffects(*fxlib_, *cfg.provider, &mixed);
 			if(d.empty())
 				particlesWhy_ = "no particle-only VisEffect in the install's effect definitions";
 			pdivert_->setEffects(std::move(d));
 			pdivert_->setMixed(mixed);
 		}
 	}
-	// 4989: the unit extras' particle scene (no divert: no record of a fight is taken from the section or the log)
-	xscene_.reset();
-	xparticlesWhy_.clear();
-	xparticleLastMs_ = -1;
-	if(!cfg.extraParticleEffect.empty())
-	{
-		if(!cfg.provider)
-			xparticlesWhy_ = "no install files given to the trigger stream";
-		else if(!routes_)
-			xparticlesWhy_ = "the effect routes did not open: " + effectsWhy_;
-		else
-		{
-			c5r::effects::ParticleEffectArt art;
-			std::string aw;
-			if(!c5r::effects::resolveParticleEffect(fxlib_, *cfg.provider, cfg.extraParticleEffect, art, &aw))
-				xparticlesWhy_ = cfg.extraParticleEffect + ": " + aw;
-			else
-				xscene_.reset(new SrvParticleScene(*cfg.provider, fxlib_));
-		}
-	}
+	openExtraParticles(cfg.extraParticleEffect);   // 4989
 	// 0795: the prop route (its bones need the install's files; its trigger files are the controller's)
 	propsWhy_.clear();
 	if(cfg.props)
@@ -556,8 +673,7 @@ void TriggerStream::propsFrame(const c5r::units::FramePlan* plans, const bool* p
 	if(!props_)
 		return;
 	ctl_ = const_cast<c5r::unitanim::Controller*>(&c);   // the trigger files' cache (LogicCache::triggers caches; one thread)
-	const double dt = propsLastMs_ >= 0 && nowMs > propsLastMs_ ? (nowMs - propsLastMs_) / 1000.0 : 0.0;
-	propsLastMs_ = nowMs;
+	const double dt = propsClock_.take(nowMs);
 	// R9: the records only while route S is TAKEN (a dropped start is retried, but posing every frame for nothing is not)
 	const bool taken = !sec_ || !sec_->requireRouteS() || sec_->routeSTaken() == VPTRIG_TAKEN_YES;
 	if(!taken)
@@ -649,6 +765,34 @@ void TriggerStream::pollRouteS(std::vector<std::string>& lines)
 	if(!sec_)
 		return;
 	sec_->pollRouteS();
+	std::string line;
+	while(sec_->takeLine(line))
+		lines.push_back(line);
+}
+
+void TriggerStream::fightTime(double step)
+{
+	if(sec_)
+		sec_->fightTime(step);
+}
+
+void TriggerStream::standTime(double ms)
+{
+	if(sec_)
+		sec_->standTime(ms);
+}
+
+void TriggerStream::unseenFrame(int64_t frameId)
+{
+	if(sec_)
+		sec_->unseenFrame(frameId);
+}
+
+void TriggerStream::takeGivenUp(std::vector<uint32_t>& ids, std::vector<std::string>& lines)
+{
+	if(!sec_)
+		return;
+	sec_->takeGivenUp(ids);
 	std::string line;
 	while(sec_->takeLine(line))
 		lines.push_back(line);
@@ -817,8 +961,7 @@ void TriggerStream::modelEffectsFrame(double nowMs)
 {
 	if(!divert_)
 		return;
-	const double dt = modelLastMs_ >= 0 && nowMs > modelLastMs_ ? (nowMs - modelLastMs_) / 1000.0 : 0.0;
-	modelLastMs_ = nowMs;
+	const double dt = modelClock_.take(nowMs);
 	divert_->set.tick((float)dt);
 	divert_->watchdog();
 }
@@ -853,8 +996,7 @@ void TriggerStream::particlesFrame(double nowMs, std::vector<std::string>* lines
 {
 	if(!pdivert_ || !pscene_)
 		return;
-	const double dt = particleLastMs_ >= 0 && nowMs > particleLastMs_ ? (nowMs - particleLastMs_) / 1000.0 : 0.0;
-	particleLastMs_ = nowMs;
+	const double dt = particleClock_.take(nowMs);
 	pscene_->tick((float)dt);
 	pdivert_->watchdog((float)dt);
 	if(!lines || (particleLineMs_ >= 0 && nowMs - particleLineMs_ < 10000.0))   // stage 4: the counters line
@@ -893,13 +1035,36 @@ void TriggerStream::particlesFrame(double nowMs, std::vector<std::string>* lines
 	lines->push_back(b);
 }
 
+// Ticket 4989: the unit extras' particle scene (no divert: no record of a fight is taken from the section or the log). Ticket
+// 5980: also in an open stream; nothing else of the stream is touched. The library and the install's files are the stream's.
+void TriggerStream::openExtraParticles(const std::string& effect)
+{
+	xscene_.reset();
+	xparticlesWhy_.clear();
+	xparticleClock_ = srvunits::EffectClock();
+	if(effect.empty())
+		return;
+	if(!cfg_.provider)
+		xparticlesWhy_ = "no install files given to the trigger stream";
+	else if(!routes_)
+		xparticlesWhy_ = "the effect routes did not open: " + effectsWhy_;
+	else
+	{
+		c5r::effects::ParticleEffectArt art;
+		std::string aw;
+		if(!c5r::effects::resolveParticleEffect(*fxlib_, *cfg_.provider, effect, art, &aw))
+			xparticlesWhy_ = effect + ": " + aw;
+		else
+			xscene_.reset(new SrvParticleScene(*cfg_.provider, *fxlib_));
+	}
+}
+
 // Ticket 4989
 void TriggerStream::extraParticlesFrame(double nowMs)
 {
 	if(!xscene_)
 		return;
-	const double dt = xparticleLastMs_ >= 0 && nowMs > xparticleLastMs_ ? (nowMs - xparticleLastMs_) / 1000.0 : 0.0;
-	xparticleLastMs_ = nowMs;
+	const double dt = xparticleClock_.take(nowMs);
 	xscene_->tick((float)dt);
 }
 

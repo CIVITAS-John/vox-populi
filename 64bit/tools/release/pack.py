@@ -21,7 +21,7 @@ to CvGameCore_Expansion2_x64.dll (issue 2606, MC #3403: the EXE's DLC scan in th
                                                                                  name CvGameCore_Expansion2.dll)
      "purity":  {"file": "purity.tsv", "sha256": "..."},
      "built":   {"fork_commit": "...", "tools_commit": "..."},
-     "files":   {"VP64Server.exe": "<sha256>", ...}}     (the other x64 files; the proxy does not read this; ticket
+     "files":   {"VP64Server.exe": "<sha256>", ...}}     (the other files; the proxy does not read this; ticket
                                                          5135: "server.exe" in packs made before the rename)
 
 x86_dlls lists every 32-bit DLL the pack fits; the proxy boots the 64-bit path when fallback_dll (the player's DLL kept
@@ -71,11 +71,23 @@ option's value lies outside that range (AirAnimationMaxSeconds: 0 = off, the box
 are (names, integers, not [Renderer] ServerRenderer) and written into the manifest as "option_offers" (absent without
 the flag; the manifest is then byte for byte the one of before). Whether each offer fits its option's ranges is checked
 by the installer build against the server's own option table (tools/installer/options_schema.py).
+
+The in-game options screen (ticket 5736, epic 5669, D426): VP64OptionsMenu.lua and VP64OptionsMenu.xml go into the pack,
+each in the manifest's "files" with its SHA-256; the proxy loads them from VP64\\ (proxy/src/proxy_vp64_menu.cpp). They are
+no build products: their source is this repository's proxy/ui/, read from git AT THE COMMIT THE MANIFEST NAMES as
+tools_commit, so a pack can never hold another commit's screen, whatever the checkout has by then. Written with CRLF line
+ends whatever the commit holds, so every machine gives the same bytes and the same SHA-256. CRLF because every .lua and
+.xml the game itself ships has it (2026-12-18: 490 and 3793 files, none with LF alone); the repository keeps LF.
+  - the commit has neither file (a build before 2026-12-18), or no commit is named (no git, a placeholder): the pack is the
+    one of before, with one line "pack: no in-game options screen: <why>";
+  - refused (exit 1, nothing written): only one of the two files at that commit; a commit this repository does not have;
+    uncommitted changes in the two files while the pack is made at the checked-out commit (they would not be packed).
 """
 import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -147,6 +159,10 @@ def tag_dll(major=MAJOR_CIVS_DEFAULT):
         raise PackError('--major-civs %s: upstream ships no 32-bit DLL of that count (known: %s)'
                         % (major, ', '.join(map(str, sorted(TAG_DLL_BY_MAJOR)))))
 PURITY_HEADER = '# vp64-purity 1'
+# ticket 5736: the in-game options screen, from the repository at the tools commit (module doc)
+UI_DIR = 'proxy/ui'
+UI_FILES = ('VP64OptionsMenu.lua', 'VP64OptionsMenu.xml')
+DIRTY = ' (dirty)'   # git_head's mark of uncommitted changes
 SHELL_CONFIGS = ('thin', 'i2', 'i3')   # issue 2602; i3 ticket 0574
 COMPOSITE_CONFIGS = ('i2', 'i3')         # the configurations whose build carries the compositor (i3: ticket 0574)
 COMPOSITE = 'shell_composite.dll'
@@ -235,7 +251,41 @@ def git_head():
         return 'unknown'
     dirty = subprocess.run(['git', '-C', str(REPO), 'status', '--porcelain', '--untracked-files=no'],
                            capture_output=True, text=True).stdout.strip()
-    return cp.stdout.strip() + (' (dirty)' if dirty else '')
+    return cp.stdout.strip() + (DIRTY if dirty else '')
+
+
+def _git(*args):
+    return subprocess.run(['git', '-C', str(REPO)] + list(args), capture_output=True)
+
+
+def ui_files(tools_commit):
+    """Ticket 5736: ({name: bytes}, '') of the options screen at the tools commit, with CRLF line ends, or ({}, why) when
+    that build has none. PackError for the refusals of the module doc."""
+    commit = tools_commit[:-len(DIRTY)] if tools_commit.endswith(DIRTY) else tools_commit
+    if not re.match(r'^[0-9a-fA-F]{7,40}$', commit):
+        return {}, 'the tools commit "%s" is no commit id' % commit
+    cp = _git('rev-parse', '--verify', '--quiet', commit + '^{commit}')
+    if cp.returncode != 0:
+        raise PackError('the tools commit %s is not in the repository %s: %s come from that commit (fetch it, or pack from '
+                        'a clone that has it)' % (commit, REPO, ' and '.join(UI_FILES)))
+    commit = cp.stdout.decode('ascii').strip()
+    out = {}
+    for f in UI_FILES:
+        cp = _git('cat-file', 'blob', '%s:%s/%s' % (commit, UI_DIR, f))
+        if cp.returncode == 0:
+            out[f] = re.sub(rb'\r?\n', b'\r\n', cp.stdout)
+    if len(out) == 1:
+        raise PackError('%s at the tools commit %s has %s but not the other file of the options screen'
+                        % (UI_DIR, commit[:12], list(out)[0]))
+    if _git('rev-parse', 'HEAD').stdout.decode('ascii', 'replace').strip() == commit:
+        changed = _git('status', '--porcelain', '--', *['%s/%s' % (UI_DIR, f) for f in UI_FILES]).stdout
+        if changed.strip():
+            raise PackError('uncommitted changes in %s (%s): the pack takes the options screen from the tools commit %s; '
+                            'commit them first' % (UI_DIR, ', '.join(changed.decode('utf-8', 'replace').split()), commit[:12]))
+    for f, data in out.items():
+        if not data:
+            raise PackError('%s/%s at the tools commit %s is empty' % (UI_DIR, f, commit[:12]))
+    return out, '' if out else 'the tools commit %s has no %s/%s' % (commit[:12], UI_DIR, UI_FILES[0])
 
 
 def purity_dll_sha(text):
@@ -357,6 +407,8 @@ def make_pack(layout, out, x86_dlls, release, purity=None, fork_commit=None, too
         bound = purity_dll_sha(ptext)
         if bound is not None and bound != x64_sha:
             raise PackError('--purity %s is bound to the x64 DLL %s, the layout\'s is %s' % (purity, bound, x64_sha))
+    tools_commit = tools_commit or git_head()
+    ui, no_ui = ui_files(tools_commit)   # ticket 5736: its refusals come before anything is written
     out.mkdir(parents=True, exist_ok=True)
     files = {}
     for f in names:
@@ -368,6 +420,11 @@ def make_pack(layout, out, x86_dlls, release, purity=None, fork_commit=None, too
         files[to] = sha256_file(out / to)
     if files[X64_DLL_PACK] != x64_sha:
         raise PackError('the x64 DLL changed while it was copied')
+    for f, data in ui.items():   # ticket 5736
+        (out / f).write_bytes(data)
+        files[f] = sha256_bytes(data)
+    if no_ui:
+        print('pack: no in-game options screen: %s' % no_ui)
     if purity:
         copy_writable(purity, out / PURITY)
     else:
@@ -380,7 +437,7 @@ def make_pack(layout, out, x86_dlls, release, purity=None, fork_commit=None, too
         'x86_dlls': x86_dlls,
         'x64_dll': {'file': X64_DLL_PACK, 'sha256': x64_sha},
         'purity': {'file': PURITY, 'sha256': sha256_file(out / PURITY)},
-        'built': {'fork_commit': fork_commit or 'unknown', 'tools_commit': tools_commit or git_head()},
+        'built': {'fork_commit': fork_commit or 'unknown', 'tools_commit': tools_commit},
         'files': {f: h for f, h in files.items() if f != X64_DLL_PACK},
     }
     if int(major) != MAJOR_CIVS_DEFAULT:

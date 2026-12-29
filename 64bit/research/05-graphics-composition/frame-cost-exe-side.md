@@ -1625,7 +1625,7 @@ ticket's target is 1 ms on the workstation's Large T200, and it is not timed the
   come the taps-done count-down and `QRecycle(g_mergeQ)`. The publish condition is `g_frame.nd || g_placeQ.nd || tap
   bits`. A queue that is not handed over (nothing to publish, the filter off) is recycled on the main thread.
 - **The list pool.** Merged lists come back cleared, with their capacity, to a pool of 96 (`ListRecycle`, under an SRW
-  lock). `ListNew` takes from it first, so the immediate context's per-placement lists and the deferred contexts' lists
+  lock); since ticket 5987 (2026-12-23) the pool is emptied at a new map (`../03-dll-engine-boundary/upstream-13810-terrain-memory.md` 9.5.4). `ListNew` takes from it first, so the immediate context's per-placement lists and the deferred contexts' lists
   are no longer `calloc`'d and regrown each frame. With `model_merge_async=0` nothing is recycled, and `ListNew` is the
   old `calloc` behind an uncontended lock.
 - **The hashed dedup.** `MergeInto(f, l, dedup)` is the old `Place` body without `ResolveRefs`. The `dedup` values:

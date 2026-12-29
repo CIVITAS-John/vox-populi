@@ -86,6 +86,8 @@ that side, mechanical or not; a non-mechanical method without one calls a genera
 (proxy_hook_defaults.gen.cpp, server_hook_defaults.gen.cpp). For every mechanical method with a hand-written hook
 the generated body is also emitted as a forwarder (ProxyFwd_, ServerFwd_, EngFwd_). Every hook is declared (also
 for mechanical methods), so a hand-written one compiles against the generated header.
+The hooks named in RETURN_ADDRESS_HOOKS (ticket 5872) get one more argument: the address in the EXE the method returns
+to. A hook is called by the generated method, so its own return address is the proxy's.
 
 --compile-check compiles every generated .cpp without linking: x86 with clang-cl -m32 in the VS 2008 environment
 and the DLL's flags (toolchain.dll_args, include paths under --src), x64 with server/build_server.py's flags for
@@ -992,6 +994,11 @@ def lit_key(x):
     return cstr_lit(x.key)
 
 
+# Ticket 5872: the EXE calls setGameStarted(false) at the end of a game and also when it hosts one; only the call site
+# tells them apart (proxy/src/proxy_wall_release.h).
+RETURN_ADDRESS_HOOKS = ('ProxyHook_ICvPreGame2_setGameStarted',)
+
+
 def hook_name(kind, it, x):
     return '%s_%s_%s' % (kind, it.name, x.ident)
 
@@ -999,6 +1006,8 @@ def hook_name(kind, it, x):
 def proxy_hook_sig(it, x, fn):
     self_t = ('const ' if x.const else '') + 'Proxy_%s& self' % it.name
     ps = x.sig()
+    if fn in RETURN_ADDRESS_HOOKS:
+        ps = (ps + ', ' if ps else '') + 'const void* vp_returnsTo'
     return '%s %s(%s%s)' % (x.ret, fn, self_t, (', ' + ps) if ps else '')
 
 
@@ -1174,6 +1183,7 @@ def emit_proxy_h(m, ifs, hooks, plan):
          '#include <vector>'] + iface_includes(m) + ['',
          'uint32_t vpk_kind_of_guid(const GUID& g);  // vp_guids.gen.cpp: MD kind of the interface with that GUID',
          'void* VpProxyNewWrapper(vpipc::Handle h);   // proxy_factory.gen.cpp: new Proxy_<MD> as MD*, NULL if none',
+         'bool VpProxyDeleteWrapper(uint32_t type, void* p);  // proxy_factory.gen.cpp: delete what VpProxyNewWrapper made (5906)',
          'bool EngDispatchGenerated(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch);',
          '// A DLL object the engine returned to the server with a reference (proxy_engdispatch.gen.cpp): the server',
          '// takes its own DLL reference (QueryInterface forwarded on the handle), then the engine\'s reference is',
@@ -1251,7 +1261,7 @@ def proxy_method(m, it, x, hooks):
     elif hk in hooks or not x.mechanical:
         if not x.mechanical:
             L.append('    // Not mechanical: %s' % '; '.join(x.reasons))
-        args = ', '.join(['*this'] + x.names)
+        args = ', '.join(['*this'] + x.names + (['__builtin_return_address(0)'] if hk in RETURN_ADDRESS_HOOKS else []))
         L.append('    %s%s(%s);' % ('' if x.ret == 'void' else 'return ', hk, args))
     else:
         store = x.retc.member[1] if x.retc.member else None
@@ -1282,7 +1292,13 @@ def emit_proxy_factory(m):
          '    switch (vpw::Kind(h.type))', '    {']
     for n in m.e2d:
         L.append('    case kT_%s: return static_cast<void*>(static_cast<%s*>(new Proxy_%s(h)));' % (n, n, n))
-    L += ['    default: return NULL;', '    }', '}']
+    L += ['    default: return NULL;', '    }', '}', '',
+          '// Ticket 5906: deletes a wrapper VpProxyNewWrapper made for a handle of that type (the caller has taken it out of',
+          '// ProxyRt\'s table first, as the generated Destroy does). false: no wrapper class for the kind (nothing deleted).',
+          'bool VpProxyDeleteWrapper(uint32_t type, void* p)', '{', '    switch (vpw::Kind(type))', '    {']
+    for n in m.e2d:
+        L.append('    case kT_%s: delete static_cast<Proxy_%s*>(static_cast<%s*>(p)); return true;' % (n, n, n))
+    L += ['    default: return false;', '    }', '}']
     return '\n'.join(L) + '\n'
 
 

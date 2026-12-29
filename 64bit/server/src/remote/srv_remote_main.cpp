@@ -25,6 +25,8 @@
 #include "vp_dbfp.h"
 #include "feed/srv_feed.h"
 #include "render/srv_render_host.h"   // epic 3300, issue 3301: no DLL type in it
+#include "render/landmarks/srv_models_early.h"   // ticket 5948: the model library opened at the server's start
+#include "render/srv_crossings.h"     // ticket 5604: the count of Lua calls for the renderer
 #include "srv_remote_feed.h"         // issue 4452: WriteTotals, the load mark
 #include "feed/srv_feed_dbcopy.h"    // issue 4452: the render side's copy of the game database
 #include "srv_exe_crash.h"            // ticket 0418: D118's report and popup for an EXE crash
@@ -32,6 +34,8 @@
 #include "srv_remote_savemods.h"      // ticket 0744: the end at the DLL's first deserialization error of a load
 #include "srv_dll_interface.h"        // ticket 4719: the interface version between the DLL and the server
 #include "srv_budget.h"               // ticket 4652: the turn budget (VP64_TURN_BUDGET=1)
+#include "../srv_options.h"
+#include "../srv_dll_keys.h"          // ticket 5645: options the DLL reads from its environment
 #include "../srv_hidden_embark.h"     // ticket 0573: [Performance] HiddenEmbarks into the DLL
 #include "../srv_defer_ai_diplomacy.h"   // ticket 0787: [Extras] DeferAIDiplomacy into the DLL
 #include "../feed/srv_render_events.h"   // ticket 4932: the DLL's render messages (export VP64RenderEvent)
@@ -194,6 +198,7 @@ namespace
 			SrvRemote::Report("render: LOUD: not started: server.cfg %s", why.c_str());
 			SrvRemote::ReportAndExit(5, ("the server's renderer could not start: server.cfg " + why).c_str());   // ticket 0600
 		}
+		srvrender::LuaCallsSlot() = SrvRemote::LuaCallsCounter();   // ticket 5604: before the render thread starts
 		cfg.log = &RenderLog;
 		cfg.bindImports = &BindRenderImports;
 		cfg.fatal = &SrvRemote::ReportAndExit;   // issue 3704, MC #713: an overlay tap that cannot install ends the server (exit 5)
@@ -446,14 +451,14 @@ static std::string WireProtocolText(uint32_t uProxyWire, bool bOk)
 	else if(uProxyWire == vpw::kWireProtocolNone)
 		sprintf_s(sz,
 		          "wire protocol mismatch: the patch's proxy (CvGameCore_Expansion2.dll in the game's folder) sends no "
-		          "wire protocol number (it is older than this check), the patch's server (VP64\\server.exe) speaks wire "
+		          "wire protocol number (it is older than this check), the patch's server (VP64\\VP64Server.exe) speaks wire "
 		          "protocol %u. The two files come from different VP64 versions (a partial update, a copied file or a "
 		          "mixed set). Run the VP64 patch installer again.",
 		          vpw::kWireProtocol);
 	else
 		sprintf_s(sz,
 		          "wire protocol mismatch: the patch's proxy (CvGameCore_Expansion2.dll in the game's folder) speaks wire "
-		          "protocol %u, the patch's server (VP64\\server.exe) speaks wire protocol %u. The two files come from "
+		          "protocol %u, the patch's server (VP64\\VP64Server.exe) speaks wire protocol %u. The two files come from "
 		          "different VP64 versions (a partial update, a copied file or a mixed set). Run the VP64 patch installer "
 		          "again.",
 		          uProxyWire, vpw::kWireProtocol);
@@ -488,6 +493,7 @@ bool HandleRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::C
 			msg = "already booted";
 		else
 		{
+			Report("%s", SrvDllKeys::Apply(SrvOptions()).c_str());   // ticket 5645: before the DLL is loaded
 			s_hDll = LoadLibraryExW(Wide(strDll).c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 			if(!s_hDll)
 			{
@@ -545,6 +551,7 @@ bool HandleRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::C
 		Report("shutdown: kRt_Shutdown, reason %u", uReason);
 		Report("%s", UiRecordSummary().c_str());   // issue 0178
 		// issue 3301: the renderer stops before the report (its summary line goes into it)
+		srvmodels::EarlyOpenStop();   // ticket 5948: nobody waits for it; its worker ends at the next model file
 		srvrender::HostStop("kRt_Shutdown");
 		{
 			const std::string strRender = srvrender::HostSummary();
@@ -686,6 +693,7 @@ bool ServerHook_ICvGameContext3_SetGameDatabase(ICvGameContext3* self, vpipc::Re
 		const std::string copy = dir + sz;
 		const double t0 = SrvNow();
 		Database::Connection* pDb = NULL;
+		std::string early;   // ticket 5948
 		if(!CopyFileA(path.c_str(), copy.c_str(), FALSE))
 		{
 			ok = false;
@@ -694,6 +702,25 @@ bool ServerHook_ICvGameContext3_SetGameDatabase(ICvGameContext3* self, vpipc::Re
 		else
 		{
 			SetFileAttributesA(copy.c_str(), FILE_ATTRIBUTE_NORMAL);
+			// ticket 5948: the model library is opened from a second copy, taken of the first before anything opens it: nobody
+			// writes either file now, and there is no journal beside them. (SQLite's backup from the open file, on a worker, could
+			// make the DLL's writes of the next second fail as busy.) The worker checks the copy before it uses it.
+			if(srvmodels::EarlyOpenWanted())
+			{
+				const double t1 = SrvNow();
+				// copy 0 of the "units-<n>.<g>.db" files (the loads' own start at 1): the proxy deletes files of that name at the end
+				sprintf_s(sz, "/units-%d.0.db", s_nDbCopies);
+				early = dir + sz;
+				if(CopyFileA(copy.c_str(), early.c_str(), FALSE))
+					SrvLog("database: copied for the early open of the model library: %s (%.1f ms; ticket 5948)", early.c_str(),
+					       (SrvNow() - t1) * 1000.0);
+				else
+				{
+					SrvRemote::Report("database: LOUD: no copy for the early open of the model library (%s, error %lu): it is opened "
+					                  "at the load as before (ticket 5948)", early.c_str(), GetLastError());
+					early.clear();
+				}
+			}
 			pDb = new Database::Connection();
 			if(!pDb->Open(copy.c_str(), bReadOnly ? Database::OPEN_READONLY : Database::OPEN_READWRITE))
 			{
@@ -758,6 +785,10 @@ bool ServerHook_ICvGameContext3_SetGameDatabase(ICvGameContext3* self, vpipc::Re
 			}
 			else
 				msg = "copy identical to the engine's database; " + whyLoc;
+			if(ok && !early.empty())   // ticket 5948
+				srvmodels::EarlyOpenBegin(Wide(early), [](const std::wstring& p, std::string& why) {
+					return SrvFeed::DbCheckCopy(p, NULL, NULL, why);
+				});
 		}
 	}
 	if(pOld && pOld != s_pDb)
@@ -771,6 +802,18 @@ bool ServerHook_ICvGameContext3_SetGameDatabase(ICvGameContext3* self, vpipc::Re
 			SrvRemote::ReportAndExit(4, ("SetGameDatabase: " + msg).c_str());
 	}
 	return true;
+}
+
+// =====================================================================================================================
+// Ticket 5891 (research/03-dll-engine-boundary/server-host.md 22.7): ICvGame1::Init(HandicapTypes) runs a new game's map
+// generation (CvGame::init -> InitMap: CvMap::init, the map script or the World Builder map) inside the one call, and its
+// plot notifications reached the feed's table of the previous game (an ice reload request of the previous game's size,
+// a live terrain window under the load screen). The feed's table is marked stale before the call is forwarded; the new
+// game's snapshot clears the mark (SrvRemoteFeed::OnNewGame). Argument and answer unchanged.
+bool ServerHook_ICvGame2_Init(ICvGame2* self, vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch)
+{
+	SrvRemoteFeed::OnNewGame("ICvGame1::Init");
+	return ServerFwd_ICvGame2_Init(self, args, ret, ch);
 }
 
 // =====================================================================================================================

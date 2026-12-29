@@ -30,6 +30,13 @@
 #include <map>
 #include <string>
 #include "vp64_options.h"
+#include "srv_live_handover.h"   // ticket 5732: LiveNextLoadSlot
+#include "srv_live_worker.h"     // ticket 5801: LiveReadTestHook
+#include "srv_farm_ids.h"        // ticket 5732: --feed-farm
+#include "srv_crossings.h"       // ticket 5604: LuaCallsSlot
+#include <atomic>
+#include <thread>
+#include "srv_options.h"   // ticket 5670: SrvLiveOptions::RenderOffer (srv_render_options.cpp)
 
 // ticket 0496: HostStop waits 5 s for the render thread and then leaves it running (srv_render_host.cpp, product code);
 // the thread's teardown (ReleaseDevice) writes the totals line at its end. Under ASan beside other heavy jobs that took
@@ -84,6 +91,7 @@ int main(int argc, char** argv)
 	double seconds = 5;
 	int feedEvents = 0, feedPlots = 0, feedDelayMs = 0, feedRounds = 1;
 	int feedTableW = 64, feedTableH = 40, feedArt = -1;   // ticket 4555: --feed-table WxH, --feed-art A (every plot's artType)
+	int feedFarm = -1;            // ticket 5732: --feed-farm I: every plot of the snapshot is a built, revealed farm of improvement I
 	std::string feedField = "improvement";
 	bool feedUi = false;   // ticket 0970: --feed-ui 1
 	ULONGLONG readyAt = 0, roundAt = 0;
@@ -122,6 +130,8 @@ int main(int argc, char** argv)
 		}
 		else if(a == "--feed-art")       // ticket 4555: every plot of the snapshot gets this artType (0..4)
 			feedArt = atoi(v);
+		else if(a == "--feed-farm")      // ticket 5732
+			feedFarm = atoi(v);
 		else if(a == "--feed-field")      // issue 3308: improvement (layout) | terrain | fow | owner (getters)
 			feedField = v;
 		else if(a == "--feed-ui")         // ticket 0970: --feed-events as the EXE bridge's records (below)
@@ -196,11 +206,34 @@ int main(int argc, char** argv)
 	if(fatalHook)
 		cfg.fatal = &TestFatal;
 	SrvFeed::SetEnabled(feedEvents > 0 || feedPlots > 0);
+	// ticket 5604 (this program's own keys): test_lua_calls_per_ms=<n>: a thread counts Lua calls at that rate, as
+	// server.exe's service thread does, for test_lua_for_ms (default: to the end)
+	static volatile long s_luaCalls = 0;
+	const int luaPerMs = atoi(get("test_lua_calls_per_ms").c_str()), luaForMs = atoi(get("test_lua_for_ms").c_str());
+	std::atomic<bool> luaStop{false};
+	std::thread luaThread;
+	if(luaPerMs > 0)
+		srvrender::LuaCallsSlot() = &s_luaCalls;
 	if(!srvrender::HostStart(cfg, why))
 	{
 		printf("result: not started: %s\n", why.c_str());
 		return 3;
 	}
+	if(luaPerMs > 0)
+		luaThread = std::thread([&luaStop, luaPerMs, luaForMs]() {
+			LARGE_INTEGER f, a, n;
+			QueryPerformanceFrequency(&f);
+			QueryPerformanceCounter(&a);
+			for(double ms = 0; !luaStop && (luaForMs <= 0 || ms < luaForMs);)
+			{
+				YieldProcessor();
+				QueryPerformanceCounter(&n);
+				ms = (double)(n.QuadPart - a.QuadPart) * 1000.0 / (double)f.QuadPart;
+				s_luaCalls = (long)(ms * luaPerMs);
+			}
+			printf("result: test Lua calls ended at %ld\n", (long)s_luaCalls);
+			fflush(stdout);
+		});
 	const ULONGLONG t0 = GetTickCount64();
 	int pushed = 0, patched = 0;
 	bool snapshot = false, repeated = false;
@@ -213,8 +246,69 @@ int main(int argc, char** argv)
 		}
 		return stoppedByEvent;
 	};
+	// ticket 5670 (live options, TEST ONLY): the config file's test_live_at_ms=<ms after READY> and
+	// test_live_set=<Key>=<value>[,...]: one revision (1) of the options offered to the render thread, as server.exe's
+	// OnMessage offers the proxy's (SrvLiveOptions::RenderOffer); the next new frame takes it and the host applies it
+	// ticket 5729: more revisions after it, separated by ';', each test_live_every_ms (default 1000) after the one before
+	// ticket 5732: LOAD instead of the values = a load is announced (the tap of the load is the test's own)
+	long long liveAtMs = get("test_live_at_ms").empty() ? -1 : atoll(get("test_live_at_ms").c_str());
+	const long long liveEveryMs = get("test_live_every_ms").empty() ? 1000 : atoll(get("test_live_every_ms").c_str());
+	std::string liveRest = get("test_live_set");
+	// ticket 5801: what a switch reads takes this much longer, on the thread that reads (this program's own key)
+	const int liveReadSleepMs = atoi(get("test_live_read_sleep_ms").c_str());
+	if(liveReadSleepMs > 0)
+		srvrender::LiveReadTestHook() = [liveReadSleepMs](const char* what) {
+			printf("result: live read '%s' sleeps %d ms\n", what, liveReadSleepMs);
+			fflush(stdout);
+			Sleep((DWORD)liveReadSleepMs);
+		};
+	Vp64Opt::Options liveValues = g_options;
+	int liveRev = 0;
+	ULONGLONG liveReadyAt = 0;
+	bool liveDone = liveAtMs < 0;
 	while((double)(GetTickCount64() - t0) < seconds * 1000.0 && !stopSet())
 	{
+		if(!liveDone && srvrender::HostState() == 2 && !liveReadyAt)
+			liveReadyAt = GetTickCount64();
+		if(!liveDone && liveReadyAt && GetTickCount64() - liveReadyAt >= (ULONGLONG)liveAtMs)
+		{
+			const size_t semi = liveRest.find(';');
+			const std::string liveSet = liveRest.substr(0, semi);
+			liveRest = semi == std::string::npos ? std::string() : liveRest.substr(semi + 1);
+			liveDone = semi == std::string::npos;
+			liveAtMs += liveEveryMs;
+			if(liveSet == "LOAD")   // ticket 5732: the proxy's word that a load begins (the newest revision once more, srv_options.cpp)
+			{
+				srvrender::LiveNextLoadSlot().loadBegins(liveValues, liveRev);
+				printf("result: live load announced (revision %d) after %llu ms\n", liveRev, (unsigned long long)(GetTickCount64() - t0));
+				fflush(stdout);
+				continue;
+			}
+			Vp64Opt::Options& o = liveValues;
+			size_t at = 0;
+			int n = 0;
+			while(at < liveSet.size())
+			{
+				size_t end = liveSet.find(',', at);
+				if(end == std::string::npos)
+					end = liveSet.size();
+				const std::string kv1 = liveSet.substr(at, end - at);
+				at = end + 1;
+				const size_t e = kv1.find('=');
+				const Vp64Opt::Id id = e == std::string::npos ? Vp64Opt::kCount : Vp64Opt::FindKey(kv1.c_str(), e);
+				if(id >= Vp64Opt::kCount)
+				{
+					printf("result: test_live_set '%s' is not Key=value of a whole-number option\n", kv1.c_str());
+					continue;
+				}
+				o.value[id] = atoi(kv1.c_str() + e + 1);
+				o.fromFile[id] = 1;
+				++n;
+			}
+			SrvLiveOptions::RenderOffer(o, ++liveRev);
+			printf("result: live revision %d offered (%d value(s)) after %llu ms\n", liveRev, n, (unsigned long long)(GetTickCount64() - t0));
+			fflush(stdout);
+		}
 		if(feedPlots > 0 && srvrender::HostState() == 2 && !readyAt)
 			readyAt = GetTickCount64();
 		if(feedPlots > 0 && srvrender::HostState() == 2 /* VPFS_READY: the scene and its tile source exist */ &&
@@ -223,11 +317,24 @@ int main(int argc, char** argv)
 			if(!snapshot)
 			{
 				SrvFeed::BeginSnapshot((uint32_t)feedTableW, (uint32_t)feedTableH);
-				if(feedArt >= 0)   // ticket 4555: the plots' continent art type (the residency's tile styles)
+				if(feedFarm >= 0)   // as the feed's DLL side at a snapshot (srv_farm_ids.h)
+				{
+					srvrender::FarmImprovementTagSeen(feedFarm, srvrender::kFarmArtTag);
+					srvrender::FarmIdsResolved();
+				}
+				if(feedArt >= 0 || feedFarm >= 0)   // ticket 4555: the plots' continent art type (the residency's tile styles)
 					for(int i = 0; i < feedTableW * feedTableH; ++i)
 					{
 						SrvFeed::PlotRecord r = SrvFeed::EmptyRecord();
-						r.artType = (uint8_t)feedArt;
+						if(feedArt >= 0)
+							r.artType = (uint8_t)feedArt;
+						if(feedFarm >= 0)
+						{
+							r.improvement = (int16_t)feedFarm;
+							r.improvementState = 2;   // built
+							r.known = 3;              // the getters read, the revealed layout seen
+							r.fow = 3;
+						}
 						SrvFeed::SetPlot((uint32_t)i, r);
 					}
 				SrvFeed::EndSnapshot();
@@ -328,6 +435,9 @@ int main(int argc, char** argv)
 	}
 	const uint32_t stateBeforeStop = srvrender::HostState();
 	srvrender::HostStop("test host: --seconds reached");
+	luaStop = true;
+	if(luaThread.joinable())
+		luaThread.join();
 	if(g_stopLeftRunning)
 	{
 		// ticket 0496: the thread HostStop left running goes on with its teardown; wait (bounded) for its totals line
@@ -343,6 +453,8 @@ int main(int argc, char** argv)
 	printf("result: %s\n", srvrender::HostSummary().c_str());
 	if(fatalHook)
 		printf("result: fatal hook calls %ld\n", (long)g_fatalCalls);
+	SrvFeed::SetEnabled(true);   // ticket 5728: the wish itself (ModelDatabaseWanted is false while the feed is disabled)
+	printf("result: game database copy wanted %d\n", SrvFeed::ModelDatabaseWanted() ? 1 : 0);
 	printf("result: process alive at exit\n");
 	return 0;
 }

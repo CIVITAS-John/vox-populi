@@ -50,12 +50,13 @@ const char* ResultName(int r)
 }  // namespace
 
 // ---- IceWaves ----
-void IceWaves::onLoad(uint32_t loadSeq, uint32_t W, uint32_t H, const std::vector<SrvFeed::PlotRecord>& baseline)
+void IceWaves::onLoad(uint32_t loadSeq, uint32_t W, uint32_t H, const std::vector<SrvFeed::PlotRecord>& baseline, uint32_t marginLeft)
 {
 	m_have = baseline.size() == (size_t)W * H && W > 0 && H > 0;
 	m_load = loadSeq;
 	m_W = W;
 	m_H = H;
+	m_marginLeft = marginLeft;
 	m_drawn = baseline;
 	m_exeIce.assign(baseline.size(), 0);
 	m_exeWaves.assign(baseline.size(), 0);
@@ -82,18 +83,21 @@ void IceWaves::onDrawn(const std::vector<SrvFeed::PlotRecord>& sent, const std::
 	onDrawn(sent);
 	if(!m_fieldRefresh || !m_have || sent.size() != m_drawn.size())   // MC #9538 item 4: off with the land/water step
 		return;
-	// the plots a rectangle covers, widened by the ring (x by one more: odd rows sit half a plot over); x wraps, y clips
-	const int64_t W = m_W, H = m_H, ring = kIceFieldRing;
+	// the plots a rectangle covers, widened by the ring (x by one more: odd rows sit half a plot over); x wraps on a map
+	// with no margin columns, else clips (ticket 5850: the field's column c is plot c / 64 - m_marginLeft); y clips
+	const int64_t W = m_W, H = m_H, ring = kIceFieldRing, ml = m_marginLeft;
 	for(const SampleBox& b : written)
 	{
 		if(!b.w || !b.h)
 			continue;
-		const int64_t px0 = (int64_t)(b.x0 / 64) - ring - 1, px1 = (int64_t)((b.x0 + b.w - 1) / 64) + ring + 1;
+		const int64_t px0 = (int64_t)(b.x0 / 64) - ml - ring - 1, px1 = (int64_t)((b.x0 + b.w - 1) / 64) - ml + ring + 1;
 		const int64_t py0 = (int64_t)(b.y0 / 64) - 2 - ring, py1 = (int64_t)((b.y0 + b.h - 1) / 64) - 2 + ring;
 		const int64_t xs = px1 - px0 + 1 >= W ? W : px1 - px0 + 1;
 		for(int64_t y = py0 < 0 ? 0 : py0; y <= py1 && y < H; ++y)
 			for(int64_t k = 0; k < xs; ++k)
 			{
+				if(ml && (px0 + k < 0 || px0 + k >= W))
+					continue;   // a map that does not wrap: no plot past its edge
 				const int64_t x = ((px0 + k) % W + W) % W;
 				if(m_exeIce[(size_t)(y * W + x)])
 				{

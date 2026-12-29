@@ -89,6 +89,7 @@ static c5r::heightfield::HeightGrid Grid()
 	g.mapH = H + 4;
 	g.samplesX = W * 64;
 	g.samplesY = (H + 4) * 64;
+	g.wrapX = true;   // ticket 5850: a W-wide field is the field of a map that wraps (one that does not has 4 more columns)
 	g.h.assign((size_t)g.samplesX * g.samplesY, 15330);
 	g.mat.assign(g.h.size(), 3);
 	return g;
@@ -280,6 +281,14 @@ static void TestRiverEdges()
 		Replay rp;
 		CHECK(rp.init(MakeC5rProducerFactory(g_lib20), lt.journal(), Grid()).ok());
 		CHECK(rp.riverEdgeRule() == "the plots' own edges (ticket 0631)");
+		// ticket 5850: the replay takes the field of a map that does not wrap only with its 4 margin columns
+		c5r::heightfield::HeightGrid nw = Grid();
+		nw.wrapX = false;
+		Replay rn;
+		const c5r::Status sn = rn.init(MakeC5rProducerFactory(g_lib20), lt.journal(), nw);
+		CHECK(!sn.ok() && sn.str().find("not wrapping") != std::string::npos);
+		// (the frame with margin columns is the real producer's: render/tests/liveterrain/producer, *_5850 cases; this
+		// test's producer is the stub, whose frame has none)
 	}
 }
 

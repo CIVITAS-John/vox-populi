@@ -359,6 +359,8 @@ def unit_cases(s, unit, fake, tag, env_base=None):
         # ticket 0953 (D338): the first line of [system]; this case's VP64 has no manifest.json (negative)
         check('%s crash (0953): no manifest.json beside server.exe -> "DLL build: not known (...)", no path' % tag,
               sysl.startswith('[system]\nDLL build: not known (no manifest.json in the pack folder)\nwindows: '), sysl[:200])
+        check('%s crash (5829, negative): no VP64-NOTICE.txt beside the proxy: nothing about a release' % tag,
+              'VP64 release' not in rn and re.search(r'(?m)^proxy folder: .*\n\n\[hashes\]', rn) is not None, rn[rn.find('[patch]'):][:400])
         hc = c.helper_calls(want=1)
         want = 'popup --report "%s" --options "%s"' % (crash_folder, c.proxy / 'vpproxy.ini')
         check('%s crash: the helper started once: %s' % (tag, want), len(hc) == 1 and hc[0].endswith(want), str(hc))
@@ -371,6 +373,8 @@ def unit_cases(s, unit, fake, tag, env_base=None):
         json.dumps({'format': 1, 'release': 'Release-5.5', 'built': {'fork_commit': 'abc', 'origin': 'local: %s 0.1b6'
                                                                      % os.environ.get('USERNAME', 'nobody')}}),
         encoding='utf-8')
+    # ticket 5829: and the installer's notice beside the proxy
+    (c.proxy / 'VP64-NOTICE.txt').write_bytes(b'Vox Populi 64-bit patch 0.1b9h1, for Vox Populi 5.5.1\r\n=====\r\nNOTICE-TEXT-5829\r\n')
     rc, out = peer(c, [], E())
     dirs2 = c.report_dirs()
     check('%s twice: a second crash into the same root makes a second, distinct folder' % tag,
@@ -380,7 +384,10 @@ def unit_cases(s, unit, fake, tag, env_base=None):
     check('%s twice (0953): a local build\'s manifest -> [system] starts with "DLL build: local (<origin>)", scrubbed' % tag,
           '[system]\nDLL build: local (local: <user> 0.1b6)\nwindows: ' in r2,
           r2[r2.find('[system]'):r2.find('[system]') + 160])
+    check('%s twice (5829): [patch] ends with the VP64 release, from the notice beside the proxy; nothing else of it' % tag,
+          '\nVP64 release: 0.1b9h1 (for Vox Populi 5.5.1)\n\n[hashes]' in r2 and 'NOTICE-TEXT-5829' not in r2, r2[r2.find('[patch]'):][:400])
     (c.exe.parent / 'manifest.json').unlink()
+    (c.proxy / 'VP64-NOTICE.txt').unlink()
     if len(dirs2) == 2:
         check('%s twice: no save load in that session' % tag,
               'the last save load began: none in this server\'s session' in text(dirs2[1] / 'report.txt') or
@@ -450,6 +457,62 @@ def unit_cases(s, unit, fake, tag, env_base=None):
             check('%s %s (5365): the adapter line read from the same file (the wrong log in <player>\\Logs not used)'
                   % (tag, name), 'Fake 5365 adapter' in rr and COMPOSITE_LAST.lower() not in
                   text(dirs[0] / 'shell_composite.log.tail.txt'), rr[rr.find('[system]'):][:1500])
+
+    # ticket 6042: every file of the folder goes through the bug zip's cleaning, one of them UTF-16; look-alikes stay
+    plant = 'P6042 someone@example.org 192.0.2.7:27015 2001:db8::5 [U:1:87654321] STEAM_0:1:43210987 end'
+    clean = 'P6042 <email> <ip>:27015 <ip> <steamid> <steamid> end'
+    keep = 'K6042 version 5.5.1.0 127.0.0.1 10:22:33 fonts' '@2x.dll end'   # a file name, not an address; joined here for the export check
+    both = '; %s\n; %s\n' % (plant, keep)
+    c = Case(root, 'personal', unit, fake)
+    c.cfg['unit_child_code'] = 'C0000005'
+    opt = c.player / 'VP64Options.ini'
+    opt.write_bytes(b'\xff\xfe' + both.encode('utf-16-le'))
+    c.cfg['options_file'] = str(opt)
+    c.cfg['unit_note'] = '%s\n# %s' % (plant, keep)
+    (c.player / 'Logs' / 'shell_composite.log').write_text(both, encoding='utf-8')
+    (c.run / 'exe-crash.txt').write_text('exception 0xC0000005 %s\n%s' % (plant, both), encoding='utf-8')
+    (c.exe.parent / 'manifest.json').write_text(both, encoding='utf-8')
+    for f in (c.player / 'Logs' / 'Lua.log', c.run / 'server.log', c.run / 'vpproxy.log', c.run / 'render.log', c.proxy / 'vpproxy.ini'):
+        with open(f, 'a', encoding='utf-8') as fh:
+            fh.write(both)
+    rc, out = peer(c, [], E())
+    dirs = c.report_dirs()
+    got = {p.name: p.read_bytes().decode('utf-8', errors='replace') for p in dirs[0].iterdir()} if len(dirs) == 1 else {}
+    want = ['Lua.log.tail.txt', 'VP64Options.ini', 'exe-crash.txt', 'manifest.json', 'popup-summary.txt', 'render.log.tail.txt', 'report.txt',
+            'server.cfg', 'server.log.tail.txt', 'shell_composite.log.tail.txt', 'vpproxy.ini', 'vpproxy.log.tail.txt']
+    check('%s personal (6042): one report, the twelve files of this case' % tag, rc == 3 and sorted(got) == want, '%s %s' % (rc, sorted(got)))
+    for n in want:
+        body = got.get(n, '')
+        if n != 'popup-summary.txt':   # fixed words and the code only
+            check('%s personal (6042): %s: e-mail, IP addresses and short Steam ids replaced' % (tag, n), clean in body, body[-500:])
+        check('%s personal (6042): %s: none of the planted ones left' % (tag, n),
+              n in got and not any(x in body for x in ('example.org', '192.0.2.7', '2001:db8', '87654321', '43210987')), body[-500:])
+        if n not in ('popup-summary.txt', 'report.txt'):
+            check('%s personal (6042, negative): %s: the look-alikes stay' % (tag, n), keep in body, body[-500:])
+    # ticket 6042: no memory for one file: it is named, the others and the report are there; for the report's own text: a
+    # short report with the stage and the code. The popup starts either way.
+    for name, limit in (('nomem-file', 100000), ('nomem-report', 3000)):
+        c = Case(root, name, unit, fake)
+        c.cfg['unit_child_code'] = 'C0000005'
+        opt = c.player / 'VP64Options.ini'
+        opt.write_text('; %s\n' % plant * 2000, encoding='utf-8')
+        c.cfg['options_file'] = str(opt)
+        c.cfg['unit_fail_new'] = str(limit)
+        rc, out = peer(c, [], E())
+        dirs = c.report_dirs()
+        got = {p.name: p.read_bytes().decode('utf-8', errors='replace').replace('\r\n', '\n') for p in dirs[0].iterdir()} if len(dirs) == 1 else {}
+        r = got.get('report.txt', '')
+        check('%s %s (6042, negative): exit 3, one report with the stage and the code, the popup started' % (tag, name),
+              rc == 3 and '[failure]\nstage: exe-crash\ncode: 0xC0000005 %s\n' % AV in r and len(c.helper_calls(want=1)) == 1, '%s %s %s' % (rc, r[:500], out[-500:]))
+        check('%s %s (6042, negative): nothing uncleaned in the folder' % (tag, name),
+              bool(got) and not any('example.org' in b for b in got.values()), str(sorted(got)))
+        if name == 'nomem-file':
+            check('%s %s (6042, negative): that file is named as not attached, the others are there' % (tag, name),
+                  'VP64Options.ini' not in got and re.search(r'\(not attached: .*VP64Options\.ini: not enough memory\)', r) is not None and
+                  'server.cfg' in got and 'server.log.tail.txt' in got and '[system]' in r, r[r.find('[attachments]'):][:900])
+        else:
+            check('%s %s (6042, negative): the short report says that the rest is left out' % (tag, name),
+                  'not enough memory' in r and '[system]' not in r, r[:900])
 
     # options_file
     c = Case(root, 'options', unit, fake, run_pattern=False)

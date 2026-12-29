@@ -118,7 +118,8 @@ Issue `tracker/issues/3501-release-descriptor-and-test-data.md` (worker W1a, 202
   `loc_db_sha256`, `stock_x86_dll` (+`_sha256`), `player_dll_sha256`, `test_db_source`, `reference_counts_pins`,
   `notes`. A missing or unknown field, a wrong type, a tag that is not the file's, a missing file or bad JSON raises one
   `DescriptorError(file, field)`. `python -I tools/release/descriptor.py [--tag T] [--field F] [--check-files]` (exit 0,
-  1 = a named file missing or its hash differs, 2 = bad descriptor).
+  1 = a named file missing or its hash differs, 2 = bad descriptor). Since 2026-12-21 (5697) a path may start with
+  `%USERPROFILE%/`, read as the user folder; `--field` prints it expanded.
 - `Release-5.4.8.json` holds the values the tools hard-wired: `upstream_commit` 7307aefdf985..., CP
   `d1b6328c-...:151`, VP `8411a7a8-...:17`, the toolkit game folder, the stock DLL in it (`4e91c58a...`), the tag's
   DLL hash (`262aee88...`), `test_db` = `civ5-headless/pinned/vp-modpack-5.4.8-cdrift/Civ5DebugDatabase.db`
@@ -1602,6 +1603,8 @@ purity file was derived for 74588135.
 Ticket `tracker/issues/0175-validated-tier-unattended-run.md`, branch `task-0175-validated-tier`. Why: W5.2's game (every
 victory on) ends in a Maya space-race victory at turn 350 on the D96 pins, so its save cannot play on.
 
+- **Corrected 2026-12-18 (ticket 5771, fork pull request #113): a server built from this date on honours the list** (unlisted
+  types are set false, `[]` allows none); the next item is true of older servers only, and the probe below works on both.
 - **A spec's `"victories"` list cannot turn victories off on the pins [L, 2026-11-14 12:5x, server
   `x64-04b1211b-pa803776`].** `run_server.py` writes the list as `victories=<ids>` into `server.cfg`, and the server
   (`server/src/srv_main.cpp` `PhasePregame`) calls `setVictory(id, true)` for each listed id only. The DLL's

@@ -77,8 +77,8 @@ Compression=lzma
 SolidCompression=yes
 TimeStampsInUTC=yes
 WizardStyle=modern
-; one-off 9081: room for the options page's tree and its description
-WizardSizePercent=120
+; one-off 9081: room for the options page's tree and its description; ticket 6121: higher by the row of preset buttons
+WizardSizePercent=120,133
 OutputBaseFilename={#P64OutputBase}
 
 [Languages]
@@ -169,12 +169,14 @@ var
   { one-off 9081 (the owner, 2026-11-27): the finished page's details, in a box that scrolls (the label alone cut them off) }
   FinishedMemo: TNewMemo;
   { one-off 9081: the options page (its data: payload.iss P64OptData; its code: "the options page" below) }
-  OptOpts, OptHelp, OptVals, OptItems: TStringList;
+  OptOpts, OptHelp, OptVals, OptItems, OptPresets: TStringList;
   OptPage: TWizardPage;
   OptList: TNewCheckListBox;
   OptDesc: TNewMemo;
   OptNumLabel: TNewStaticText;
   OptNumBox: TNewEdit;
+  OptPresetButtons: array of TNewButton;   { ticket 6121 }
+  OptPresetLine: TNewStaticText;   { ticket 6121: the line under the preset buttons }
   OptValue, OptItemOpt, OptItemVal: array of Integer;
   OptRowText: array of String;
   { ticket 0745 (D255 G1): a text option (kind T): OptTxtOwn = the player's file sets its own non-empty text, which a
@@ -1459,7 +1461,8 @@ end;
   (kind B = a checkbox, R = radio buttons, T = a text option as one checkbox with its default text in an eleventh field,
   ticket 0745: unticked writes Key = "", ticked keeps the player's own text or writes the default), OptHelp the help, OptVals 'option|lo|hi|caption' per radio button
   (ticket 5388: '...|caption|offer' on the "a to b" button that holds the release's offer for its number box), OptItems
-  'S|section' or 'O|depth|option' in display order. OptValue holds what the page shows; a box under a parent that is
+  'S|section' or 'O|depth|option' in display order, OptPresets (ticket 6121) 'P|id|name|text' per preset button, each
+  followed by its values 'V|option|value'. OptValue holds what the page shows; a box under a parent that is
   off is greyed but keeps its own tick. The list's State property cannot be written from a script (ISCC 6.2.2: "Read-only
   property", although the help lists it read write), and its Checked makes a parent's tick from its children's, so every
   option line is a sibling at level 1 and the tree is drawn by indenting the captions (OptionsPageCreate). }
@@ -1575,6 +1578,12 @@ begin
   end;
 end;
 
+{ ticket 6121: the line under the preset buttons until one is clicked }
+function OptPresetHelp: String;
+begin
+  Result := 'A preset sets many options at once. You can still change single options after it.';
+end;
+
 { The starting values: the table's default with the release's option set (OptOpts' start field), then every
   uncommented "Key = value" line of the player's VP64Options.ini that the patch would take (a known key, a whole
   number in its range; the last one counts, as the proxy reads it). The option `vp64helper on` owns keeps its start. }
@@ -1595,6 +1604,7 @@ begin
   for J := 0 to OptVals.Count - 1 do
     OptRowText[J] := '';
   OptLoadedFor := MG;
+  OptPresetLine.Caption := OptPresetHelp;   { ticket 6121: no preset has set these values }
   if LoadStringsFromFile(AddBackslash(MG) + 'VP64Options.ini', L) then
     for J := 0 to GetArrayLength(L) - 1 do
     begin
@@ -1747,6 +1757,53 @@ begin
   end;
   OptRefresh;
   OptShow;
+end;
+
+{ ticket 6121: the preset in row P of OptPresets, as the game's options menu applies it: its values into the page, every
+  option it does not name left as it stands. Nothing is written before the install. }
+procedure OptPresetApply(P: Integer);
+var
+  K, I, J, V, N: Integer;
+  Name, Did: String;
+begin
+  Name := RowField(OptPresets[P], 2);
+  N := 0;
+  K := P + 1;
+  while (K < OptPresets.Count) and (RowField(OptPresets[K], 0) = 'V') do
+  begin
+    I := StrToIntDef(RowField(OptPresets[K], 1), 0);
+    V := StrToIntDef(RowField(OptPresets[K], 2), 0);
+    if OptValue[I] <> V then
+    begin
+      OptValue[I] := V;
+      N := N + 1;
+    end;
+    { the number box of the "a to b" button that holds the value (OptCheck reads the value from it) }
+    for J := 0 to OptVals.Count - 1 do
+      if (StrToIntDef(RowField(OptVals[J], 0), -1) = I) and
+         (StrToIntDef(RowField(OptVals[J], 1), 0) < StrToIntDef(RowField(OptVals[J], 2), 0)) and
+         (V >= StrToIntDef(RowField(OptVals[J], 1), 0)) and (V <= StrToIntDef(RowField(OptVals[J], 2), 0)) then
+        OptRowText[J] := IntToStr(V);
+    K := K + 1;
+  end;
+  OptRefresh;
+  OptShow;   { the selected line's number box; the description is the preset's }
+  if N = 0 then
+    Did := 'every option it sets already had its value.'
+  else if N = 1 then
+    Did := '1 option changed.'
+  else
+    Did := IntToStr(N) + ' options changed.';
+  OptPresetLine.Caption := Name + ' applied: ' + Did;
+  OptDesc.Lines.Text := Name + #13#10 + RowField(OptPresets[P], 3) + #13#10#13#10 +
+    'You can still change single options in the list. An option the preset does not name keeps the value it had. ' +
+    'Nothing is written before you install.';
+  Log('options page: preset ' + RowField(OptPresets[P], 1) + ' applied, ' + IntToStr(N) + ' options changed');
+end;
+
+procedure OptPresetClick(Sender: TObject);
+begin
+  OptPresetApply(TNewButton(Sender).Tag);
 end;
 
 procedure OptClick(Sender: TObject);
@@ -1915,24 +1972,28 @@ begin
   Result := 'Options written into VP64Options.ini (with the release''s own settings):' + NewLine + Result + NewLine;
 end;
 
-{ THE PAGE'S LAYOUT: everything the page shows is made here, so that the look can be changed in one place. The list
-  (a tree: sections, options, radio buttons under their option), the number box under it, the description below. }
+{ THE PAGE'S LAYOUT: everything the page shows is made here, so that the look can be changed in one place. The preset
+  buttons in one row with a line under them (ticket 6121), the list (a tree: sections, options, radio buttons under
+  their option), the number box under it, the description below. }
 procedure OptionsPageCreate(AfterID: Integer);
 var
   K, I, J, Depth, N: Integer;
-  DescH, NumH: Integer;
+  DescH, NumH, PreH, Gap, Count: Integer;
   Indent: String;
+  Button: TNewButton;
 begin
   OptPage := CreateCustomPage(AfterID, 'Options', 'Choose the patch''s options. You can change them later in VP64Options.ini.');
   DescH := ScaleY(92);
   NumH := ScaleY(24);
 
+  PreH := ScaleY(48);
+
   OptList := TNewCheckListBox.Create(OptPage);
   OptList.Parent := OptPage.Surface;
   OptList.Left := 0;
-  OptList.Top := 0;
+  OptList.Top := PreH;
   OptList.Width := OptPage.SurfaceWidth;
-  OptList.Height := OptPage.SurfaceHeight - DescH - NumH - ScaleY(8);
+  OptList.Height := OptPage.SurfaceHeight - PreH - DescH - NumH - ScaleY(8);
   OptList.Anchors := [akLeft, akTop, akRight, akBottom];
   OptList.Flat := True;
   OptList.OnClickCheck := @OptClickCheck;
@@ -1965,6 +2026,37 @@ begin
   OptDesc.WordWrap := True;
   OptDesc.ScrollBars := ssVertical;
   OptDesc.Lines.Text := 'Select an option to read what it does.';
+
+  { made after the list, so that the page opens with the list in focus and Enter applies no preset }
+  Count := 0;
+  for K := 0 to OptPresets.Count - 1 do
+    if RowField(OptPresets[K], 0) = 'P' then
+      Count := Count + 1;
+  Gap := ScaleX(8);
+  N := 0;
+  for K := 0 to OptPresets.Count - 1 do
+    if RowField(OptPresets[K], 0) = 'P' then
+    begin
+      Button := TNewButton.Create(OptPage);
+      Button.Parent := OptPage.Surface;
+      Button.Width := (OptPage.SurfaceWidth - (Count - 1) * Gap) div Count;
+      Button.Left := N * (Button.Width + Gap);
+      Button.Top := 0;
+      Button.Height := WizardForm.NextButton.Height;
+      Button.Caption := RowField(OptPresets[K], 2);
+      Button.Hint := RowField(OptPresets[K], 3);
+      Button.ShowHint := True;
+      Button.Tag := K;
+      Button.OnClick := @OptPresetClick;
+      SetArrayLength(OptPresetButtons, N + 1);
+      OptPresetButtons[N] := Button;
+      N := N + 1;
+    end;
+  OptPresetLine := TNewStaticText.Create(OptPage);
+  OptPresetLine.Parent := OptPage.Surface;
+  OptPresetLine.Left := 0;
+  OptPresetLine.Top := WizardForm.NextButton.Height + ScaleY(5);
+  OptPresetLine.Caption := OptPresetHelp;
 
   { the lines: OptItemOpt = the option of each line (-1 for a section), OptItemVal = its radio row (-1 otherwise) }
   SetArrayLength(OptItemOpt, 0);
@@ -2012,9 +2104,11 @@ end;
 { Test mode only (/P64TEST=1 /P64PAGETEST=<file>, hermetic tests): the page's logic without a window. Loads the values
   for /DIR, clicks the lines /P64PAGECLICKS names ("Key" toggles a checkbox, "Key=V" chooses the radio button holding V
   and, for an "a to b" button, types V into its box; ticket 5388: "Key@V" chooses that button without typing, as a
-  player who only clicks it) as a click does (the list's own toggle, then the page's handler), and writes one line per
-  list line ("line|level|caption|state|enabled"), the number boxes as they stand after the clicks ("box|Key|lo|hi|text",
-  ticket 5388) and the choices ("choice|Section|Key|V|default"). }
+  player who only clicks it; ticket 6121: "preset:id" clicks that preset's button) as a click does (the list's own
+  toggle, then the page's handler), and writes one line per list line ("line|level|caption|state|enabled"), the number
+  boxes as they stand after the clicks ("box|Key|lo|hi|text", ticket 5388), the choices
+  ("choice|Section|Key|V|default") and, ticket 6121, the preset buttons ("preset|id|name|text") and the line under
+  them ("presetline|text"). }
 procedure OptPageSelfTest(const OutFile: String);
 var
   Clicks, Item, Key, Out_: String;
@@ -2034,6 +2128,13 @@ begin
     Clicks := Copy(Clicks, P + 1, Length(Clicks));
     if Item = '' then
       Continue;
+    if Copy(Item, 1, 7) = 'preset:' then   { ticket 6121 }
+    begin
+      for K := 0 to GetArrayLength(OptPresetButtons) - 1 do
+        if RowField(OptPresets[OptPresetButtons[K].Tag], 1) = Copy(Item, 8, Length(Item)) then
+          SendMessage(OptPresetButtons[K].Handle, $00F5 { BM_CLICK }, 0, 0);
+      Continue;
+    end;
     P := Pos('=', Item);
     NoType := False;
     if P = 0 then
@@ -2097,6 +2198,10 @@ begin
       if StrToIntDef(RowField(OptVals[J], 1), 0) < StrToIntDef(RowField(OptVals[J], 2), 0) then
         Lines.Add('box|' + OptKey(StrToIntDef(RowField(OptVals[J], 0), 0)) + '|' + RowField(OptVals[J], 1) + '|' +
           RowField(OptVals[J], 2) + '|' + OptRowText[J]);
+    for K := 0 to OptPresets.Count - 1 do   { ticket 6121 }
+      if RowField(OptPresets[K], 0) = 'P' then
+        Lines.Add('preset|' + RowField(OptPresets[K], 1) + '|' + RowField(OptPresets[K], 2) + '|' + RowField(OptPresets[K], 3));
+    Lines.Add('presetline|' + OptPresetLine.Caption);
     Out_ := OptCheck;
     Lines.Add('check|' + Out_);
     OptToChoices;
@@ -2168,6 +2273,8 @@ begin
   OptVals := TStringList.Create;
   OptItems := TStringList.Create;
   P64OptData(OptOpts, OptHelp, OptVals, OptItems);   { one-off 9081 }
+  OptPresets := TStringList.Create;   { ticket 6121 }
+  P64PresetData(OptPresets);
   OptNumRow := -1;
   OptLoadedFor := #0;
   TestMode := ExpandConstant('{param:P64TEST|}') = '1';
@@ -2886,4 +2993,5 @@ begin
   if OptHelp <> nil then OptHelp.Free;
   if OptVals <> nil then OptVals.Free;
   if OptItems <> nil then OptItems.Free;
+  if OptPresets <> nil then OptPresets.Free;
 end;

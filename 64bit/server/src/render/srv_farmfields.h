@@ -186,7 +186,22 @@ public:
 	void setCoastSource(bool have, uint32_t mapSeed, bool wrapX, uint32_t loadSeq, const std::string& why);
 	// The field of a load: its world rectangle and map size in plots (the plot table's). A new loadSeq is a new load: the
 	// farms, the marks, the pending change and the footprint are dropped and the table is read again.
+	// Ticket 5919 (the mirror of the forest's 5837, trees.md 12.7): a new load's plot table comes 5-16 s before its field.
+	// Once a table of the field's map has been read in this field's load, a table that is not of it waits for its own field:
+	// the last load's farm decals, buildings and marks are dropped at once (a tap set of the new, smaller map would refuse
+	// them: "farm decal K ... outside the tap's world"), nothing is laid out from the waiting table, and a production still
+	// on the worker is thrown away; one plain line per held table. "Of the field's map" is heightfield::gridFitsMap of the
+	// field's grid, read from setWorld's rectangle (0, 0, 64 x grid plots - 1) and setFieldMargin's wrap (marginLeft 0 =
+	// wrapping). A world that is not whole plots, or a field whose load never had a fitting table (a test host's synthetic
+	// field and table), holds nothing: as before 5919.
 	void setWorld(const float worldRect[4], uint32_t loadSeq);
+	// ticket 5919: a table not of the field's map is waiting for its field (see setWorld); tablesHeld counts the reads held
+	bool held() const { return m_held; }
+	int64_t tablesHeld = 0;
+	// Ticket 5850: the height field's margin columns left of the map (c5r::heightfield::marginLeft of its wrap: 2 on a map
+	// that does not wrap), before setWorld; the layout's fields, tracks and buildings move 64 x marginLeft samples east
+	// (cff::LayoutInput::marginLeft). Kept for a restored input too (the field is the same map's).
+	void setFieldMargin(uint32_t marginLeft);
 	// Ticket 4853: the height field's ox / oy (HeightGrid::ox / oy), the frame of the footprint's bitsAt (cutCell's rule).
 	void setCutFrame(float ox, float oy);
 
@@ -274,6 +289,14 @@ private:
 	bool loudDue(int64_t n) const { return n <= 20 || n % 100 == 0; }
 	bool readTable(const char* why);   // true when the farm plots changed
 	bool farmsFromRecords();   // m_rec -> m_in.plots; true when they changed
+	// ticket 5919: the field's grid in plots and its wrap, from m_in.worldRect and m_in.marginLeft (false: not whole plots)
+	bool fieldGrid(uint32_t& gridW, uint32_t& gridH, bool& wrapX) const;
+	// ticket 5919: after a table read, whether it waits for its field (m_held), the drop and the notes; true when held
+	bool holdForField();
+	bool m_held = false;            // the table in m_rec waits for its field
+	bool m_fieldHadTable = false;   // a table of the field's map was read in this field's load
+	uint32_t m_heldTableGen = 0, m_heldW = 0, m_heldH = 0, m_heldLoadSeq = 0;   // the held table's note, once per table and field
+	bool m_heldSaid = false;
 	void startWorker();
 	void workerLoop();
 	bool takeResult();         // a finished production put in force; true when the decals changed

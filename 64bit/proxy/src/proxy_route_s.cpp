@@ -49,6 +49,7 @@ char g_label[160] = "an unknown build";
 bool g_supported = false;
 
 volatile LONG g_state = kIdle;
+volatile LONG g_givenUp = kNotGivenUp;   // 5834: written before the state that it explains
 uint32_t g_gen = 0;
 DWORD g_armStart = 0;
 // The answer window in step time (4730): the wall clock at the last arming step, the window's time so far (each gap
@@ -76,8 +77,17 @@ bool g_engaged = false;
 uint32_t g_engagedGen = 0;
 DWORD g_genAt = 0;   // the clock at the current generation's question
 long g_engages = 0, g_disengages = 0;
+// 5783: the lost fights let go; since the last of them: the running time (stops at kLossWindowMs) and the fights played then.
+long g_letGo = 0;
+uint32_t g_lossId = 0;
+long g_lossPlayed = 0;
+DWORD g_sinceLoss = 0;
+DWORD g_runLast = 0;   // the clock at the last step
+bool g_runSeen = false;
 
 const char* const kPartName[kPartCount] = {"combat hold", "sound executor", "effect player"};
+const char* const kCheckServerDied = "route-s-server-died";   // 5869: the one check that is not a part's
+const char* const kStoppedPart = "its own way of showing the fights";   // 5869: the three stop as one, whichever gave up
 
 void Log(bool loud, const char* fmt, ...)
 {
@@ -168,11 +178,12 @@ void DisarmParts()
 }
 
 // A refusal or a missed answer before ARMED: none armed for this EXE process.
-void Fallback(const char* check, const char* cause)
+void Fallback(GiveUp why, const char* check, const char* cause)
 {
 	DisarmParts();
 	char combat[120];
 	CombatBack(combat, sizeof(combat));
+	InterlockedExchange(&g_givenUp, why);
 	InterlockedExchange(&g_state, kNotArmed);
 	char parts[1300];
 	PartsText(parts, sizeof(parts));
@@ -185,12 +196,14 @@ void Fallback(const char* check, const char* cause)
 	ReportOnce(check, line);
 }
 
-// After ARMED: the hold's watchdog, a part that stopped answering, the server's NOT TAKEN.
-void DisarmAsOne(const char* check, const char* cause)
+// After ARMED: the hold's watchdog (5783: not for one lost fight, OneLostFight), a part that stopped answering, the server's
+// NOT TAKEN.
+void DisarmAsOne(GiveUp why, const char* check, const char* cause)
 {
 	DisarmParts();
 	char combat[120];
 	CombatBack(combat, sizeof(combat));
+	InterlockedExchange(&g_givenUp, why);
 	InterlockedExchange(&g_state, kDisarmed);
 	++g_disarms;
 	char line[1800];
@@ -212,7 +225,7 @@ void StartArming()
 	}
 	if (!g_haveParts)
 	{
-		Fallback("route-s-parts", "the parts are not bound");
+		Fallback(kGivenPartRefused, "route-s-parts", "the parts are not bound");
 		return;
 	}
 	// 5238: the hold's take gate closed before the hold is armed: no hold until the server takes route S (Engage)
@@ -235,7 +248,7 @@ void StartArming()
 		// the other reader's answer as before: armed (it is disarmed again by the fallback)
 		if (g_ans[kSound] != kNo) g_ans[kSound] = kYes;
 		if (g_ans[kEffect] != kNo) g_ans[kEffect] = kYes;
-		Fallback(g_ans[kSound] == kNo ? "route-s-sound-exec" : "route-s-effect-player", "a part refused");
+		Fallback(kGivenPartRefused, g_ans[kSound] == kNo ? "route-s-sound-exec" : "route-s-effect-player", "a part refused");
 	}
 }
 
@@ -277,7 +290,7 @@ void StepArming()
 		NoteAnswer(kHold);
 		if (g_ans[kHold] != kYes)
 		{
-			Fallback("route-s-combat-hold", "a part refused");
+			Fallback(kGivenPartRefused, "route-s-combat-hold", "a part refused");
 			return;
 		}
 		// 5238: the bit is checked here and cleared only when the server takes route S (Engage): until then the hold takes
@@ -287,7 +300,7 @@ void StepArming()
 		{
 			char cause[300];
 			_snprintf_s(cause, sizeof(cause), _TRUNCATE, "the EXE's Combat bit cannot be cleared (%s)", combat);
-			Fallback("route-s-combat-bit", cause);
+			Fallback(kGivenPartRefused, "route-s-combat-bit", cause);
 			return;
 		}
 		InterlockedExchange(&g_state, kArmed);
@@ -303,7 +316,70 @@ void StepArming()
 	if (g_stepMs < kAnswerMs) return;
 	if (!sound) g_ans[kSound] = kNoAnswer;
 	if (!effect) g_ans[kEffect] = kNoAnswer;
-	Fallback(!sound ? "route-s-sound-exec-no-answer" : "route-s-effect-player-no-answer", "a part did not answer in time");
+	Fallback(kGivenNoAnswer, !sound ? "route-s-sound-exec-no-answer" : "route-s-effect-player-no-answer",
+	         "a part did not answer in time");
+}
+
+// The running time since the last lost fight that was let go (5783): the gap since the last step, at most kRunStepMs of it.
+void TickRunning()
+{
+	const DWORD now = g_clock();
+	const DWORD gap = g_runSeen ? now - g_runLast : 0;
+	g_runLast = now;
+	g_runSeen = true;
+	if (g_letGo && g_sinceLoss < kLossWindowMs) g_sinceLoss += gap < kRunStepMs ? gap : kRunStepMs;
+}
+
+long FightsPlayed() { return g_parts.fightsPlayed ? g_parts.fightsPlayed(g_parts.ctx) : 0; }
+
+// The watchdog's drops of this frame (5783): true when it is one fight, lost by its started or outer bound, every part
+// answers, and no earlier loss is near (the three constants in proxy_route_s.h). why: the reason in the let-go's line, or what
+// the disarm's line adds.
+bool OneLostFight(char* why, size_t cap)
+{
+	why[0] = 0;
+	for (int i = 0; i < g_wdN; ++i)
+		if (g_wdBound[i] != kWdStarted && g_wdBound[i] != kWdOuter) return false;
+	for (int p = 0; p < kPartCount; ++p)
+		if (!g_parts.answering(g_parts.ctx, p)) return false;
+	if (g_wdN != 1)
+	{
+		_snprintf_s(why, cap, _TRUNCATE, "; %d fights lost at once", g_wdN);
+		return false;
+	}
+	if (g_letGo < kLossesFirst)
+	{
+		_snprintf_s(why, cap, _TRUNCATE, "it is the first loss of this EXE process");
+		return true;
+	}
+	const long played = FightsPlayed() - g_lossPlayed;
+	if (played >= kLossPlayedMin && g_sinceLoss >= kLossWindowMs)
+	{
+		_snprintf_s(why, cap, _TRUNCATE, "since the last loss, fight event id %lu, %ld fight(s) were played to their end and %lu "
+		                                 "minutes or more of running time passed", (unsigned long)g_lossId, played,
+		            (unsigned long)(kLossWindowMs / 60000));
+		return true;
+	}
+	_snprintf_s(why, cap, _TRUNCATE, "; the second loss: fight event id %lu was let go %lu ms of running time before, %ld "
+	                                   "fight(s) played to their end since", (unsigned long)g_lossId, (unsigned long)g_sinceLoss,
+	            played);
+	return false;
+}
+
+// 5783: only the lost fight goes (the hold has dropped it already); no report, no box.
+void LetFightGo(const char* ids, const char* why)
+{
+	++g_letGo;
+	g_lossId = g_wdIds[0];
+	g_lossPlayed = FightsPlayed();
+	g_sinceLoss = 0;
+	// A fight the server never started (the outer bound) sounds nothing yet; if it is played late, its sounds go with its picture
+	if (g_wdBound[0] == kWdStarted && g_parts.endFight) g_parts.endFight(g_parts.ctx, g_wdIds[0]);
+	if (g_parts.tellServer) g_parts.tellServer(g_parts.ctx, g_engagedGen, g_wdIds[0]);   // 5794: either bound; the server ends it now
+	Log(true, "LOUD: route S: ONE FIGHT LET GO: the hold's watchdog dropped fight event id %s without the server's OwnerEnd; "
+	          "the server's combat goes on, because %s (%ld let go and %ld played to their end in this EXE process); another loss "
+	          "disarms unless a fight has been played to its end and %lu minutes of running time have passed by then",
+	    ids, why, g_letGo, g_lossPlayed, (unsigned long)(kLossWindowMs / 60000));
 }
 
 void StepArmed()
@@ -329,11 +405,16 @@ void StepArmed()
 			if (n < 0) break;
 			at += (size_t)n;
 		}
-		char cause[600];
-		_snprintf_s(cause, sizeof(cause), _TRUNCATE,
-		            "the hold's watchdog dropped fight event id %s without the server's OwnerEnd (the last safety net)", ids);
+		char why[240];
+		const bool letGo = OneLostFight(why, sizeof(why));
+		if (letGo) LetFightGo(ids, why);
 		g_wdN = 0;
-		DisarmAsOne("route-s-watchdog", cause);
+		if (letGo) return;   // every part answered just now
+		char cause[900];
+		_snprintf_s(cause, sizeof(cause), _TRUNCATE,
+		            "the hold's watchdog dropped fight event id %s without the server's OwnerEnd (the last safety net)%s", ids,
+		            why);
+		DisarmAsOne(kGivenFightsLost, "route-s-watchdog", cause);
 		return;
 	}
 	for (int p = 0; p < kPartCount; ++p)
@@ -343,8 +424,8 @@ void StepArmed()
 		char cause[500];
 		_snprintf_s(cause, sizeof(cause), _TRUNCATE, "the %s stopped answering (%s)", kPartName[p],
 		            g_why[p][0] ? g_why[p] : "no longer attached or active");
-		DisarmAsOne(p == kHold ? "route-s-combat-hold-fault" : p == kSound ? "route-s-sound-exec-fault" :
-		                                                                      "route-s-effect-player-fault",
+		DisarmAsOne(kGivenPartStopped, p == kHold ? "route-s-combat-hold-fault" : p == kSound ? "route-s-sound-exec-fault" :
+		                                                                                    "route-s-effect-player-fault",
 		            cause);
 		return;
 	}
@@ -360,7 +441,7 @@ void Engage()
 		char cause[300];
 		_snprintf_s(cause, sizeof(cause), _TRUNCATE, "the EXE's Combat bit cannot be cleared when the server took route S "
 		                                             "(%s)", combat);
-		DisarmAsOne("route-s-combat-bit", cause);
+		DisarmAsOne(kGivenPartRefused, "route-s-combat-bit", cause);
 		return;
 	}
 	g_combatOff = true;
@@ -563,12 +644,16 @@ void Ask(uint32_t gen)
 
 void Step()
 {
+	TickRunning();
 	if (g_state == kArming)
 		StepArming();
 	else if (g_state == kArmed)
 		StepArmed();
 	else if (g_wdPending)
+	{
 		InterlockedExchange(&g_wdPending, 0);   // a hold armed alone (a TEST switch): the hold's own line says it
+		g_wdN = 0;
+	}
 }
 
 void ServerDecision(uint32_t taken)
@@ -604,10 +689,10 @@ void ServerDecision(uint32_t taken)
 		g_noAnswerByServer = true;
 		for (int p = 0; p < kPartCount; ++p)
 			if (g_ans[p] == kNotAsked) g_ans[p] = kNoAnswer;
-		Fallback("route-s-not-taken", cause);
+		Fallback(kGivenNotTaken, "route-s-not-taken", cause);
 	}
 	else
-		DisarmAsOne("route-s-not-taken", cause);
+		DisarmAsOne(kGivenNotTaken, "route-s-not-taken", cause);
 }
 
 void HoldWatchdogBound(uint32_t eventId, DWORD afterMs, int bound, DWORD stalledMs)
@@ -639,6 +724,23 @@ void PartReport(int part, const char* check, const char* line)
 
 State CurrentState() { return static_cast<State>(g_state); }
 
+GiveUp GivenUp()
+{
+	const LONG s = g_state;
+	return s == kNotArmed || s == kDisarmed ? static_cast<GiveUp>(g_givenUp) : kNotGivenUp;
+}
+
+const char* StoppedPart(const char* check, bool serverRuns)
+{
+	return serverRuns && strcmp(check, kCheckServerDied) != 0 ? kStoppedPart : "";
+}
+
+bool OwnBox(const char* check, ServerAt server)
+{
+	if (check && strcmp(check, kCheckServerDied) == 0) return false;
+	return server != kServerEnded;
+}
+
 uint32_t AnswerState()
 {
 	switch (g_state)
@@ -668,10 +770,10 @@ void CountersLine(char* out, size_t cap)
 	static const char* const kNames[] = {"idle", "arming", "armed", "not armed", "disarmed"};
 	const LONG st = g_state;
 	_snprintf_s(out, cap, _TRUNCATE,
-	            "route S: state %s, asks %ld, generations %ld, watchdogs %ld, part faults %ld, server not taken %ld, "
-	            "disarms %ld, reports %ld, Combat bit %s by route S, %s (engaged %ld, disengaged %ld)",
-	            st >= 0 && st <= 4 ? kNames[st] : "?", g_asks, g_gens, g_watchdogs, g_faults, g_notTaken, g_disarms,
-	            g_reports, g_combatOff ? "cleared" : "not cleared",
+	            "route S: state %s, asks %ld, generations %ld, watchdogs %ld (fights let go %ld), part faults %ld, "
+	            "server not taken %ld, disarms %ld, reports %ld, Combat bit %s by route S, %s (engaged %ld, disengaged %ld)",
+	            st >= 0 && st <= 4 ? kNames[st] : "?", g_asks, g_gens, g_watchdogs, g_letGo, g_faults, g_notTaken,
+	            g_disarms, g_reports, g_combatOff ? "cleared" : "not cleared",
 	            g_engaged ? "engaged: the server took route S" : "not engaged", g_engages, g_disengages);
 }
 
@@ -682,6 +784,7 @@ namespace Test
 void Reset()
 {
 	g_state = kIdle;
+	g_givenUp = kNotGivenUp;
 	g_gen = 0;
 	g_armStart = 0;
 	g_lastStep = g_stepMs = g_maxGap = 0;
@@ -702,6 +805,10 @@ void Reset()
 	g_engagedGen = 0;
 	g_genAt = 0;
 	g_engages = g_disengages = 0;
+	g_letGo = g_lossPlayed = 0;
+	g_lossId = 0;
+	g_sinceLoss = g_runLast = 0;
+	g_runSeen = false;
 }
 long Reports() { return g_reports; }
 long Engages() { return g_engages; }
@@ -768,6 +875,26 @@ HMODULE SelfModule()
 	return self;
 }
 
+// Ticket 5869: the server whose question route S answered runs now (its section not stopped, its process not ended, and no
+// call to it failed). The report's thread; the section stays mapped for the EXE's life.
+// Ticket 5928: kServerEnded for every other case once the section was open; kServerNotSeen while it never was.
+ServerAt ServerAtNow()
+{
+	if (!g_trig) return kServerNotSeen;
+	if (!ProxyRtInt::ServerAnswers()) return kServerEnded;
+	const VPTrigServer* s = VPTRIG_SERVER(g_trig);
+	HANDLE h = s->magic == VPTRIG_MAGIC && s->serverPid ? OpenProcess(SYNCHRONIZE, FALSE, s->serverPid) : NULL;
+	if (!h) return kServerEnded;
+	const bool runs = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+	CloseHandle(h);
+	return runs ? kServerRuns : kServerEnded;
+}
+
+bool ServerRuns() { return ServerAtNow() == kServerRuns; }
+
+// One line of the report's tail in vpproxy.log (the sink of ProxyReport::ReportNonFatal).
+void ReportLog(const char* line) { ProxyRtInt::Log("%s", line); }
+
 // The D118 report of the non-fatal stage "route-s" and the helper's popup, on a thread of its own (4773's form: a
 // report from the frame hook would run inside a Lua listener, ticket 0487).
 DWORD WINAPI ReportThread(LPVOID)
@@ -787,6 +914,14 @@ DWORD WINAPI ReportThread(LPVOID)
 	in.nonFatal = true;
 	in.summary = std::string("The patch cannot play combat through the server on this game (route-s: ") + in.code +
 	             "); the game goes on and shows fights the game's own way.";
+	in.stoppedPart = StoppedPart(g_reportCheck, ServerRuns());   // ticket 5869
+	// Ticket 5928: the server's end has its own box (server-death, dll-fatal, exe-crash), or the game closes on purpose.
+	// Looked at after the line above: a server that ends between the two looks loses this box, never the other way round.
+	const bool box = OwnBox(g_reportCheck, ServerAtNow());
+	in.noBox = !box;   // ProxyReport::Write carries this report.txt into the folder of the box
+	if (!box)
+		in.details.push_back("no box of its own: the 64-bit server does not run at this writing; the box of its end is the "
+		                     "player's one, and the folder of that box (or of the box before this report) gets a copy of it");
 	{
 		char id[1024];
 		ProxyBuildIdText(SelfModule(), id, sizeof(id));
@@ -813,21 +948,11 @@ DWORD WINAPI ReportThread(LPVOID)
 		ProxyEffectPlayer::CountersLine(c, sizeof(c));
 		in.session.push_back(c);
 	}
-	std::wstring root, dir;
-	std::vector<std::string> lines;
-	if (!ProxyReport::Root(&root))
-		lines.push_back("report: FAILED: the Documents folder could not be found; no report");
-	else
-		ProxyReport::Write(in, root, &dir, &lines);
-	for (size_t i = 0; i < lines.size(); ++i) ProxyRtInt::Log("route S: %s", lines[i].c_str());
-	if (dir.empty()) dir = root;
-	std::string helperLine;
-	const bool started = ProxySession::StartHelper(ProxySession::Widen(s.proxyDir), L"popup", dir,
-	                                               s.iniFound ? ProxySession::Widen(s.iniPath) : std::wstring(),
-	                                               &helperLine);
-	ProxyRtInt::Log("route S: %s%s; the game goes on (non-fatal)", started ? "" : "the popup FAILED to start: ",
-	                ProxyReport::Scrub(helperLine).c_str());
-	ProxyRtInt::LogFlush();
+	// Ticket 5510: the shared tail (proxy_report.h ReportNonFatal, ticket 5414); the inline form's lines, order and flush.
+	const ProxyReport::NonFatalSink sink = {"route S", "the popup FAILED to start: ", ReportLog, ProxyRtInt::LogFlush, NULL,
+	                                        "no box of its own: the 64-bit server does not run at this writing; the box of its "
+	                                        "end follows, or the game closes on purpose (ticket 5928)"};
+	ProxyReport::ReportNonFatal(in, s.proxyDir, s.iniFound ? s.iniPath : std::string(), sink);
 	return 0;
 }
 
@@ -951,6 +1076,16 @@ void PartsDisarm(void*, int part)
 	}
 }
 void PartsRelease(void*) { ProxyCombatHold::ReleaseAll(); }
+long PartsFightsPlayed(void*) { return ProxyCombatHold::FightsPlayed(); }   // 5783
+void PartsEndFight(void*, uint32_t eventId)
+{
+	ProxySoundExec::EndLostFight(eventId);
+	ProxyEffectPlayer::EndLostFight(eventId);
+}
+void PartsTellServer(void*, uint32_t gen, uint32_t eventId)
+{
+	if (g_trig) VPTrigGiveUp(g_trig, gen, eventId);   // 5794 (R10)
+}
 
 void HoldReport(const char* check, const char* line) { PartReport(kHold, check, line); }
 void SoundReport(const char* check, const char* line) { PartReport(kSound, check, line); }
@@ -1021,7 +1156,8 @@ void Init(void (*existingFrameHook)())
 	}
 	else
 		ProxyExe::UnknownBuild(label, sizeof(label), "", stamp, size);
-	Parts p = {NULL, PartsArm, PartsAnswering, PartsDisarm, PartsRelease, PartsCombat, PartsCombatCheck, PartsTakeGate};
+	Parts p = {NULL, PartsArm, PartsAnswering, PartsDisarm, PartsRelease, PartsCombat, PartsCombatCheck, PartsTakeGate,
+	           PartsFightsPlayed, PartsEndFight, PartsTellServer};
 	Configure(p, steam, label, g_buildId != kVpExeBuildUnknown && VpExeBuildProductReady(g_buildId));
 	{
 		// Read once here (not on the frame path): the legal value of the Combat bit's field (MC #8582 condition 2).
@@ -1077,9 +1213,9 @@ void FrameHook()
 				if ((g_state == kArmed || g_state == kArming) && ServerDied(s->serverPid))
 				{
 					if (g_state == kArming)
-						Fallback("route-s-server-died", "the server process ended before the arming finished");
+						Fallback(kGivenPartStopped, kCheckServerDied, "the server process ended before the arming finished");
 					else
-						DisarmAsOne("route-s-server-died", "the server process ended (no orderly stop)");
+						DisarmAsOne(kGivenPartStopped, kCheckServerDied, "the server process ended (no orderly stop)");
 				}
 				Step();
 				Publish(gen);

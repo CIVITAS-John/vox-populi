@@ -301,6 +301,10 @@ C5R_TEST(melee_reach_stops_at_the_two_attack_radii_of_the_nearest_figure) {
     on.seed = 3;
     on.walk_home = false;   // 4742: the approach moves only
     on.attacker_step = false;   // 5068: the strikers' runs only (the figures without a strike step a rank short, 18.49)
+    // 5596: this case measures 0743's rule (every run cut 16 from the NEAREST standing figure); 5596's striker_own_target
+    // cuts a run only at its own target's reach and lets a later striker aim past a nearer figure, so the older rule is
+    // pinned here, as 5561's test in test_combat.cpp does (unit-combat-server.md 18.125)
+    on.striker_own_target = false;
     CHECK(on.melee_reach);  // on by default
     CombatParams off = on;
     off.melee_reach = false;

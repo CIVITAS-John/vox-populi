@@ -105,7 +105,8 @@ in frame P-1 to dropped in frame P is drawn by nobody in frame P**. Ways a draw 
 `city-renderer.md` 10.3:
 
 1. its record could not be complete in P-1 (`no_shadow`: the instance buffer was read past the copied range; the copy
-   grows by the mark rule from the next frame on), or a part was not hashed yet (`unhashed`, read-back one frame later);
+   grows by the mark rule from the next frame on; since ticket 5776, 2026-12-18, such a draw has its record:
+   city-renderer.md 10.10), or a part was not hashed yet (`unhashed`, read-back one frame later);
 2. its key joined the identity set at the Present between (a new generation; 5.11's cause 2);
 3. its latch bit was set at the Present between (a model bit back after a loss);
 4. the EXE drew no models in P-1 at all (an empty tap).
@@ -119,6 +120,9 @@ exact every frame since 0691's exact lockstep (2026-11-23). Whether 0719's cache
 tail read (main) change how often `no_shadow` passes a draw is not measured; the cause does not need either.
 
 ## 4. The fix (ticket 0788): hold a newly droppable key one frame [C]
+
+(Since ticket 5774, 2026-12-18, the hold also tells the server whose key it is in the next frame, and a key with a lost record or without a table entry is
+the game's: `HoldNote`, city-renderer.md 10.11.)
 
 `shell/composite/unit_filter.cpp` (`HoldSeenBefore`, `g_mHold`): a draw the compositor would drop, whose mesh key was not
 droppable in the frame before, is passed once more (the EXE draws it in this frame) and recorded with the new flag

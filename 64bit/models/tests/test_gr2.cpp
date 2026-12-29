@@ -347,10 +347,52 @@ void real() {
     }
 }
 
+// Ticket 5948: the loaded file read_gr2 hands on is what a second load would give, also after a refusal in the middle of a type record.
+void kept_file() {
+    // a root of two references: the first to a whole type, the second to one with an unknown member type behind a good one (refused half built)
+    for (int broken = 0; broken < 2; ++broken) {
+        std::vector<Sec> s(2);
+        Sec& o = s[S_OBJ];
+        Sec& t = s[S_TYPE];
+        TypeWriter A(t); A.member(8, "Name"); uint32_t tA = A.end();
+        TypeWriter B(t); B.member(8, "Name"); B.member(broken ? 99 : 19, "Bad"); uint32_t tB = B.end();
+        TypeWriter R(t); R.member(4, "Materials", tA); R.member(4, "Meshes", tB); uint32_t tR = R.end();
+        finish_names(t, {&A, &B, &R});
+        o.put32(0); o.put32(0); o.put32(0); o.put32(0);
+        Bytes b = write_file(s, tR, 0);
+        FileInfo alone, kept;
+        Error ea, ek;
+        const uint64_t n = RawFile::loads();
+        const bool ra = read_gr2(b.data(), b.size(), nullptr, alone, &ea);
+        RawFile f;
+        const bool rk = read_gr2(b.data(), b.size(), nullptr, kept, &ek, &f);
+        CHECK_EQ(RawFile::loads() - n, 2u);
+        CHECK_EQ(ra, broken == 0);
+        CHECK_EQ(ra, rk);
+        CHECK_EQ(ea.what, ek.what);
+        CHECK_EQ(f.section_count(), 2u);
+        CHECK_EQ(f.stats().read_steps, 0u);
+        CHECK_EQ(f.stats().built_bytes, 0u);
+        RawFile fresh;
+        CHECK(fresh.load(b.data(), b.size(), nullptr, &ea));
+        std::string one, two;   // reading the root's types ends the same way in both, at the same price
+        try { f.root().has("Meshes"); } catch (const ParseError& e) { one = e.what(); }
+        try { fresh.root().has("Meshes"); } catch (const ParseError& e) { two = e.what(); }
+        CHECK_EQ(one, two);
+        CHECK_EQ(one.empty(), broken == 0);
+        CHECK_EQ(f.stats().read_steps, fresh.stats().read_steps);
+        CHECK_EQ(f.stats().built_bytes, fresh.stats().built_bytes);
+        b.resize(b.size() / 2);   // bytes that do not load leave nothing of the file before
+        CHECK(!read_gr2(b.data(), b.size(), nullptr, kept, &ek, &f));
+        CHECK_EQ(f.section_count(), 0u);
+    }
+}
+
 }  // namespace
 
 int main() {
     synthetic();
+    kept_file();
     oodle_synthetic();
     real();
     return t::finish();

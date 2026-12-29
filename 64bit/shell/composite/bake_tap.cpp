@@ -29,6 +29,7 @@
 // terrain yet). `bake_manifest=<name>` (test only) replaces the manifest section name. A file `shell_composite.bakeload`
 // next to the DLL simulates a new load (loadSeq + 1) in test mode and is deleted when seen.
 #include "bake_tap.h"
+#include "log_lines.h"   // ticket 5949: how many lines this module may write
 #include "exe_camera.h"
 #include <dxgi1_2.h>
 #include <stdio.h>
@@ -115,7 +116,7 @@ static uint32_t g_tilesX, g_tilesY, g_tilesN;
 static uintptr_t g_grid;
 static int64_t g_loadQpc;
 static double g_loadCopyMs, g_maxPresentCopyMs; static int g_loadCopies, g_reportedCopies = -1;
-static uint32_t g_logs;
+static vplines::ModuleLog g_lines = { "bake_tap", 400 };
 static void (*g_log)(const char*, ...);
 static int g_test;                  // bake_test mode, 0 = real EXE
 static bool g_testInit;
@@ -125,7 +126,8 @@ static double g_qpcMs;
 enum { T_NONE, T_OK, T_MISSING, T_NULLVIEW, T_BADVTBL, T_GARBAGE, T_HUGECOUNT, T_BADTILE, T_NULLTR };
 static const char* kTestNames[] = { "", "ok", "missing", "nullview", "badvtbl", "garbage", "hugecount", "badtile", "nulltr" };
 
-#define BLOG(...) do { if (g_log && g_logs < 400) { g_logs++; g_log(__VA_ARGS__); } } while (0)
+#define BLOG(...) do { if (g_lines.Ordinary(g_log)) g_log(__VA_ARGS__); } while (0)
+#define BLOUD(...) g_lines.Loud(g_log, (double)GetTickCount64(), __VA_ARGS__)   // a fault: LOUD, FAILED, REFUSED
 
 // ---- guarded reads -----------------------------------------------------------------------------------------------------
 // No memcpy (ASan would check the shadow of a wild address first): a byte loop under SEH. Returns false on a bad range
@@ -270,7 +272,7 @@ static bool CheckPatterns(int build, uint32_t base)
 	char why[256] = "";
 	if (VPExeCheckSigs(build, base, kBtSigs, (int)(sizeof(kBtSigs) / sizeof(kBtSigs[0])), BtRead, &fault, why, sizeof(why)) < 0)
 		return true;
-	BLOG("bake_tap: REFUSED: %s%s - the tap never reads this EXE", why, fault ? " (fault)" : "");
+	BLOUD("bake_tap: REFUSED: %s%s - the tap never reads this EXE", why, fault ? " (fault)" : "");
 	return false;
 }
 
@@ -284,16 +286,16 @@ static bool OpenManifest(uint32_t capacity, const wchar_t* overrideName)
 	else _snwprintf_s(g_manName, _TRUNCATE, VPSHELL_BAKE_SECTION_FMT, GetCurrentProcessId());
 	uint32_t bytes = (uint32_t)(sizeof(VPShellBakeManifest) + capacity * sizeof(VPShellBakeSlot));
 	g_mapH = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, bytes, g_manName);
-	if (!g_mapH) { g_fail = VPBAKEF_SECTION; BLOG("bake_tap: CreateFileMapping(%S, %u) failed: %lu", g_manName, bytes, GetLastError()); return false; }
+	if (!g_mapH) { g_fail = VPBAKEF_SECTION; BLOUD("bake_tap: CreateFileMapping(%S, %u) failed: %lu", g_manName, bytes, GetLastError()); return false; }
 	bool existed = GetLastError() == ERROR_ALREADY_EXISTS;
 	void* v = MapViewOfFile(g_mapH, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, 0);
-	if (!v) { g_fail = VPBAKEF_SECTION; BLOG("bake_tap: MapViewOfFile(%S) failed: %lu", g_manName, GetLastError()); CloseHandle(g_mapH); g_mapH = nullptr; return false; }
+	if (!v) { g_fail = VPBAKEF_SECTION; BLOUD("bake_tap: MapViewOfFile(%S) failed: %lu", g_manName, GetLastError()); CloseHandle(g_mapH); g_mapH = nullptr; return false; }
 	MEMORY_BASIC_INFORMATION mbi = {};
 	VirtualQuery(v, &mbi, sizeof(mbi));
 	if (mbi.RegionSize < bytes)
 	{
 		g_fail = VPBAKEF_SECTION_SMALL;
-		BLOG("bake_tap: section %S already exists with %lu bytes, the manifest needs %u - refused", g_manName, (unsigned long)mbi.RegionSize, bytes);
+		BLOUD("bake_tap: section %S already exists with %lu bytes, the manifest needs %u - refused", g_manName, (unsigned long)mbi.RegionSize, bytes);
 		UnmapViewOfFile(v); CloseHandle(g_mapH); g_mapH = nullptr;
 		return false;
 	}
@@ -348,15 +350,15 @@ static bool EnsureDst(ID3D11Device* dev, uint32_t slot, int k)
 	D3D11_TEXTURE2D_DESC n = d;
 	n.Usage = D3D11_USAGE_DEFAULT; n.BindFlags = D3D11_BIND_SHADER_RESOURCE; n.CPUAccessFlags = 0;
 	n.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
-	if (n.SampleDesc.Count != 1 || n.ArraySize != 1) { BLOG("bake_tap: slot %u t%d: unsupported cache (array %u, samples %u)", slot, k, n.ArraySize, n.SampleDesc.Count); return false; }
+	if (n.SampleDesc.Count != 1 || n.ArraySize != 1) { BLOUD("bake_tap: slot %u t%d: unsupported cache (array %u, samples %u)", slot, k, n.ArraySize, n.SampleDesc.Count); return false; }
 	HRESULT hr = dev->CreateTexture2D(&n, nullptr, &s.dst[k]);
-	if (FAILED(hr)) { BLOG("bake_tap: slot %u t%d: CreateTexture2D %ux%u fmt %u mips %u failed 0x%08X", slot, k, n.Width, n.Height, n.Format, n.MipLevels, hr); s.dst[k] = nullptr; return false; }
+	if (FAILED(hr)) { BLOUD("bake_tap: slot %u t%d: CreateTexture2D %ux%u fmt %u mips %u failed 0x%08X", slot, k, n.Width, n.Height, n.Format, n.MipLevels, hr); s.dst[k] = nullptr; return false; }
 	IDXGIResource1* r = nullptr;
 	wchar_t name[80];
 	_snwprintf_s(name, _TRUNCATE, VPSHELL_BAKE_TEXTURE_FMT, GetCurrentProcessId(), slot, (unsigned)k);
 	hr = s.dst[k]->QueryInterface(__uuidof(IDXGIResource1), (void**)&r);
 	if (SUCCEEDED(hr)) { hr = r->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, name, &s.nt[k]); r->Release(); }
-	if (FAILED(hr)) { BLOG("bake_tap: slot %u t%d: CreateSharedHandle(%S) failed 0x%08X", slot, k, name, hr); s.dst[k]->Release(); s.dst[k] = nullptr; s.nt[k] = nullptr; return false; }
+	if (FAILED(hr)) { BLOUD("bake_tap: slot %u t%d: CreateSharedHandle(%S) failed 0x%08X", slot, k, name, hr); s.dst[k]->Release(); s.dst[k] = nullptr; s.nt[k] = nullptr; return false; }
 	s.desc[k] = d;
 	return true;
 }
@@ -400,8 +402,9 @@ static ID3D11Texture2D* ResolveView(uintptr_t view, bool* fault)
 // ---- lifecycle --------------------------------------------------------------------------------------------------------------
 static void Disable(uint32_t fail, uint32_t mode, const char* why)
 {
+	if (g_mode != 2 && mode == 2) g_lines.OffForGood();
 	if (g_mode != (int)mode || g_fail != fail)
-		BLOG("bake_tap: %s (%s)", mode == 2 ? "DISABLED for the life of the process" : "FAILED for this load", why);
+		BLOUD("bake_tap: %s (%s)", mode == 2 ? "DISABLED for the life of the process" : "FAILED for this load", why);
 	g_mode = (int)mode; g_fail = fail;
 }
 
@@ -435,7 +438,7 @@ static bool InitDevice(ID3D11Device* dev)
 	if (r) r->Release(); if (s) s->Release(); if (t) t->Release();
 	D3D11_QUERY_DESC qd = { D3D11_QUERY_EVENT, 0 };
 	for (int q = 0; ok && q < BT_QUERIES; ++q) ok = SUCCEEDED(dev->CreateQuery(&qd, &g_q[q]));
-	if (!ok) BLOG("bake_tap: D3D11 reference objects or queries could not be created");
+	if (!ok) BLOUD("bake_tap: D3D11 reference objects or queries could not be created");
 	return ok;
 }
 
@@ -583,7 +586,7 @@ static void Work(const BakeTapEnv& env)
 		if (!t.c[0] && si == 0xFFFFFFFFu) continue;   // no cache and no slot: nothing to do
 		if (si == 0xFFFFFFFFu)
 		{
-			if (g_nSlots >= g_capacity) { static bool full; if (!full) { full = true; BLOG("bake_tap: all %u slots used - tile %u not tapped", g_capacity, idx); } continue; }
+			if (g_nSlots >= g_capacity) { static bool full; if (!full) { full = true; BLOUD("bake_tap: all %u slots used - tile %u not tapped", g_capacity, idx); } continue; }
 			si = g_nSlots++;
 			Slot& s = g_slots[si];
 			memset(&s, 0, sizeof(s));
@@ -661,9 +664,9 @@ static void Work(const BakeTapEnv& env)
 	LARGE_INTEGER t2; QueryPerformanceCounter(&t2);
 	double wms = (t2.QuadPart - t0.QuadPart) * g_qpcMs;
 	g_workMs += wms; g_workN++; if (wms > g_workMaxMs) g_workMaxMs = wms;
-	if (g_workN >= 1000)
+	if (g_workN >= 1000 && g_log && g_lines.Periodic((double)GetTickCount64()))   // ticket 5949: once a minute
 	{
-		BLOG("bake_tap: cost over %u Presents: mean %.4f ms, max %.3f ms per Present (render thread, scan + copies); %u slots, %lld copies so far",
+		g_log("bake_tap: cost over %u Presents: mean %.4f ms, max %.3f ms per Present (render thread, scan + copies); %u slots, %lld copies so far",
 			g_workN, g_workMs / g_workN, g_workMaxMs, g_nSlots, (long long)g_copies);
 		g_workMs = 0; g_workMaxMs = 0; g_workN = 0;
 	}
@@ -700,7 +703,7 @@ void BakeTap_OnPresent(const BakeTapEnv& env)
 		{
 			const int build = VPCamBuild();   // the build the composite validated (ticket 4964)
 			g_patternsOk = env.exeValidated && env.exeBase && CheckPatterns(build, env.exeBase);
-			if (!env.exeValidated) BLOG("bake_tap: REFUSED: the composite did not validate the EXE image - the tap never reads it");
+			if (!env.exeValidated) BLOUD("bake_tap: REFUSED: the composite did not validate the EXE image - the tap never reads it");
 			g_trSlot = VpExeAddr(build, VPX_bake_ts, env.exeBase) + BT_TS_TR;
 			g_viewTab = VpExeAddr(build, VPX_pxw_tex_views, env.exeBase); g_viewMax = BT_VIEWTAB_MAX;
 			if (g_patternsOk) BLOG("bake_tap: EXE patterns match (%u), TerrainSystem at 0x%08X - tap enabled", (unsigned)(sizeof(kBtSigs) / sizeof(kBtSigs[0])), (uint32_t)(g_trSlot - BT_TS_TR));
@@ -751,6 +754,7 @@ void BakeTap_OnOMSet(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* con
 
 void BakeTap_Shutdown(const char* why)
 {
+	g_lines.End(g_log);
 	if (!g_slots) return;
 	uint32_t had = g_nSlots;
 	for (uint32_t i = 0; i < g_nSlots; ++i) { ReleaseSlot(g_slots[i]); if (g_man) PublishSlot(i, VPBAKESLOT_EMPTY); g_slots[i].used = false; }

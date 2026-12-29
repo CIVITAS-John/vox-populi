@@ -26,6 +26,7 @@
 #include "srv_residency_source.h"   // srvrender::ModFolders (read only; 0365's file)
 #include "../feed/srv_feed_server.h"   // SrvFeed::GetCounters2 (issue 4460: the table file)
 #include "srv_scene_sources.h"         // FeedSource (issue 4457 / 4456: the recording port)
+#include "srv_live_worker.h"          // ticket 5801
 #include "srv_render_scene.h"          // issue 4755: RenderUnitsPositionsOption, SceneOptions::kUnitsPositionsExe
 #include "c5r/units/draw.h"   // issue 4468: loadStringDatabases (the clip durations read ahead)
 #include "c5r/units/scene_file.h"
@@ -300,6 +301,137 @@ struct PrecheckRun
 				durFailed += kv.second.first > 0 ? 0 : 1;
 		}
 		durMs = srvrender::QpcToMs(srvrender::Qpc() - d0);
+	}
+};
+
+// Ticket 5801 (live-options.md 6.16): what the units need before their pre-check, or the controller alone: the environment
+// (the install's index, the database), the lookups, the art resolver, the controller. At a load it runs on the render thread,
+// behind the load's screen, as before 5801; at a switch in the running game on the live worker. The render thread takes the
+// result in takeBase().
+// The database (MC-B's point 1): `env` is this job's own, with a connection of its own, and goes to the render thread whole
+// with the result. With hostGf (the controller alone: a switch back on) the connection is opened here for this job alone and
+// closed at its end, the host's own is not touched, and the resolver is only bound to the controller, which does not ask it
+// before its first frame (Controller::open, ResolverArtSource).
+struct BaseJob : srvrender::LiveWorker::Job
+{
+	// in
+	std::wstring db;
+	uint32_t gen = 0;
+	EnvOpener opener;
+	bool live = false, anim = false;
+	const c5r::gamefs::GameFiles* hostGf = nullptr;   // outlive the job: UnitsHost::endReads before they go
+	cu::ArtResolver* hostResolver = nullptr;
+	std::function<std::unique_ptr<c5m::TableSource>(std::string&)> dbAgain;
+	// out, in the order of their use (destroyed the other way round)
+	std::unique_ptr<Env> env;
+	std::unique_ptr<cu::GameFilesProvider> provider;
+	std::unique_ptr<cu::ArtResolver> resolver;
+	Lookups look;
+	std::unique_ptr<AnimRunner> runner;
+	std::string why;
+	Status st = Status::kPrecheckFailed;
+	double ms = 0;
+	void run() override
+	{
+		const int64_t t0 = srvrender::Qpc();
+		read();
+		ms = srvrender::QpcToMs(srvrender::Qpc() - t0);
+	}
+
+private:
+	void read()
+	{
+		if(live && srvrender::LiveReadTestHook())
+			srvrender::LiveReadTestHook()("units");
+		std::unique_ptr<c5m::TableSource> own;
+		c5m::TableSource* tables = nullptr;
+		if(hostGf)
+		{
+			own = ReadAgain(db, opener, dbAgain, why);
+			if(!own)
+				return;
+			tables = own.get();
+		}
+		else
+		{
+			env.reset(new Env());
+			if(!opener(db, *env, why))
+			{
+				env.reset();
+				why = "pre-check: the unit database " + Utf8(db) + " cannot be opened: " + why;
+				return;
+			}
+			if(cancelled())
+				return;
+			if(!look.load(*env->db, why))
+			{
+				why = "pre-check: the unit database " + Utf8(db) + ": " + why;
+				return;
+			}
+			provider.reset(new cu::GameFilesProvider(env->gf));
+			resolver.reset(new cu::ArtResolver());
+			const cu::UnitStatus rs = resolver->open(*env->db, *provider);
+			if(!rs.ok())
+			{
+				why = "pre-check: the art tables: " + rs.str();
+				return;
+			}
+			tables = env->db.get();
+		}
+		if(!anim || cancelled())
+			return;
+		std::unique_ptr<AnimRunner> r(new AnimRunner());
+		if(r->open(hostGf ? *hostGf : env->gf, *tables, hostResolver ? *hostResolver : *resolver, why))
+			runner = std::move(r);
+		else
+		{
+			why = "the unit animation controller cannot open on " + Utf8(db) + ": " + why;
+			st = Status::kAnimUnavailable;
+		}
+	}
+
+public:
+	// A connection of its own to `db`. Null: why.
+	static std::unique_ptr<c5m::TableSource> ReadAgain(const std::wstring& db, const EnvOpener& opener,
+	                                                   const std::function<std::unique_ptr<c5m::TableSource>(std::string&)>& again, std::string& why)
+	{
+		if(again)
+			return again(why);
+		Env e;   // a test's opener: a whole second environment, of which the database stays
+		if(!opener(db, e, why))
+			return nullptr;
+		return std::move(e.db);
+	}
+};
+
+// Ticket 5801: what the trigger stream reads (readTriggerStreamData), on the live worker, with a database connection and a
+// file provider of its own over the host's files.
+struct TriggerDataJob : srvrender::LiveWorker::Job
+{
+	std::wstring db;
+	EnvOpener opener;
+	std::function<std::unique_ptr<c5m::TableSource>(std::string&)> dbAgain;
+	srveffects::TriggerStreamConfig cfg;             // files: the host's (UnitsHost::endReads before they go)
+	std::unique_ptr<srveffects::TriggerStreamData> data;   // null: not read (why)
+	std::string why;
+	int64_t postedQpc = srvrender::Qpc();
+	double ms = 0;
+	void run() override
+	{
+		const int64_t t0 = srvrender::Qpc();
+		if(srvrender::LiveReadTestHook())
+			srvrender::LiveReadTestHook()("triggers");
+		std::unique_ptr<c5m::TableSource> own = BaseJob::ReadAgain(db, opener, dbAgain, why);
+		if(own)
+		{
+			cu::GameFilesProvider files(*cfg.files);
+			cfg.provider = &files;
+			std::unique_ptr<srveffects::TriggerStreamData> d(new srveffects::TriggerStreamData());
+			if(srveffects::readTriggerStreamData(cfg, *own, &cancelFlag(), *d, why))
+				data = std::move(d);
+			cfg.provider = nullptr;
+		}
+		ms = srvrender::QpcToMs(srvrender::Qpc() - t0);
 	}
 };
 
@@ -603,6 +735,7 @@ public:
 	}
 	~UnitsHost() override
 	{
+		endReads();   // ticket 5801
 		if(m_pre && m_pre->th.joinable())
 			m_pre->th.join();
 		if(m_openRun)
@@ -639,7 +772,80 @@ public:
 	{
 		m_owner.mayCall("UnitsHost::feed");
 		srvrender::FrameJobsOneWriter::Scope trigWrite(m_trigWriter, "UnitsHost::feed");   // MC #12834
-		return m_core.onBatch(b, drainMs >= 0 ? drainMs : now());
+		const double at = m_stand.of(drainMs >= 0 ? drainMs : now());   // ticket 5819: the units' clock
+		for(const SrvFeed::Event& e : b.events)
+			if(e.kind == SrvFeed::kLoadBegin)
+				retryAtLoad();   // ticket 5986
+		if(!m_parked)
+			return m_core.onBatch(b, at);
+		// ticket 5730 (D255): what the table and the seeds cost with ServerUnits = 0, counted per game turn (secondLine)
+		for(const SrvFeed::Event& e : b.events)
+			if(e.turn > m_parkTurn)
+			{
+				if(m_parkTurn >= 0)
+				{
+					m_parkLastEvents = m_parkTurnEvents;
+					m_parkLastMs = m_parkTurnMs;
+					m_parkMaxMs = (std::max)(m_parkMaxMs, m_parkTurnMs);
+				}
+				m_parkTurn = e.turn;
+				m_parkTurnEvents = 0;
+				m_parkTurnMs = 0;
+			}
+		const uint64_t before = m_core.counters().unitEvents;
+		const double t0 = srvrender::QpcToMs(srvrender::Qpc());
+		const bool changed = m_core.onBatch(b, at);
+		const double ms = srvrender::QpcToMs(srvrender::Qpc()) - t0;
+		m_parkMs += ms;
+		m_parkTurnMs += ms;
+		m_parkEvents += m_core.counters().unitEvents - before;
+		m_parkTurnEvents += m_core.counters().unitEvents - before;
+		m_parkBatches++;
+		return changed;
+	}
+	void park() override;                          // ticket 5730
+	void unpark(const UnitsOptions& o) override;
+	size_t fightsHeld() const override
+	{
+		m_owner.mayCall("UnitsHost::fightsHeld");
+		const FightClock* fc = m_animFeed.fights();
+		return (fc ? fc->playing() + fc->queued() : 0) + m_animFeed.combatsWaiting();   // ticket 5731: also those not begun yet
+	}
+	void setTriggers(const std::wstring& section) override;   // ticket 5731
+	void setLiveWorker(std::shared_ptr<srvrender::LiveWorker> w) override   // ticket 5801
+	{
+		m_owner.mayCall("UnitsHost::setLiveWorker");
+		endReads();
+		m_worker = std::move(w);
+	}
+	bool takeOpened() override
+	{
+		const bool o = m_opened;
+		m_opened = false;
+		return o;
+	}
+	bool readsForSwitch() const override { return m_base || m_dataJob; }
+	bool triggersWait() const override
+	{
+		m_owner.mayCall("UnitsHost::triggersWait");
+		return m_trigWaits || m_trigReads;   // ticket 5801: not read yet
+	}
+	void skipScene() override
+	{
+		m_owner.mayCall("UnitsHost::skipScene");
+		if(!m_frameBegun)
+			return;
+		m_frameBegun = false;       // its plans are used once, as in drawScene
+		m_lastFrameOk = m_frameOk;
+	}
+	// the unit database in force; false: none yet
+	bool database(std::wstring& db, uint32_t& gen)
+	{
+		if(m_opt.dbOverride.empty())
+			return m_port.unitDatabase(db, gen);
+		db = m_opt.dbOverride;
+		gen = 1;
+		return true;
 	}
 	void useFeedSource(srvrender::FeedSource* src) override
 	{
@@ -652,19 +858,14 @@ public:
 	{
 		m_owner.mayCall("UnitsHost::poll");
 		srvrender::FrameJobsOneWriter::Scope trigWrite(m_trigWriter, "UnitsHost::poll");   // MC #12834: the stream made or dropped
+		if(m_parked)   // ticket 5730: no database is opened, a pre-check's end waits for the next switch on
+			return;
 		std::wstring db;
 		uint32_t gen = 0;
-		bool have;
-		if(!m_opt.dbOverride.empty())
-		{
-			db = m_opt.dbOverride;
-			gen = 1;
-			have = true;
-		}
-		else
-			have = m_port.unitDatabase(db, gen);
+		const bool have = database(db, gen);
 		if(have && (!m_haveDb || gen != m_dbGen))
 			startDatabase(db, gen);
+		liveReads();   // ticket 5801: nothing without a switch
 		if(m_pre && m_pre->done)
 			evaluate();
 	}
@@ -706,6 +907,8 @@ public:
 	               const UnitsCamera& cam, const c5r::heightfield::HeightGrid* grid) override;
 	void beginFrame(const UnitsCamera& cam, const c5r::heightfield::HeightGrid* grid) override;
 	bool beginHead(const UnitsCamera& cam, const c5r::heightfield::HeightGrid* grid) override;   // ticket 0711
+	bool fightWaits() const override { return m_trig && m_anim && m_animFeed.fightWaits(); }   // ticket 5806
+	bool closeUnseen(const UnitsCamera& cam, const c5r::heightfield::HeightGrid* grid) override;
 	void beginBody(std::vector<std::string>* lines) override;                                     // ticket 0711
 	void beginJoined(const srvrender::FrameJobResult& r) override;                                 // ticket 0711
 	srvrender::FrameJobOwner* jobOwner() override { return &m_owner; }                             // ticket 0711 (R2)
@@ -715,7 +918,8 @@ public:
 	bool ready() const override
 	{
 		m_owner.mayCall("UnitsHost::ready");
-		return m_passed && !m_failed && m_draw && m_draw->isOpen() && m_core.tableTaken() && m_lastFrameOk;
+		return m_passed && !m_failed && m_draw && m_draw->isOpen() && m_core.tableTaken() && m_lastFrameOk && !m_parked &&
+		       !m_waitMark;   // ticket 5730: after a switch on the EXE's positions are waited for (positionWaitStep)
 	}
 	bool failed(std::string& why) const override
 	{
@@ -734,6 +938,11 @@ public:
 		m_owner.mayCall("UnitsHost::secondLine");
 		if(!m_opt.tableFile.empty())
 			writeTable();   // issue 4460: TEST ONLY (render_test_units_table)
+		if(m_parked)   // ticket 5730 (D255)
+		{
+			parkedText("units parked 1s:", out, n);
+			return;
+		}
 		if(!m_opt.animFile.empty() && m_animRecord.dirty() && m_animRecord.frames() != m_animPostedFrames)   // issue 4456: TEST ONLY (render_test_units_anim)
 		{
 			// ticket 5054: a copy of the record, written by the TEST files' worker
@@ -783,6 +992,9 @@ public:
 			         (unsigned long long)p.walks, m_core.walksOpen(), (unsigned long long)p.arrived, (unsigned long long)p.quietEnds,
 			         (unsigned long long)p.placeEnds, (unsigned long long)p.beforeMove, (unsigned long long)p.bad,
 			         (unsigned long long)p.unknownUnit, (unsigned long long)p.lastExeFrame);
+			const size_t usedW = strlen(out);
+			if(m_waitMark && usedW < n)   // ticket 5730: only while it holds the switch on back
+				snprintf(out + usedW, n - usedW, " position_wait_frames=%lld", (long long)m_waitFrames);
 		}
 		// ticket 0707: the second's begun frames and the MEAN of beginFrame's parts per begun frame (ms): build + fog filter,
 		// the controller (with route S's poll), prepare, the whole begin
@@ -834,6 +1046,12 @@ public:
 	void totalsLine(char* out, size_t n) override
 	{
 		m_owner.mayCall("UnitsHost::totalsLine");
+		if(m_parkBatches)   // ticket 5730: a line of its own, only when the scene was parked
+		{
+			char pl[512];
+			parkedText("units parked totals:", pl, sizeof(pl));
+			say(pl);
+		}
 		const CoreCounters& c = m_core.counters();
 		const SeedCounters sc = m_core.seedCounters();
 		std::string st;
@@ -876,6 +1094,14 @@ public:
 			         (unsigned long long)p.outOfOrder, (unsigned long long)p.ignoredOwn, (unsigned long long)p.holdFrames,
 			         (long long)p.firstPosFramesMax, (unsigned long long)p.firstPosOver2, (unsigned long long)p.frameMarks,
 			         (unsigned long long)ac.arrives, (unsigned long long)ac.arrivesDeferred);
+			// ticket 5802: walks under way at a switch to 1 (only once there were some: else the line as before). The core's
+			// candidates / late walks / expired over the process; the feed's start walks and late moves since the last switch on
+			const size_t used8 = strlen(out);
+			if((p.lateCands || ac.startWalks || ac.startWalksSkipped) && used8 < n)
+				snprintf(out + used8, n - used8, " late=%llu/%llu/%llu start_walks=%llu/%llu/%llu late_moves=%llu",
+				         (unsigned long long)p.lateCands, (unsigned long long)p.lateWalks, (unsigned long long)p.lateExpired,
+				         (unsigned long long)ac.startWalks, (unsigned long long)ac.startWalksHeld,
+				         (unsigned long long)ac.startWalksSkipped, (unsigned long long)ac.lateMoves);
 			// ticket 5065: the hold behind walks (only while its table holds a kind: off, the line as before 5065)
 			const size_t used2 = strlen(out);
 			if(m_animFeed.holdsAnyAfterWalk() && used2 < n)
@@ -945,7 +1171,7 @@ public:
 		trigLine("units trigger totals", false);   // ticket 4728
 		// issue 4981, ticket 5273: the extras' part, a line of its own (on this line it was cut at the render log's line body,
 		// unit-combat-server.md 18.96); only with a module attached (none: no line)
-		if(m_extras)
+		if(m_extras && m_extras->anyOn())   // ticket 5670: kept with none in effect: no line then, as before
 		{
 			char xl[2048] = "units extras totals:";
 			extrasText(xl, sizeof(xl));
@@ -1046,10 +1272,17 @@ public:
 	// ---- UnitsHostProbe ----
 	UnitsCore& core() override { return m_core; }
 	const BuiltFrame& lastBuilt() const override { return m_built; }
-	bool precheckRunning() const override { return m_pre != nullptr; }
+	bool precheckRunning() const override { return m_pre != nullptr || m_base != nullptr; }
 	bool precheckPassed() const override { return m_passed; }
 	void waitPrecheck() override
 	{
+		while(m_base)   // ticket 5801: a switch on: what the pre-check comes after
+		{
+			if(m_base->done())
+				takeBase();
+			else
+				Sleep(1);
+		}
 		if(m_pre && m_pre->th.joinable())
 			m_pre->th.join();
 		if(m_pre)
@@ -1073,15 +1306,96 @@ public:
 		x->setLog(&ExtrasLog, this);
 		x->configure(o, unitsAreOurs);
 		const size_t n = x->inEffect();
-		say("units: extras: module linked, " + std::to_string(n) + " in effect: " + (n ? "attached" : "dropped (the scene as before)"));
-		if(!n)
-			return;   // each extra that will not run said why in configure
+		say("units: extras: module linked, " + std::to_string(n) + " in effect: " +
+		    (n ? "attached" : "kept for their history only (the scene as before; ticket 5670)"));
+		// ticket 5670: kept with none in effect too: every use is behind anyOn() (UnitsCore, extrasText) except track(), which
+		// keeps the history a live switch-on needs (SceneUnits::liveOptions)
 		m_extras = std::move(x);
 		m_core.setExtras(m_extras.get());
+		if(!n)
+			return;   // each extra that will not run said why in configure
 		if(m_draw && m_extras->wantsPlacement())   // issue 4983 (d): the placement source is chosen when the renderer opens
 			dropDraw();                            // (re-opened at the next draw, as after a device loss)
 	}
 	UnitsExtras* extras() const override { return m_extras.get(); }
+	// ticket 5670 (srv_units_scene.h SceneUnits::liveOptions)
+	void liveOptions(const UnitsOptions& o, const Vp64Opt::Options& opts, bool unitsAreOurs, bool fight, bool extras) override
+	{
+		if(fight)
+		{
+			m_liveQuick = o.quickCombat;
+			m_liveAirMax = o.airAnimMax;
+			m_liveHitless = o.hitlessCityStrike;
+			m_liveFightDue = true;
+			m_liveFightWaitSaid = false;
+			liveFightStep();
+		}
+		if(extras)
+		{
+			const bool particles = extraParticles();
+			if(m_extras)   // the module of the start, with every extra's history (UnitsExtras::track): configured again
+			{
+				m_extras->configure(opts, unitsAreOurs);
+				say("units: extras: configured again from the live values, " + std::to_string(m_extras->inEffect()) +
+				    " in effect (ticket 5670)");
+			}
+			else
+				attachExtras(MakeUnitsExtras(), opts, unitsAreOurs);   // a program without the module: as at a start
+			if(!particles && extraParticles())
+				openExtraParticles();   // ticket 5980
+			if(m_draw)
+				dropDraw();   // the placement source is chosen when the renderer opens: opened again at the next draw (as after a
+			                  // device loss), so every standing unit is placed by the extras in force
+			say(std::string("units: live: the unit extras in force from the next frame (") +
+			    (m_extras && m_extras->anyOn() ? "some in effect" : "none in effect") + "); every unit placed again (ticket 5670)");
+		}
+	}
+	// ticket 5670: the fight options wait while a fight plays (every frame's begin and at the change)
+	void liveFightStep()
+	{
+		if(!m_liveFightDue)
+			return;
+		const FightClock* fc = m_animFeed.fights();
+		if(fc && fc->playing())
+		{
+			// a fight's clip and its sound triggers are chosen with the values at its start (combat route S): never changed
+			// under a fight that plays. Fights that never leave a frame free would hold the change; that is said LOUD once
+			// after 60 s (review R6), and the change still waits (a frame with none playing ends every AI turn)
+			const double t = m_stand.of(now());
+			if(!m_liveFightWaitSaid)
+			{
+				say("units: live: the fight options wait until the " + std::to_string(fc->playing()) +
+				    " fight(s) playing now end (ticket 5670)");
+				m_liveFightWaitSince = t;
+				m_liveFightWaitLoud = false;
+			}
+			m_liveFightWaitSaid = true;
+			if(!m_liveFightWaitLoud && t - m_liveFightWaitSince > 60000.0)
+			{
+				m_liveFightWaitLoud = true;
+				say("units: live: LOUD: the fight options have waited 60 s for a frame with no fight playing; they act at the "
+				    "first such frame (ticket 5670)");
+			}
+			return;
+		}
+		m_liveFightDue = false;
+		m_opt.quickCombat = m_liveQuick;
+		m_opt.airAnimMax = m_liveAirMax;
+		m_opt.hitlessCityStrike = m_liveHitless;
+		if(m_anim)   // the load's set-up (setQuickCombat, setHitlessCityStrike, setAirCap) with the new values
+		{
+			m_anim->setQuickCombat(m_opt.quickCombat == 1 ? c5r::unitanim::QuickCombatV2() : c5r::unitanim::QuickCombat());
+			m_anim->setHitlessCityStrike(m_opt.hitlessCityStrike);
+		}
+		const int airCap = m_opt.airAnimMax >= 1 && m_opt.airAnimMax <= 20 ? m_opt.airAnimMax : 0;
+		m_animFeed.setAirCap((double)airCap);
+		say("units: live: fight options in force from the next fight: quick combat " + std::string(m_opt.quickCombat == 1 ? "V2" : "off") +
+		    ", air fight cap " + (airCap ? std::to_string(airCap) + " s" : std::string("off")) + ", hitless city strike " +
+		    (m_opt.hitlessCityStrike ? "lands" : "holds (stock)") + " (ticket 5670)");
+	}
+	int m_liveQuick = 0, m_liveAirMax = 0;
+	bool m_liveHitless = true, m_liveFightDue = false, m_liveFightWaitSaid = false, m_liveFightWaitLoud = false;
+	double m_liveFightWaitSince = 0;
 	const AnimRunner* animRunner() const override { return m_anim.get(); }   // ticket 5062
 	srveffects::TriggerStream* triggerStream() override { return m_trig.get(); }   // ticket 5062 (W107)
 
@@ -1091,7 +1405,7 @@ private:
 	void extrasText(char* out, size_t n)      // issue 4981: the seam's counts and the module's, appended to a line (the 1 s
 	                                          // units line; ticket 5273: the 'units extras totals:' line)
 	{
-		if(!m_extras)
+		if(!m_extras || !m_extras->anyOn())   // ticket 5670: the module is kept with none in effect: the line as before
 			return;
 		const size_t used = strlen(out);
 		if(used + 1 >= n)
@@ -1108,7 +1422,7 @@ private:
 	double now() const { return m_clock ? m_clock() : srvrender::QpcToMs(srvrender::Qpc()); }
 	const char* precheckState() const
 	{
-		return m_failed ? "FAILED" : m_passed ? "passed" : m_pre ? "running" : m_haveDb ? "none" : "no-database";
+		return m_failed ? "FAILED" : m_passed ? "passed" : m_pre || m_base ? "running" : m_haveDb ? "none" : "no-database";
 	}
 	void say(const std::string& s)
 	{
@@ -1128,13 +1442,86 @@ private:
 		{
 			m_failed = true;
 			m_failWhy = "units: " + why;
+			m_trigReads = m_trigAhead = false;   // ticket 5801: no switch stays on its way
 		}
 	}
 	void startDatabase(const std::wstring& db, uint32_t gen);
+	bool startBase(const std::wstring& db, uint32_t gen, bool controllerOnly);   // ticket 5801: false: run and taken here, failed
+	bool takeBase();   // ticket 5801: BaseJob's result into the scene; false: failed (fail() said it)
+	void adoptAnim(std::unique_ptr<AnimRunner> r, bool live);   // ticket 5730: the controller into the scene, and its trigger stream
+	// ---- ticket 5801 (live-options.md 6.16): the reads of a switch in the running game ----
+	std::shared_ptr<srvrender::LiveWorker> m_worker;   // the scene's; made here at the first read where none was given
+	std::shared_ptr<BaseJob> m_base;                   // the base that is being read, or is read and not taken
+	const char m_wholeBase = 0;                        // its address: the worker's owner of a base that is not the controller alone
+	std::shared_ptr<TriggerDataJob> m_dataJob;         // the same for the trigger stream's data
+	std::unique_ptr<srveffects::TriggerStreamData> m_trigData;   // read, for this database: kept until the next one
+	bool m_liveBase = false;    // the next base is for a switch in the running game: off the render thread
+	bool m_trigAhead = false;   // the units come with their fights: their data is read once the pre-check has passed
+	bool m_trigReads = false;   // ServerCombat = 1 waits for m_dataJob
+	bool m_opened = false;      // takeOpened()
+	srvrender::LiveWorker& worker()
+	{
+		if(!m_worker)
+			m_worker = std::make_shared<srvrender::LiveWorker>();
+		return *m_worker;
+	}
+	void endReads()   // the reads end, and nothing of the worker points into this object or its files any more
+	{
+		if(m_worker)   // also for a job that was dropped and still runs (park)
+			m_worker->finishAll(&m_wholeBase);
+		endHostReads();
+	}
+	// Waits only for the jobs that point into the environment in force. A whole base has everything of its own, so a dropped
+	// one is cancelled and ends on the worker: waiting for its step (the install's index) held the render thread at a switch
+	// on, off and on again. Only m_base is ever taken (takeBase), so a dropped one never comes into force, however late it ends.
+	void endHostReads()
+	{
+		if(m_worker)
+		{
+			m_worker->drop(&m_wholeBase);
+			m_worker->finishAll(this);
+		}
+		m_base.reset();
+		m_dataJob.reset();
+		m_trigReads = false;
+	}
+	srveffects::TriggerStreamConfig triggerConfig() const;
+	void readTriggers();   // m_dataJob, unless the data is there or on its way
+	void liveReads();      // poll(): what the worker has read is taken
+	void openTriggersLive();
+	// ticket 5730: the cost while parked: turn = the last whole game turn (its batches' unit events and render-thread time);
+	// table_mb = the unit records held (the seeds, the player rows and the extras' history are not in it)
+	void parkedText(const char* head, char* out, size_t n) const
+	{
+		snprintf(out, n,
+		         "%s table=%zu table_mb=%.3f batches=%llu events=%llu feed_ms=%.3f | turn=%d last_turn_events=%llu last_turn_ms=%.3f "
+		         "max_turn_ms=%.3f",
+		         head, m_core.tableSize(), m_core.table().capacity() * sizeof(SrvFeed::UnitRecord) / 1048576.0,
+		         (unsigned long long)m_parkBatches, (unsigned long long)m_parkEvents, m_parkMs, m_parkTurn,
+		         (unsigned long long)m_parkLastEvents, m_parkLastMs, m_parkMaxMs);
+	}
+	void openTriggers(bool live);                         // ticket 5731: openAnim's last part, and setTriggers
+	void takeTriggers(std::vector<std::string>& lines);   // ticket 5731 (beginHead)
+	bool m_trigWaits = false;                             // ticket 5731: m_trig's question is not decided, its tap not given
+	// ticket 5730: the wait for the EXE's positions after a switch on. The bridge sends a frame mark only in a frame with a
+	// position, and the EXE gives a position only while a unit moves: a mark ends the wait at once, and so does its absence
+	// over kPosWaitMs and kPosWaitFrames of the game's frames (both: a standstill of the game is not a standstill of the
+	// units). A unit that stands is where its record says, as after a load.
+	static constexpr double kPosWaitMs = 2000.0;
+	static constexpr int64_t kPosWaitFrames = 30;
+	void positionWaitStep(int64_t frame);   // beginHead
+	bool m_parked = false, m_waitMark = false;
+	uint64_t m_marksAtUnpark = 0;
+	int64_t m_waitFrames = 0, m_waitFrame = -1;
+	double m_waitT0 = 0;
+	c5r::unitanim::ClipGraphFactory::Durations m_clipDurations;   // the passed pre-check's, for openAnim at a switch on
+	int32_t m_parkTurn = -1;
+	uint64_t m_parkBatches = 0, m_parkEvents = 0, m_parkTurnEvents = 0, m_parkLastEvents = 0;
+	double m_parkMs = 0, m_parkTurnMs = 0, m_parkLastMs = 0, m_parkMaxMs = 0;
 	void evaluate();
 	void writeTable();
 	bool openDraw();
-	void dump(int64_t frameId, const cu::UnitScene& sc);
+	void dump(int64_t frameId, const BuiltFrame& built);
 	void dropPlans()   // the plans point into the drawing renderer's model cache
 	{
 		for(int c = 0; c < 3; ++c)
@@ -1252,6 +1639,10 @@ private:
 	uint64_t m_smokeStarts = 0, m_smokeMoves = 0, m_smokeStops = 0, m_smokeRefused = 0, m_smokeNoFigure = 0;
 	double m_smokeLineMs = -1;
 	uint64_t m_smokeLineSum = 0;
+	void openExtraParticles();       // ticket 5980: liveOptions, an extra that wants particles switched on
+	void retryAtLoad();              // ticket 5986: feed, a load begins
+	void sayExtraParticlesNoStream();
+	void sayExtraParticles(const std::string& effect);
 	void smokeFrame(double t);
 	void drawExtraParticles(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w,
 	                        uint32_t h, const UnitsCamera& cam, bool unitsFrame);
@@ -1278,8 +1669,15 @@ private:
 	// ticket 0711 (J1): beginHead's inputs for beginBody, by value (R1); the body's line sink while it runs (R6); the module's
 	// owner flag (R2); the jobs of the second (beginJoined) and since the start
 	UnitsCamera m_bodyCam;
+	std::vector<uint32_t> m_bodyGivenUp;   // ticket 5794: the shell's let-go fights, read by the head, taken by the body
 	const c5r::heightfield::HeightGrid* m_bodyGrid = nullptr;
 	double m_bodyT = 0;
+	bool m_bodyStand = false;   // ticket 5819: the fights stand in this frame
+	UnitsStandClock m_stand;
+	int64_t m_standFrames = 0, m_standFirst = 0;
+	double m_standMs = 0;
+	bool m_standOverSaid = false;
+	void standLine(const UnitsCamera& cam);
 	std::vector<std::string>* m_bodyLines = nullptr;
 	DWORD m_bodyThread = 0;
 	srvrender::FrameJobOwner m_owner{"units"};
@@ -1566,6 +1964,13 @@ void UnitsHost::writeTable()
 
 void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 {
+	const bool live = m_liveBase;
+	m_liveBase = false;
+	if(live)
+		endHostReads();   // ticket 5801: their files and their database go
+	else
+		endReads();
+	m_trigData.reset();
 	if(m_pre && m_pre->th.joinable())
 		m_pre->th.join();   // a newer database while one is checked: the old check ends first (rare: a mod change)
 	m_pre.reset();
@@ -1583,32 +1988,106 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 	}
 	m_preEnv.reset();
 	m_unitTypes.clear();
-	say("units: database " + Utf8(db) + " (generation " + std::to_string(gen) + "): pre-check started on a worker thread");
-	// the render thread's own environment: lookups (index -> Type) and the era-change art test
-	m_env.reset(new Env());
-	std::string why;
-	if(!m_open(db, *m_env, why))
+	m_liveBase = live;
+	if(!live)
+		m_trigAhead = false;   // ticket 5801: a load while a switch on was under way: its stream opens with the load's base
+	if(!live)
+		say("units: database " + Utf8(db) + " (generation " + std::to_string(gen) + "): pre-check started on a worker thread");
+	else
+		say("units: live: database " + Utf8(db) + " (generation " + std::to_string(gen) + "): opened on the live worker, then checked "
+		    "(ticket 5801)");
+	startBase(db, gen, false);
+	m_liveBase = false;
+}
+
+// Ticket 5801: the base (BaseJob) of a database, or with controllerOnly the controller alone on the database of before. Off the
+// render thread for a switch in the running game (m_liveBase); else here, and taken at once.
+bool UnitsHost::startBase(const std::wstring& db, uint32_t gen, bool controllerOnly)
+{
+	m_base = std::make_shared<BaseJob>();
+	m_base->db = db;
+	m_base->gen = gen;
+	m_base->opener = m_open;
+	m_base->live = m_liveBase;
+	m_base->anim = m_opt.anim;
+	if(controllerOnly)
 	{
-		m_env.reset();
-		fail("pre-check: the unit database " + Utf8(db) + " cannot be opened: " + why);
-		return;
+		m_base->hostGf = &m_env->gf;
+		m_base->hostResolver = m_resolver.get();
+		m_base->dbAgain = m_env->dbAgain;
 	}
-	Lookups l;
-	if(!l.load(*m_env->db, why))
+	if(m_base->live)
 	{
-		fail("pre-check: the unit database " + Utf8(db) + ": " + why);
-		return;
+		worker().post(controllerOnly ? static_cast<const void*>(this) : &m_wholeBase, m_base);
+		return true;
 	}
-	m_provider.reset(new cu::GameFilesProvider(m_env->gf));
-	m_resolver.reset(new cu::ArtResolver());
-	const cu::UnitStatus rs = m_resolver->open(*m_env->db, *m_provider);
-	if(!rs.ok())
+	m_base->runHere();
+	return takeBase();
+}
+
+// The result comes into force here, on the render thread, in one step: until then the scene is the one of before the switch.
+bool UnitsHost::takeBase()
+{
+	const std::shared_ptr<BaseJob> b = std::move(m_base);
+	m_base.reset();
+	if(!b->threw().empty())
 	{
-		fail("pre-check: the art tables: " + rs.str());
-		return;
+		fail("the unit scene's base: " + b->threw());
+		return false;
 	}
-	m_core.setDatabase(l, m_resolver.get());
-	m_unitTypes = l.units;   // ticket 0704
+	if(b->env)   // a new database (else the controller alone). Kept also where a later step failed, as before 5801
+	{
+		m_env = std::move(b->env);
+		if(b->resolver)
+		{
+			m_provider = std::move(b->provider);
+			m_resolver = std::move(b->resolver);
+		}
+	}
+	if(!b->why.empty())
+	{
+		if(!b->hostGf)
+			m_core.setDatabase(Lookups(), nullptr);   // not the resolver of before, which may be gone with its environment
+		fail(b->why, b->st);
+		return false;
+	}
+	if(!b->hostGf)
+	{
+		m_core.setDatabase(b->look, m_resolver.get());
+		m_unitTypes = b->look.units;   // ticket 0704
+		m_clipDurations.clear();   // ticket 5730: the old database's
+	}
+	const double t0 = srvrender::QpcToMs(srvrender::Qpc());
+	adoptAnim(std::move(b->runner), b->live);
+	if(b->hostGf && m_anim && !m_clipDurations.empty())
+		m_anim->seedClipDurations(m_clipDurations);   // issue 4468: no clip file is read on the render thread
+	if(b->live)
+	{
+		m_opened = true;
+		char line[256];
+		snprintf(line, sizeof(line), "units: live: %s read on the live worker in %.1f ms, taken in %.1f ms (ticket 5801)",
+		         b->hostGf ? "the controller's tables" : "the database, the art tables and the controller's tables", b->ms,
+		         srvrender::QpcToMs(srvrender::Qpc()) - t0);
+		say(line);
+	}
+	if(b->hostGf)
+		return true;
+	if(b->live)
+		say("units: database " + Utf8(b->db) + " (generation " + std::to_string(b->gen) + "): pre-check started on a worker thread");
+	m_pre.reset(new PrecheckRun());
+	m_pre->gen = b->gen;
+	m_pre->db = b->db;
+	m_pre->anim = m_anim != nullptr;   // issue 4468: the clip durations read ahead for the controller
+	PrecheckRun* p = m_pre.get();
+	EnvOpener op = m_open;
+	p->th = std::thread([p, op]() { p->run(op); });
+	return true;
+}
+
+// The controller (open on the environment in force; null: render_units_anim 0) and the trigger stream: at a database and,
+// ticket 5730, at a switch on that finds the database of before.
+void UnitsHost::adoptAnim(std::unique_ptr<AnimRunner> r, bool live)
+{
 	// issue 4456: the controller on this database (a new generation, a load: it starts again at the next drawn frame)
 	m_anim.reset();
 	{
@@ -1622,14 +2101,8 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 	m_animFeed.setOrdersAfterWalk(m_opt.ordersAfterWalk);   // ticket 5065 (rule A)
 	m_animFeed.setFightAfterWalk(m_opt.fightAfterWalk);     // ticket 5066 (rule A; (a) holds combats only with a fight player)
 	m_animStartFrame = -1;
-	if(m_opt.anim)
+	if(r)
 	{
-		std::unique_ptr<AnimRunner> r(new AnimRunner());
-		if(!r->open(m_env->gf, *m_env->db, *m_resolver, why))
-		{
-			fail("the unit animation controller cannot open on " + Utf8(db) + ": " + why, Status::kAnimUnavailable);
-			return;
-		}
 		m_animFeed.setBuilds(r->builds());
 		m_animFeed.setRunner(r.get());   // issue 4774: the fights run on this controller
 		r->setChargeAny(m_opt.chargeAny);   // ticket 4737 (rule A)
@@ -1659,7 +2132,9 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 		r->useCore(&m_core);                                // ticket 5062: the city owner's era
 		r->setAttackerStep(m_opt.attackerStep);             // ticket 5068 (rule A)
 		r->setAttackerStepHold(m_opt.attackerStepHold);     // ticket 0883 (rule A)
+		r->setFightAcrossSeam(m_opt.fightAcrossSeam);       // ticket 5978
 		r->setAnswererHolds(m_opt.answererHolds);           // ticket 0886 (rule A)
+		r->setStrikerOwnTarget(m_opt.strikerOwnTarget);     // ticket 5596 (wired by 5655; no host key)
 		r->setUnplacedFromTable(m_opt.unplacedFromTable);   // ticket 5079 (rule A)
 		r->setCityAnswer(m_opt.triggerCityAnswer);          // ticket 5063 (rule A)
 		if(m_opt.triggerCityShot)   // ticket 5062: once per load, not LOUD (absent off: the log as before)
@@ -1678,24 +2153,35 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 		m_animFeed.setAirCap((double)airCap);
 		if(airCap)
 			say("units: air fight cap (4988): " + std::to_string(airCap) + " s");
+		m_anim = std::move(r);
+		if(live && !m_opt.triggerSection.empty())   // ticket 5801: asked for before the controller was there (no compositor)
+			openTriggersLive();
+		else
+			openTriggers(false);
+	}
+}
+
+// The trigger stream on the controller in force and this database: at a load, whose fights all come after it (live false),
+// and, ticket 5731, at a switch of ServerCombat in the running game (setTriggers). No stream where none is asked for.
+void UnitsHost::openTriggers(bool live)
+{
+	AnimRunner* const r = m_anim.get();
+	std::string why;
+	m_trigWaits = false;
+	if(r)
+	{
+		r->setTriggerTap(nullptr);   // ticket 5731: before its stream goes
 		m_trig.reset();   // ticket 4722: the trigger stream on this database (a new generation: the shell ends the old owners)
 		m_smoke.clear();   // ticket 4989: the extras' particle instances went with the old stream
 		m_xParticlesOpened = m_xParticlesFailed = false;
 		if(m_extras && m_extras->wantsParticles() && m_opt.triggerSection.empty() && m_opt.triggerLog.empty())
-			say("LOUD: units: extras particles (4989): no trigger stream (ServerCombat = 0): " +
-			    std::string(m_extras->particleEffect() ? m_extras->particleEffect() : "the effect") + " is not drawn");
+			sayExtraParticlesNoStream();
 		if(!m_opt.triggerSection.empty() || !m_opt.triggerLog.empty())
 		{
-			srveffects::TriggerStreamConfig tc;
-			tc.section = m_opt.triggerSection;
-			tc.logPath = m_opt.triggerLog;
-			tc.install = m_opt.install;
-			tc.params.tierGate = m_opt.triggerTierGate;   // ticket 4737
-			tc.files = &m_env->gf;   // ticket 4728: the effect routes (the install's effects, the bones' .gr2)
+			srveffects::TriggerStreamConfig tc = triggerConfig();
 			tc.provider = m_provider.get();
 			tc.strings = r->strings();
 			tc.strikerWeapon = m_opt.triggerStrikerWeapon;   // ticket 5052 (rule A, W)
-			tc.plotTerrain = m_opt.triggerTerrain;           // ticket 5052 (rule A, T)
 			tc.strikerMelee = m_opt.triggerStrikerMelee;     // ticket 5055 (rule A): in effect only with strikerWeapon
 			tc.cityEra = m_opt.triggerCityEra;               // ticket 5058 (rule A)
 			tc.routes.projectilePose = m_opt.triggerProjectilePose;   // ticket 5064 (rule A)
@@ -1708,9 +2194,11 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 			if(m_extras && m_extras->wantsParticles() && m_extras->particleEffect())   // ticket 4989: an extra's own particles
 				tc.extraParticleEffect = m_extras->particleEffect();
 			m_trig.reset(new srveffects::TriggerStream());
-			if(m_trig->open(tc, *m_env->db, why))
+			if(m_trig->open(tc, *m_env->db, why, live ? m_trigData.get() : nullptr))   // ticket 5801: live: nothing is read here
 			{
 				m_trig->useCore(&m_core);
+				if(m_trig->geometry())
+					m_trig->geometry()->setFightAcrossSeam(m_opt.fightAcrossSeam);   // ticket 5978
 				if(m_opt.triggerTerrain)   // ticket 5052 (T): $(TERRAIN) from the unit's plot in setPlotTable's copy
 				{
 					m_trig->setUnitTerrain([this](int32_t player, int32_t unit, std::string& tag) { return unitPlotTag(player, unit, tag); });
@@ -1725,7 +2213,9 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 					    ", terrain " + (m_opt.triggerTerrain ? "1" : "0") +
 					    (m_trig->strikerMelee() ? ", striker_melee 1 (5055)" : "") +   // 5055: only when in effect (the line as before off)
 					    (m_trig->cityEra() ? ", city_era 1 (5058)" : ""));          // 5058: only when in effect (the line as before off)
-				r->setTriggerTap(m_trig->tap());
+				m_trigWaits = live && m_trig->section();   // ticket 5731: the tap later, in takeTriggers
+				if(!m_trigWaits)
+					r->setTriggerTap(m_trig->tap());
 				if(!m_trig->routes())   // ticket 4728
 					say("LOUD: units: the effect routes did not open (sounds only, no combat effect is sent): " + m_trig->effectsWhy());
 				if(tc.modelEffects)   // ticket 4791: once per load
@@ -1738,10 +2228,7 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 					handParticleFog();
 				}
 				if(!tc.extraParticleEffect.empty())   // ticket 4989: once per load
-					say(m_trig->extraParticles()
-					        ? "units: extras particles (4989): on, " + tc.extraParticleEffect + " drawn by the server"
-					        : "LOUD: units: extras particles (4989): " + tc.extraParticleEffect +
-					              " is not drawn: " + m_trig->extraParticlesWhy());
+					sayExtraParticles(tc.extraParticleEffect);
 			}
 			else
 			{
@@ -1749,15 +2236,325 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 				m_trig.reset();
 			}
 		}
-		m_anim = std::move(r);
 	}
-	m_pre.reset(new PrecheckRun());
-	m_pre->gen = gen;
-	m_pre->db = db;
-	m_pre->anim = m_anim != nullptr;   // issue 4468: the clip durations read ahead for the controller
-	PrecheckRun* p = m_pre.get();
-	EnvOpener op = m_open;
-	p->th = std::thread([p, op]() { p->run(op); });
+}
+
+void UnitsHost::sayExtraParticlesNoStream()
+{
+	say("LOUD: units: extras particles (4989): no trigger stream (ServerCombat = 0): " +
+	    std::string(m_extras->particleEffect() ? m_extras->particleEffect() : "the effect") + " is not drawn: it needs ServerCombat = 1");
+}
+
+void UnitsHost::sayExtraParticles(const std::string& effect)
+{
+	say(m_trig->extraParticles() ? "units: extras particles (4989): on, " + effect + " drawn by the server"
+	                             : "LOUD: units: extras particles (4989): " + effect + " is not drawn: " + m_trig->extraParticlesWhy());
+}
+
+// Ticket 5980: an extra that wants particles came into effect in the running game. The stream opens once per database, and a
+// load inside the game with an unchanged database opens nothing again (UnitDatabaseAtLoad keeps the generation), so waiting for
+// a load meant waiting for the next start of the game. Only the extras' scene is made: the stream, its tap, route S and the
+// fights that run stay as they are.
+void UnitsHost::openExtraParticles()
+{
+	if(!m_anim)
+		return;   // no controller yet: its opening opens the stream with the extras' scene
+	if(!m_trig)
+	{
+		// with a section the stream is on its way (openTriggersLive) or could not open, which openTriggers has said
+		if(m_opt.triggerSection.empty() && m_opt.triggerLog.empty())
+			sayExtraParticlesNoStream();
+		return;
+	}
+	if(m_trig->extraParticles())
+		return;   // on before with this stream: the scene was kept
+	srvrender::FrameJobsOneWriter::Scope trigWrite(m_trigWriter, "UnitsHost::openExtraParticles");
+	const std::string effect = m_extras->particleEffect();
+	m_smoke.clear();
+	m_xParticlesOpened = m_xParticlesFailed = false;
+	m_trig->openExtraParticles(effect);
+	sayExtraParticles(effect);
+}
+
+// Ticket 5986: what failed is off "for this load", and a load inside the game with an unchanged database opens no stream again,
+// so its beginning takes the marks back. The render thread's, before the frame's job is forked (feed asks the owner). A cause
+// that lasts costs one more try and one more LOUD line per load. The particles' GPU objects are made anew: a creation that
+// failed half way is not gone on with. An effect refused by name (m_fxRefused) stays out: its art is the same after a load.
+void UnitsHost::retryAtLoad()
+{
+	std::string what;
+	auto take = [&what](bool& mark, const char* name) {
+		if(!mark)
+			return false;
+		mark = false;
+		what += (what.empty() ? "" : ", ") + std::string(name);
+		return true;
+	};
+	take(m_fxFailed, "model effects (4791)");   // its renderer went with the failure
+	if(take(m_particlesFailed, "particles (4790)") && m_trig && m_trig->particles())
+		m_trig->particles()->setDevice(nullptr);   // the next draw gives it the device
+	if(take(m_xParticlesFailed, "extras particles (4989)") && m_trig && m_trig->extraParticles())
+		m_trig->extraParticles()->setDevice(nullptr);
+	if(!what.empty())
+		say("units: a load begins: tried again after a failure in the load before: " + what);
+}
+
+// ---- ticket 5731 (srv_units_scene.h SceneUnits::setTriggers): ServerCombat switched in the running game ----
+void UnitsHost::setTriggers(const std::wstring& section)
+{
+	m_owner.mayCall("UnitsHost::setTriggers");
+	if(m_parked || section == m_opt.triggerSection)
+		return;
+	m_opt.triggerSection = section;
+	if(!m_anim)
+	{
+		m_trigReads = m_base && !section.empty();   // ticket 5801
+		return;   // no controller yet: its opening opens the stream, as at a load
+	}
+	srvrender::FrameJobsOneWriter::Scope trigWrite(m_trigWriter, "UnitsHost::setTriggers");
+	// what draws from the old stream: made again at the first draw with the new one, as after a load
+	m_fx.reset();
+	m_fxRefused.clear();
+	m_fxFailed = m_particlesOpened = m_particlesFailed = m_particleFrame = false;
+	m_trigReads = false;
+	if(!section.empty())
+	{
+		openTriggersLive();
+		return;
+	}
+	const double t0 = srvrender::QpcToMs(srvrender::Qpc());
+	openTriggers(true);
+	if(section.empty())
+		m_anim->restoreCombatTables();   // the effects' projectile speeds go with the stream
+	char ms[32];
+	snprintf(ms, sizeof(ms), "%.1f ms", srvrender::QpcToMs(srvrender::Qpc()) - t0);
+	say("units: live: the trigger stream is closed (ServerCombat = 0): the game plays its fights' sounds and effects from the next "
+		    "fight (" + std::string(ms) + "; ticket 5731)");
+}
+
+// ---- ticket 5801: the trigger stream's data read on the live worker ----
+// The parts of the configuration that the read and the open must agree on
+srveffects::TriggerStreamConfig UnitsHost::triggerConfig() const
+{
+	srveffects::TriggerStreamConfig tc;
+	tc.section = m_opt.triggerSection;
+	tc.logPath = m_opt.triggerLog;
+	tc.install = m_opt.install;
+	tc.params.tierGate = m_opt.triggerTierGate;   // ticket 4737
+	tc.files = &m_env->gf;   // ticket 4728: the effect routes (the install's effects, the bones' .gr2)
+	tc.plotTerrain = m_opt.triggerTerrain;   // ticket 5052 (rule A, T)
+	return tc;
+}
+
+void UnitsHost::readTriggers()
+{
+	if(m_trigData || m_dataJob || !m_env)
+		return;
+	m_dataJob = std::make_shared<TriggerDataJob>();
+	m_dataJob->db = m_dbPath;
+	m_dataJob->opener = m_open;
+	m_dataJob->dbAgain = m_env->dbAgain;
+	m_dataJob->cfg = triggerConfig();
+	worker().post(this, m_dataJob);
+}
+
+// The switch on: at once with the data that was read before, else when the worker has read it. Until then no stream is open and
+// no question is asked of the shell, so the game plays every fight, and one that began then is the game's to its end.
+void UnitsHost::openTriggersLive()
+{
+	if(m_passed)
+		readTriggers();
+	else
+		m_trigAhead = true;   // after the pre-check (liveReads)
+	if(!m_trigData)
+	{
+		m_trigReads = true;
+		say("units: live: ServerCombat = 1: the trigger stream's data is read on the live worker; until it is there the game plays its "
+		    "fights (ticket 5801)");
+		return;
+	}
+	m_trigReads = false;
+	const double t0 = srvrender::QpcToMs(srvrender::Qpc());
+	openTriggers(true);
+	m_opened = true;
+	if(m_trigWaits)
+	{
+		char ms[32];
+		snprintf(ms, sizeof(ms), "%.1f ms", srvrender::QpcToMs(srvrender::Qpc()) - t0);
+		say("units: live: the trigger stream is open (ServerCombat = 1): route S is asked for and taken at a moment without a fight; "
+		    "until then the game plays its fights (" + std::string(ms) + "; ticket 5731)");
+	}
+	if(!m_trig)   // it could not open (openTriggers said why): the next switch reads anew
+		m_trigData.reset();
+	else if(m_trigData->rows.missed())
+		say("LOUD: units: live: " + std::to_string(m_trigData->rows.missed()) + " queries of the trigger stream went to the database on the "
+		    "render thread: they are missing in readTriggerStreamData (ticket 5801)");
+}
+
+// Once per poll, on the render thread (poll() holds m_trigWriter): what the live worker has read comes into force. A read that
+// failed leaves nothing on its way: one LOUD line, no data is kept, the fights stay the game's, and the next switch on reads again.
+void UnitsHost::liveReads()
+{
+	if(m_base && m_base->done())
+		takeBase();
+	if(m_dataJob && m_dataJob->done())
+	{
+		const std::shared_ptr<TriggerDataJob> j = std::move(m_dataJob);
+		m_dataJob.reset();
+		const double waited = srvrender::QpcToMs(srvrender::Qpc() - j->postedQpc);
+		if(j->data)
+		{
+			m_trigData = std::move(j->data);
+			char line[320];
+			snprintf(line, sizeof(line),
+			         "units: live: the trigger stream's data was read on the live worker in %.1f ms (tables %.1f, sound scripts %.1f, effects "
+			         "%.1f; %zu scripts), %.0f ms after it was asked for; it is kept for the next switch (ticket 5801)",
+			         j->ms, m_trigData->rowsMs, m_trigData->scriptsMs, m_trigData->effectsMs, m_trigData->scripts->size(), waited);
+			say(line);
+			if(m_trigReads)
+				openTriggersLive();
+		}
+		else
+		{
+			m_trigReads = false;
+			say("LOUD: units: live: the trigger stream's data could not be read (" + (j->threw().empty() ? j->why : j->threw()) +
+			    "): ServerCombat = 1 is not in effect, the game goes on playing its fights; the next switch tries again (ticket 5801)");
+		}
+	}
+	if(m_trigAhead && m_passed && !m_base)   // beside no other read of ours: the pre-check is over
+	{
+		m_trigAhead = false;
+		readTriggers();
+	}
+}
+
+// Ticket 5731: the shell's answer for a stream opened in the running game. Read only while no fight is held, and the tap
+// given in the same step: the shell holds the game's fights from the moment it sees TAKEN, so every fight it can hold is one
+// whose start the tap sees; a fight from before has no record, so it is never taken for NO ANSWER.
+void UnitsHost::takeTriggers(std::vector<std::string>& lines)
+{
+	if(fightsHeld())
+		return;
+	m_trig->pollRouteS(lines);
+	const uint32_t taken = m_trig->section()->routeSTaken();
+	if(taken == VPTRIG_TAKEN_UNDECIDED)
+		return;
+	m_trigWaits = false;
+	if(taken == VPTRIG_TAKEN_YES && m_anim)
+	{
+		m_anim->setTriggerTap(m_trig->tap());
+		lines.push_back("units: live: route S is on from this frame (ServerCombat = 1; ticket 5731)");
+	}
+	else
+		lines.push_back("LOUD: units: live: ServerCombat = 1 does nothing before the next start of the game: the shell has route S off "
+		                "for this process (the route S lines of vpproxy.log say why); the game plays its fights");
+}
+
+// ---- ticket 5730 (srv_units_scene.h SceneUnits::park): ServerUnits switched in the running game ----
+void UnitsHost::park()
+{
+	m_owner.mayCall("UnitsHost::park");
+	if(m_parked)
+		return;
+	srvrender::FrameJobsOneWriter::Scope trigWrite(m_trigWriter, "UnitsHost::park");
+	dropPlans();
+	if(m_openRun)   // joined before the controller goes: the run may warm its pose module (ticket 5298)
+	{
+		m_openRun->cancel = true;
+		m_openRun.reset();
+		m_openStale++;
+	}
+	dropDraw();
+	if(m_base)   // ticket 5801: switched back while it was read: it is thrown away, and the next switch on begins again
+	{
+		m_base->cancel();
+		if(!m_base->hostGf)
+			m_haveDb = false;
+		m_base.reset();
+	}
+	m_liveBase = m_trigAhead = m_trigReads = false;   // data that is being read goes on and is kept for the next switch
+	m_anim.reset();
+	{   // the feed as before a start: it keeps only the work (ticket 5461) until a controller starts from the table
+		std::map<int64_t, int32_t> kept = m_animFeed.takeWorkKept();
+		m_animFeed = AnimFeed();
+		m_animFeed.keepWorkFrom(std::move(kept));
+	}
+	m_animStartFrame = -1;
+	m_trig.reset();
+	m_trigWaits = false;
+	m_opt.triggerSection.clear();   // ticket 5731: the units first at a switch on, then their fights (setTriggers)
+	m_smoke.clear();
+	m_fx.reset();
+	m_fxFailed = false;
+	m_particlesOpened = m_particlesFailed = m_xParticlesOpened = m_xParticlesFailed = m_particleFrame = false;
+	m_built = BuiltFrame();
+	m_drawnSet.clear();
+	m_lastFrameOk = false;
+	m_waitMark = false;
+	m_opt.positionsExe = false;
+	m_core.setPositionsExe(false);   // no position kept: a unit stands at its plot's centre at the next switch on, as at a load
+	m_parked = true;
+	m_parkTurnEvents = 0;
+	m_parkTurnMs = 0;
+	// a pre-check that runs goes on on its thread and is taken at the next switch on (unpark, poll)
+	say("units: parked (ServerUnits = 0): the unit table, the figures' seeds and the civilians' work follow the feed; no controller, "
+	    "no drawing renderer, the game draws its units (pre-check " + std::string(precheckState()) + "; ticket 5730)");
+}
+
+void UnitsHost::unpark(const UnitsOptions& o)
+{
+	m_owner.mayCall("UnitsHost::unpark");
+	if(!m_parked)
+		return;
+	m_parked = false;
+	m_opt.passes = o.passes;
+	m_opt.positionsExe = o.positionsExe;
+	m_core.setPositionsExe(m_opt.positionsExe);
+	m_waitMark = m_opt.positionsExe;
+	m_marksAtUnpark = m_core.posCounters().frameMarks;
+	m_waitFrames = 0;
+	m_waitFrame = -1;
+	std::wstring db;
+	uint32_t gen = 0;
+	const bool same = database(db, gen) && m_haveDb && gen == m_dbGen && m_env && m_resolver;
+	say("units: switched on in the running game: " +
+	    std::string(same && m_passed ? "the database of before, checked already: the controller and the drawing renderer open"
+	                : same          ? "the database of before, its pre-check still runs"
+	                                : "the database is checked first, as at a load") +
+	    "; the game draws its units until the server is ready (ticket 5730)");
+	m_liveBase = true;   // ticket 5801: the render thread reads nothing for this switch
+	m_trigAhead = !o.triggerSection.empty();
+	if(!same)
+		return;   // poll() starts the database of now
+	startBase(db, gen, true);
+	m_liveBase = false;
+}
+
+// Once a frame, from the first frame after a switch on, whatever else is not ready yet. A unit whose walk began before the
+// bridge listens (its listeners go in at a Lua call into the DLL, at most every 250 ms) can end the wait unseen: it is then
+// drawn where the records have it until its first position. Never twice and never by neither side: the bit decides that.
+void UnitsHost::positionWaitStep(int64_t frame)
+{
+	if(!m_waitMark)
+		return;
+	if(m_waitFrames == 0)
+		m_waitT0 = m_bodyT;
+	if(m_waitFrames == 0 || frame != m_waitFrame)
+		m_waitFrames++;
+	m_waitFrame = frame;
+	const double ms = m_bodyT - m_waitT0;
+	const bool mark = m_core.posCounters().frameMarks != m_marksAtUnpark;
+	if(!mark && !(ms >= kPosWaitMs && m_waitFrames >= kPosWaitFrames))
+		return;
+	m_waitMark = false;
+	char line[256];
+	if(mark)
+		snprintf(line, sizeof(line), "units: live: positions: first position mark after %.0f ms, %lld frames: the units can be taken over "
+		         "(ticket 5730)", ms, (long long)m_waitFrames);
+	else
+		snprintf(line, sizeof(line), "units: live: positions: no unit moved in %.0f ms, %lld frames: the units can be taken over, each on "
+		         "its plot (ticket 5730)", ms, (long long)m_waitFrames);
+	say(line);
 }
 
 void UnitsHost::evaluate()
@@ -1791,11 +2588,16 @@ void UnitsHost::evaluate()
 	// game starts with too (a mod clash that kept Vox Populi's art rows out). It does not end the game; it is named (one LOUD
 	// line, the full list after it) and drawn as the EXE draws it: a missing art row with the Spearman's art (the resolver's
 	// ArtRowDefault warning, the entry Ok); a row without its member rows (NoMembers; not tried in stock) or a type without
-	// any art (NoArtRow: no Spearman row either) not at all (prepare refuses them: UnitRefused, once per type). Every other
-	// failure is a fault of the art files or of our reader and keeps D125's route.
+	// any art (NoArtRow: no Spearman row either) not at all (prepare refuses them: UnitRefused, once per type).
+	// Ticket 5859 (D377, 2026-12-20; fork23-crash-at-game-start.md 9): every other failure of one row (a model, .fxsxml,
+	// texture or clip a mod names that is not there or cannot be read, an unknown layout, ...) no longer ends the game: the
+	// row is left out (prepare refuses its units, as it refuses any unit whose row failed: UnitRefused, once per type and
+	// code; the controller skips them the same way), named in one LOUD line and listed. D125's route stays for a broken
+	// install or reader: every row with art failed, or at least kBrokenMin rows and more than half of the rows with art.
 	size_t noArtEntries = 0;   // entries not Ok for a database gap (NoArtRow, NoMembers)
 	std::vector<std::pair<const cu::UnitTypeStatus*, std::string>> noArt;   // per type its first entry and what it shows
 	std::set<std::string> noArtSeen;
+	std::vector<const cu::UnitTypeStatus*> broken;   // ticket 5859: the failed entries that are no database gap, in order
 	const std::string kDefault = "ArtRowDefault:";
 	for(const cu::UnitTypeStatus& s : p->out)
 	{
@@ -1811,8 +2613,7 @@ void UnitsHost::evaluate()
 			if(!bad)
 				first = s.unit_type + " (" + s.art_row + ", style '" + s.art_style + "', era '" + s.era + "'): " + s.status.str();
 			++bad;
-			if(bad <= 20)
-				say("units: pre-check: " + s.unit_type + " " + s.art_row + " style '" + s.art_style + "' era '" + s.era + "': " + s.status.str());
+			broken.push_back(&s);
 		}
 		for(const std::string& w : s.status.warnings)
 		{
@@ -1835,13 +2636,19 @@ void UnitsHost::evaluate()
 		kinds += (kinds.empty() ? " (" : ", ") + kv.first + " " + std::to_string(kv.second);
 	if(!kinds.empty())
 		kinds += ")";
+	// ticket 5859: the bound of a broken install or reader (see above); below it the failed rows are left out
+	const size_t kBrokenMin = 8;
+	const size_t withArt = p->out.size() - noArtEntries;   // the entries the database has art for (Ok or failed)
+	const bool everyBroken = bad && bad == withArt;
+	const bool mostBroken = bad >= kBrokenMin && 2 * bad > withArt;
+	const bool leaveOut = bad && !everyBroken && !mostBroken;
 	char line[512];
 	std::string noArtPart;
 	if(!noArt.empty())
 		noArtPart = ", " + std::to_string(noArt.size()) + " types without art in the database (" + std::to_string(noArtEntries) +
 		            " rows not drawn)";
-	snprintf(line, sizeof(line), "units: pre-check of generation %u: %zu art rows, %zu failed%s, %zu warnings%s, %.0f ms", p->gen,
-	         p->out.size(), bad, noArtPart.c_str(), warn, kinds.c_str(), p->ms);
+	snprintf(line, sizeof(line), "units: pre-check of generation %u: %zu art rows, %zu failed%s%s, %zu warnings%s, %.0f ms", p->gen,
+	         p->out.size(), bad, leaveOut ? " and left out" : "", noArtPart.c_str(), warn, kinds.c_str(), p->ms);
 	say(line);
 	if(!noArt.empty())   // ticket 5080: the LOUD line first (it is what a report's reader finds), then every type
 	{
@@ -1859,10 +2666,35 @@ void UnitsHost::evaluate()
 			say("units: pre-check: no art in the database: " + e.first->unit_type + " style '" + e.first->art_style + "' era '" + e.first->era +
 			    "': " + e.second);
 	}
-	if(bad)
+	auto rowText = [](const cu::UnitTypeStatus& s) {
+		return s.unit_type + " (" + s.art_row + ", style '" + s.art_style + "', era '" + s.era + "'): " + s.status.str();
+	};
+	if(bad && !leaveOut)   // D125's route: the rows named (the first 20) as before 5859, then the end
 	{
-		fail("pre-check: " + std::to_string(bad) + " of " + std::to_string(p->out.size()) + " art rows failed: " + first);
+		for(size_t i = 0; i < broken.size() && i < 20; ++i)
+			say("units: pre-check: " + broken[i]->unit_type + " " + broken[i]->art_row + " style '" + broken[i]->art_style + "' era '" +
+			    broken[i]->era + "': " + broken[i]->status.str());
+		fail("pre-check: " + std::to_string(bad) + " of " + std::to_string(p->out.size()) + " art rows failed: " + first + "; " +
+		     (everyBroken ? std::string("every art row the database has failed")
+		                  : "at least " + std::to_string(kBrokenMin) + " and more than half of the " + std::to_string(withArt) +
+		                        " art rows the database has failed") +
+		     ": a broken install or reader, not one bad row (ticket 5859)");
 		return;
+	}
+	if(leaveOut)   // ticket 5859 (D377): one LOUD line (what a report's reader finds), then every row
+	{
+		const size_t kNamed = 5;
+		std::string named;
+		for(size_t i = 0; i < broken.size() && i < kNamed; ++i)
+			named += (i ? "; " : "") + rowText(*broken[i]);
+		if(broken.size() > kNamed)
+			named += "; and " + std::to_string(broken.size() - kNamed) + " more";
+		say("LOUD: units: pre-check: " + std::to_string(bad) + " art rows failed and are left out (their units are not drawn); the game "
+		    "goes on and draws every other unit: " + named + "; all listed below. Likely cause: an active mod's unit art names a file "
+		    "that is in neither the install nor the mods' folders, or one that cannot be read (ticket 5859)");
+		for(const cu::UnitTypeStatus* s : broken)
+			say("units: pre-check: left out: " + s->unit_type + " " + s->art_row + " style '" + s->art_style + "' era '" + s->era + "': " +
+			    s->status.str());
 	}
 	if(p->out.empty())
 	{
@@ -1875,7 +2707,9 @@ void UnitsHost::evaluate()
 		     noArt[0].first->unit_type + ": " + noArt[0].first->status.str() + ")");
 		return;
 	}
-	if(m_anim && p->anim)   // issue 4468: the controller's start reads no clip file on the render thread
+	if(!m_anim && p->anim && m_opt.anim)   // ticket 5801: the controller of a switch on is still being read
+		m_clipDurations = std::move(p->durations);
+	else if(m_anim && p->anim)   // issue 4468: the controller's start reads no clip file on the render thread
 	{
 		const size_t taken = m_anim->seedClipDurations(p->durations);
 		char dl[512];
@@ -1885,6 +2719,7 @@ void UnitsHost::evaluate()
 		         p->durations.size(), p->durRows, p->durFailed, p->durCached, p->durRead, p->durMs, taken,
 		         p->durWhy.empty() ? "" : "; not read: ", p->durWhy.c_str());
 		say(dl);
+		m_clipDurations = std::move(p->durations);   // ticket 5730: for a controller made again by a switch on
 	}
 	m_passed = true;
 	if(m_opt.openAsync)   // ticket 0704: the worker's open takes the pre-check's environment (no second open)
@@ -2114,10 +2949,46 @@ bool UnitsHost::takeOpen()
 	return true;
 }
 
-void UnitsHost::dump(int64_t frameId, const cu::UnitScene& sc)
+// Ticket 6050 (TEST ONLY, unit-combat-server.md 18.150): the dump's scene is every unit drawn in this frame, in any of the
+// three wrap copies, each once. Was copies[1] alone (the wrap copy 0), so a unit the camera saw only across the seam (in
+// copy -1 or +1: 6044's S6044d, a seam attacker with the camera on the defender's side) had no line. Copy 1 first, as it
+// was (the same text whenever every unit is there), then copy 0's and copy 2's units not yet listed, with their players;
+// a unit in several copies keeps copy 1's record, else the first copy's (HoldView::remember's rule). The line does not
+// say the copy: the root and plot are the unit's own, as in the scene the drawing renderer is given.
+cu::UnitScene DumpSceneOf(const BuiltFrame& built)
+{
+	cu::UnitScene sc = built.copies[1];
+	std::set<std::pair<int32_t, int32_t>> units;
+	std::set<int32_t> players;
+	for(const cu::UnitInput& u : sc.units)
+		units.insert(std::make_pair(u.player, u.id));
+	for(const cu::PlayerInput& p : sc.players)
+		players.insert(p.player);
+	for(int c : {0, 2})
+	{
+		const cu::UnitScene& o = built.copies[c];
+		for(const cu::UnitInput& u : o.units)
+			if(units.insert(std::make_pair(u.player, u.id)).second)
+			{
+				sc.units.push_back(u);
+				if(!players.count(u.player))
+					for(const cu::PlayerInput& p : o.players)
+						if(p.player == u.player)
+						{
+							sc.players.push_back(p);
+							players.insert(p.player);
+							break;
+						}
+			}
+	}
+	return sc;
+}
+
+void UnitsHost::dump(int64_t frameId, const BuiltFrame& built)
 {
 	if(m_opt.dumpDir.empty())
 		return;
+	const cu::UnitScene sc = DumpSceneOf(built);
 	std::string text;
 	const cu::SceneFileStatus ws = cu::writeScene(sc, text);
 	if(!ws.ok())
@@ -2201,11 +3072,17 @@ void UnitsHost::beginFrame(const UnitsCamera& cam, const c5r::heightfield::Heigh
 bool UnitsHost::beginHead(const UnitsCamera& cam, const c5r::heightfield::HeightGrid* grid)
 {
 	m_owner.mayCall("UnitsHost::beginHead");
+	if(m_parked)
+		return false;   // ticket 5730 (the scene asks for no frame of a parked scene)
+	liveFightStep();   // ticket 5670: fight options of a live change, once no fight plays
 	m_frameBegun = false;
 	m_frameOk = true;
-	m_bodyT = cam.nowMs >= 0 ? cam.nowMs : now();   // R1: the one clock value of the begin, read here
+	m_bodyT = m_stand.take(cam.nowMs >= 0 ? cam.nowMs : now(), cam.noWorld, fightWaits());   // R1: the one clock value of the begin, read here
+	m_bodyStand = m_stand.step() > 0;
+	standLine(cam);
 	m_core.noteFrame(cam.frameId, m_bodyT);   // issue 4755: every frame stamps (F9's clock, ticket 5150: in time), also one not built (unitfeed builds each)
-	if(m_failed || !m_passed || !m_core.haveDatabase())
+	positionWaitStep(cam.frameId);   // ticket 5730
+	if(m_failed || !m_passed || m_base || !m_core.haveDatabase())   // m_base: ticket 5801, no controller yet
 	{
 		m_notReadyFrames++;
 		m_lastFrameOk = false;
@@ -2226,14 +3103,67 @@ bool UnitsHost::beginHead(const UnitsCamera& cam, const c5r::heightfield::Height
 	{
 		srvrender::FrameJobsOneWriter::Scope trigWrite(m_trigWriter, "UnitsHost::beginHead");   // MC #12834
 		m_trig->setGrid(grid);   // ticket 4722: the units' plot centres of this frame
+		m_trig->standTime(m_stand.step());   // ticket 5819 (R13)
 		std::vector<std::string> lines;   // ticket 4783 (R9): route S taken only when the shell answers ARMED; one line each
-		m_trig->pollRouteS(lines);
+		if(m_trigWaits)
+			takeTriggers(lines);   // ticket 5731
+		else
+			m_trig->pollRouteS(lines);
 		for(const std::string& l : lines)
+			say(l);
+	}
+	if(m_trig && m_anim)   // ticket 5794: the fights the shell let go (R10), read here and given to the feed by the body (R5)
+	{
+		std::vector<std::string> given;
+		m_trig->takeGivenUp(m_bodyGivenUp, given);
+		for(const std::string& l : given)
 			say(l);
 	}
 	m_bodyCam = cam;
 	m_bodyGrid = grid;
 	return true;
+}
+
+// Ticket 5819: one plain line when a stretch ends in which fights stood, one when a stretch is over its bound.
+void UnitsHost::standLine(const UnitsCamera& cam)
+{
+	if(m_stand.stretch() >= UnitsStandClock::kStandMaxMs && !m_standOverSaid)
+	{
+		m_standOverSaid = true;
+		say("units: a leader's screen is up for " + std::to_string((int)(m_stand.stretch() / 60000)) +
+		    " minutes with a fight open: the fights go on unseen (ticket 5819)");
+	}
+	if(m_stand.step() > 0)
+	{
+		if(!m_standFrames++)
+			m_standFirst = cam.frameId;
+		m_standMs = m_stand.stretch();
+	}
+	if(cam.noWorld || !m_standFrames)
+		return;
+	char line[200];
+	snprintf(line, sizeof(line), "units: a leader's screen with a fight open: the fights stood for %.1f s, %lld frames from %lld, and go on (ticket 5819)",
+	         m_standMs / 1000.0, (long long)m_standFrames, (long long)m_standFirst);
+	say(line);
+	m_standFrames = 0;
+	m_standOverSaid = false;
+}
+
+// Ticket 5806: the same begin as a drawn frame's, so one clock and one order of records; its plans are used by no pass.
+bool UnitsHost::closeUnseen(const UnitsCamera& cam, const c5r::heightfield::HeightGrid* grid)
+{
+	m_owner.mayCall("UnitsHost::closeUnseen");
+	if(!beginHead(cam, grid))
+		return false;
+	beginBody(nullptr);
+	const bool closed = m_frameBegun;
+	m_frameBegun = false;
+	if(closed && m_trig)
+	{
+		srvrender::FrameJobsOneWriter::Scope trigWrite(m_trigWriter, "UnitsHost::closeUnseen");
+		m_trig->unseenFrame(cam.frameId);
+	}
+	return closed;
 }
 
 // Ticket 0711 (J1): the rest of the begin, in beginFrame's order (R5), on whichever thread runs the frame job. It reads
@@ -2373,7 +3303,23 @@ void UnitsHost::animFrame(double t, int64_t frameId)
 	const double t0 = srvrender::QpcToMs(srvrender::Qpc());
 	c5r::unitanim::TimelineFrame f;
 	std::vector<c5r::units::PlayerInput> players;
+	if(!m_bodyGivenUp.empty())   // ticket 5794
+	{
+		m_animFeed.giveUpFights(m_bodyGivenUp);
+		m_bodyGivenUp.clear();
+	}
+	m_animFeed.setStand(m_bodyStand);   // ticket 5819
 	m_animFeed.close(m_core, t, frameId, f, players);
+	if(first && m_opt.positionsExe && m_core.walksOpen())
+	{
+		// ticket 5802: walks under way at the controller's start (a switch of ServerUnits to 1 while units walk)
+		const AnimCounters& ac = m_animFeed.counters();
+		say("units: the controller starts with " + std::to_string(m_core.walksOpen()) + " walk(s) under way: moves given " +
+		    std::to_string(ac.startWalks - ac.startWalksHeld) + ", kept for the walk's first position " +
+		    std::to_string(ac.startWalksHeld) + ", not given " + std::to_string(ac.startWalksSkipped) + " (ticket 5802)");
+	}
+	if(m_trig)
+		m_trig->fightTime(f.dt);   // ticket 5798 (R11): what the fight clock took of this frame, for the shell's bounds
 	for(const std::string& l : m_animFeed.lastFightEndLines())   // ticket 5117 (1): every fight's end, plain (not LOUD)
 		say(l);
 	const double t1 = srvrender::QpcToMs(srvrender::Qpc());
@@ -2897,7 +3843,7 @@ void UnitsHost::drawScene(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
 		         cs.binds, cs.bind_ms, cs.hits);
 		say(line);
 	}
-	dump(m_cam.frameId, m_built.copies[1]);
+	dump(m_cam.frameId, m_built);   // ticket 6050: every wrap copy's units
 }
 
 // server.exe's factory (HostStart with render_units=1, before the render thread's first drain): the scene, then the DLL
@@ -2966,6 +3912,15 @@ EnvOpener LiveEnvOpener(const UnitsOptions& o)
 			return false;
 		}
 		out.db = std::move(t);
+		const std::string path = Utf8(dbPath);
+		out.dbAgain = [path](std::string& w) {   // ticket 5801
+			std::unique_ptr<c5m::SqliteTables> again(new c5m::SqliteTables());
+			c5m::Error ae;
+			if(again->open(path, &ae))
+				return std::unique_ptr<c5m::TableSource>(std::move(again));
+			w = "the database " + path + ": " + ae.what;
+			return std::unique_ptr<c5m::TableSource>();
+		};
 		out.exe = opt.exe;
 		out.install = opt.install;
 		return true;

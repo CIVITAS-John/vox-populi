@@ -798,7 +798,7 @@ Diagnostic only (the trace's writes are in the frame): the done-E pair below run
 copy in flight is a counted lag of one map frame (above), not a fault: since this issue it is counted in `missedTotal`,
 the first 3 per process are logged as `overlay_tap: missed copy (lag, counted, D132): the previous copy is still in
 flight, N Presents old (missed M, copies C)` (the third adds "further ones are counted only"), and the per-1000-copies
-line carries the running count; never LOUD. Copies missed for a fault (no free slot, the target lost or changed after
+(at most once a minute since ticket 5949) line carries the running count; never LOUD. Copies missed for a fault (no free slot, the target lost or changed after
 the install, an exception) stay LOUD and rate-limited as before. Stand-in: `test_pairs_exact_and_consecutive` (no LOUD
 line at all at the uncapped rate, at most 3 in-flight lines) and `test_late_query_is_counted_stale` (exactly 3).
 Replaced: every missed copy LOUD (a new text at once, a repeated one every 1000th time).

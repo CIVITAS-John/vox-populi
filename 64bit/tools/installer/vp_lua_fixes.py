@@ -24,7 +24,8 @@ fixes by JohnsterID merged upstream on 2026-12-12, #13840 (Great Prophets withou
 the Squads list) and #13841 (the colours of the plain load screen's progress text, the script's first .xml file, a UI
 layout file named in UPSTREAM_UI_XML), for
 Release-5.5.1 only (RELEASES_OF); ticket 5575 takes #13759 for Release-5.5.1 too, at its moved head f30d8c82e (its two
-later commits for 5.5.1 only, COMMIT_RELEASES; the 5.4.8 and 5.5 rows keep the six commits of abba5fd55). This script reads a clone of upstream (read only: `git rev-parse`, `git show`, `git merge-base`) and writes,
+later commits for 5.5.1 only, COMMIT_RELEASES; the 5.4.8 and 5.5 rows keep the six commits of abba5fd55). This script reads a clone of upstream (read only: `git rev-parse`, `git show`, `git merge-base`;
+a file's bytes only through vp_releases.blob_bytes, which ends the run at a damaged object, ticket 5775) and writes,
 for each release tag (--release, repeatable; default RELEASES), the rows the installer needs to put upstream's fixed
 files in place of the release's own. Ticket 0917 adds fixes of the patch's own making (vp_own_fixes.OWN_FIXES: exact
 edits of one release's file): their `file` rows have `own:<fix id>` as commits and `-` as pull requests, and the fixed
@@ -324,13 +325,22 @@ class Refused(Exception):
     pass
 
 
-def git(repo, *args, binary=False, ok=False):
+def git(repo, *args, ok=False):
     r = subprocess.run(['git', '-C', str(repo), *args], capture_output=True)
     if r.returncode != 0:
         if ok:
             return None
         raise SystemExit(f'vp_lua_fixes: git {" ".join(args)}: {r.stderr.decode("utf-8", "replace").strip()}')
-    return r.stdout if binary else r.stdout.decode('utf-8', 'replace')
+    return r.stdout.decode('utf-8', 'replace')
+
+
+def blob(repo, rev, path, ok=False):
+    """The bytes of rev:path, checked against the blob's own name (ticket 5775: vp_releases.blob_bytes, which ends the
+    run at a damaged object). No such file: None with ok, else the run ends."""
+    b = vp_releases.blob_bytes(repo, rev, path)
+    if b is None and not ok:
+        raise SystemExit(f'vp_lua_fixes: {repo} has no {rev}:{path}')
+    return b
 
 
 def installed(blob: bytes, what: str) -> bytes:
@@ -419,13 +429,13 @@ def apply_chain(repo, release, path, chain, rel_b=None):
     and nothing else; a conflict refuses as above. Later commits of the chain follow the 5131 rule (their parent is
     upstream's file at the commit before)."""
     if rel_b is None:
-        rel_b = git(repo, 'show', f'{release}:{path}', binary=True, ok=True)
+        rel_b = blob(repo, release, path, ok=True)
     if rel_b is None:
         return None, None, f'not in {release}'
     prev, applied, states = rel_b, [], [rel_b]
     for commit, may_apply in chain:
-        parent = git(repo, 'show', f'{commit}^:{path}', binary=True, ok=True)
-        theirs = git(repo, 'show', f'{commit}:{path}', binary=True)
+        parent = blob(repo, commit + '^', path, ok=True)
+        theirs = blob(repo, commit, path)
         if parent == prev:
             prev = theirs
             applied.append(False)
@@ -482,14 +492,14 @@ def own_row(repo, release, fix, upstream_paths) -> str:
     base = rel.rsplit('/', 1)[-1]
     if base in MODPACK_UI_APPENDED:
         raise Refused(f'{path}: the Modpack Maker appends lines to its UI copy; not handled')
-    blob = git(repo, 'show', f'{release}:{path}', binary=True, ok=True)
-    if blob is None:
+    release_b = blob(repo, release, path, ok=True)
+    if release_b is None:
         raise Refused(f"{path}: not in {release}, which the own fix {fix['id']} is written for")
     try:
-        fixed = vp_own_fixes.apply(fix, blob)
+        fixed = vp_own_fixes.apply(fix, release_b)
     except vp_own_fixes.EditRefused as e:
         raise Refused(str(e))
-    orig_i, fixed_i = installed(blob, f'{release}:{path}'), installed(fixed, f"own fix {fix['id']}")
+    orig_i, fixed_i = installed(release_b, f'{release}:{path}'), installed(fixed, f"own fix {fix['id']}")
     return '\t'.join(['file', release, mod, rel, hashlib.sha256(orig_i).hexdigest(), hashlib.sha256(fixed_i).hexdigest(),
                       str(len(fixed_i)), OWN_PREFIX + fix['id'], '-', base if base in MODPACK_UI else '-']) + '\n'
 
@@ -502,7 +512,7 @@ def table(repo, release) -> str:
         raise SystemExit(f'vp_lua_fixes: {repo} has no tag {release}')
     rows = []
     for major, path in vp_releases.DLL_PATHS:
-        b = git(repo, 'show', f'{release}:{path}', binary=True, ok=True)
+        b = blob(repo, release, path, ok=True)
         if b:
             rows.append(f'dll\t{release}\t{major}\t{hashlib.sha256(b).hexdigest()}\n')
     # every file the fixes touch, in the order of the fixes; a file touched twice keeps the order
@@ -554,7 +564,7 @@ def table(repo, release) -> str:
         base = rel.rsplit('/', 1)[-1]
         if base in MODPACK_UI_APPENDED:
             raise Refused(f'{path}: the Modpack Maker appends lines to its UI copy; not handled')
-        rel_b = git(repo, 'show', f'{release}:{path}', binary=True, ok=True)
+        rel_b = blob(repo, release, path, ok=True)
         prev, applied, why = apply_chain(repo, release, path, [(c, p in APPLY_ON_TOP) for c, p in chain], rel_b)
         if why:
             rows.append(f'left\t{release}\t{mod}\t{rel}\t{why}\n')
@@ -587,16 +597,16 @@ def added_row(repo, release, path, chain) -> str:
     mod, rel = path.split('/', 1)
     if release not in GAME_ADDED[path]:
         return f'left\t{release}\t{mod}\t{rel}\t{GAME_ADDED_LEFT}\n'
-    if git(repo, 'show', f'{release}:{path}', binary=True, ok=True) is not None:
+    if blob(repo, release, path, ok=True) is not None:
         raise Refused(f'{path}: {release} has this file; a GAME_ADDED fix only adds a file the release does not have')
     if any(p in APPLY_ON_TOP for _c, p in chain):
         raise Refused(f'{path}: a GAME_ADDED fix is taken by the plain rule only')
     prev = None
     for commit, _pr in chain:
-        if git(repo, 'show', f'{commit}^:{path}', binary=True, ok=True) != prev:
+        if blob(repo, commit + '^', path, ok=True) != prev:
             raise Refused(f"{path}: upstream's file at {commit[:9]}^ is not the file so far (the chain must start from "
                           f"no file and follow itself)")
-        prev = git(repo, 'show', f'{commit}:{path}', binary=True)
+        prev = blob(repo, commit, path)
     if not path.endswith('.lua'):
         raise Refused(f'{path}: only .lua files are handled (their installed form is CRLF)')
     fixed = installed(prev, f'{chain[-1][0]}:{path}')

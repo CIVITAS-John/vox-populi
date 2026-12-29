@@ -266,6 +266,103 @@ static void TestCarryOver()
 	CHECK(t.size() == 15 && gen == 3 && w == 5 && h == 3);
 }
 
+// Ticket 5891 (server-host.md 22.7): MarkTableStale (a new game or a load began) keeps the new game's plot writes out of
+// the previous game's table until the next snapshot; the snapshot publishes the new game's table and ends the mark.
+// Every check here fails in the FEED_STALE_TODAY build (the mark a no-op, as before the ticket) or holds in both.
+static void TestStaleMark()
+{
+	g_test = "stale-mark [5891]";
+	Fresh();
+	BeginSnapshot(4, 3);
+	for (uint32_t i = 0; i < 12; ++i) UpdatePlot(i, kFGetterAll, GetterValues(1, 1));
+	EndSnapshot();
+	CHECK(UpdatePlot(3, kFLayoutAll, LayoutValues(20, 6, 2, 0, 6)));   // the old game's layout on plot 3
+	Batch b;
+	Drain(b);
+	CHECK(!TableStale());
+	MarkTableStale();   // ICvGame1::Init of the next game
+	CHECK(TableStale());
+	// the new map's ice feature at plot 5 (the map script): no record, no changedPlots
+	PlotRecord ice = EmptyRecord();
+	ice.feature = 0;
+	CHECK(!UpdatePlot(5, kFFeature, ice));
+	PlotRecord r;
+	CHECK(GetPlot(5, r) && r.feature == -1);
+	// the new map's layout at plot 7: kept for the coming snapshot, the old table unchanged
+	CHECK(!UpdatePlot(7, kFLayoutAll, LayoutValues(13, 5, 3, 1, 3)));
+	CHECK(GetPlot(7, r) && r.resource == -1 && r.known == 5);
+	// a whole record (SetPlot) is dropped too
+	SetPlot(2, GetterValues(4, 4));
+	CHECK(GetPlot(2, r) && r.terrain == 1);
+	Drain(b);
+	CHECK(b.changedPlots.empty());
+	Counters2 c2 = GetCounters2();
+	CHECK(c2.staleMarks == 1 && c2.staleDropped == 2 && c2.pendingKept == 1);
+	// readers keep the last published table meanwhile
+	std::vector<PlotRecord> t; uint32_t gen = 0, w = 0, h = 0;
+	CopyPlots(t, gen, w, h);
+	CHECK(t.size() == 12 && gen == 1 && w == 4 && h == 3);
+	// the new game's snapshot of the SAME grid: no carry-over of the old game's layout, the new one's applied
+	BeginSnapshot(4, 3);
+	for (uint32_t i = 0; i < 12; ++i) UpdatePlot(i, kFGetterAll, GetterValues(2, 1));
+	EndSnapshot();
+	CHECK(!TableStale());
+	CHECK(GetPlot(3, r) && r.resource == -1 && r.improvement == 4 && r.known == 5 && r.terrain == 2);
+	CHECK(GetPlot(7, r) && r.resource == 13 && r.improvement == 5 && r.route == 1 && r.known == 7);
+	c2 = GetCounters2();
+	CHECK(c2.staleCarrySkipped == 1 && c2.staleCleared == 1 && c2.pendingApplied == 1);
+	// after it, writes reach the table again
+	CHECK(UpdatePlot(5, kFFeature, ice));
+	Drain(b);
+	CHECK(b.changedPlots.size() == 1 && b.changedPlots[0] == 5);
+
+	g_test = "stale-mark other size [5891]";
+	MarkTableStale();   // the next game is 3 x 2: its plot 4 is inside the old 4 x 3 table
+	CHECK(!UpdatePlot(4, kFFeature, ice));
+	CHECK(GetPlot(4, r) && r.feature == -1);
+	Drain(b);
+	CHECK(b.changedPlots.empty());
+	BeginSnapshot(3, 2);
+	for (uint32_t i = 0; i < 6; ++i) UpdatePlot(i, kFGetterAll, GetterValues(1, 1));
+	EndSnapshot();
+	CHECK(!TableStale());
+	CopyPlots(t, gen, w, h);
+	CHECK(t.size() == 6 && w == 3 && h == 2);
+
+	g_test = "stale-mark during a snapshot [5891]";
+	BeginSnapshot(3, 2);
+	MarkTableStale();   // came after the snapshot began: the table it publishes is not the new game's
+	for (uint32_t i = 0; i < 6; ++i) UpdatePlot(i, kFGetterAll, GetterValues(1, 1));
+	EndSnapshot();
+	CHECK(TableStale());
+	BeginSnapshot(3, 2);
+	EndSnapshot();
+	CHECK(!TableStale());
+
+	g_test = "stale-mark twice, one snapshot [5891]";
+	MarkTableStale();
+	MarkTableStale();   // Init after a failed Read, or two Inits: still one snapshot ends it
+	CHECK(TableStale());
+	BeginSnapshot(3, 2);
+	EndSnapshot();
+	CHECK(!TableStale());
+	c2 = GetCounters2();
+	CHECK(c2.staleMarks == 5 && c2.staleCleared == 4);
+
+	g_test = "stale-mark disabled [5891]";
+	Fresh(false);
+	MarkTableStale();
+	CHECK(!TableStale() && GetCounters2().staleMarks == 0);
+	// the first game of a session: a mark on no table changes nothing of the before-a-first-table rule
+	Fresh();
+	MarkTableStale();
+	CHECK(!UpdatePlot(7, kFLayoutAll, LayoutValues(13, 5, 3, 1, 3)));
+	BeginSnapshot(4, 3);
+	for (uint32_t i = 0; i < 12; ++i) UpdatePlot(i, kFGetterAll, GetterValues(1, 1));
+	EndSnapshot();
+	CHECK(GetPlot(7, r) && r.resource == 13 && !TableStale());
+}
+
 static void TestBadIndex()
 {
 	g_test = "bad-index";
@@ -1369,6 +1466,7 @@ int main(int argc, char** argv)
 	TestPatches();
 	TestLayoutBeforeTable();
 	TestCarryOver();
+	TestStaleMark();   // ticket 5891
 	TestBadIndex();
 	TestDisableMidway();
 	TestThreads();

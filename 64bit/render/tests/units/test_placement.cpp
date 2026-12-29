@@ -399,6 +399,54 @@ C5R_TEST(height_truncates)
 
 // ---- one unit ----
 
+// 5591: a yaw of its own in place of the facing's: a facing's own yaw gives that facing's bytes, one between two facings turns
+// the slots by it, none given changes nothing whatever `yaw` holds
+C5R_TEST(place_unit_at_a_yaw)
+{
+    FormationTable t = table();
+    heightfield::HeightGrid g = grid();
+    PlacementInput in;
+    in.formation = "Bow";
+    in.zOffset.assign(7, 0.5f);
+    in.plotX = in.plotY = 1;
+    in.seed = 25;
+    auto same = [](const UnitPlacement& a, const UnitPlacement& b) {
+        if (a.yaw != b.yaw || a.placed.size() != b.placed.size()) return false;
+        for (size_t i = 0; i < a.placed.size(); ++i)
+            if (a.placed[i].x != b.placed[i].x || a.placed[i].y != b.placed[i].y || a.placed[i].z != b.placed[i].z ||
+                a.placed[i].yaw != b.placed[i].yaw)
+                return false;
+        return true;
+    };
+    for (int f = 0; f <= 5; ++f) {
+        PlacementInput byFacing = in, unread = in, byYaw = in;
+        byFacing.facing = unread.facing = f;
+        unread.yaw = 1.25f;
+        byYaw.facing = (f + 3) % 6;
+        byYaw.hasYaw = true;
+        byYaw.yaw = facingYaw(f);
+        UnitPlacement a, b, c;
+        CHECK_OK(placeUnit(t, g, byFacing, a));
+        CHECK_OK(placeUnit(t, g, unread, b));
+        CHECK_OK(placeUnit(t, g, byYaw, c));
+        CHECK(same(a, b) && same(a, c));
+    }
+    PlacementInput off = in;
+    off.hasYaw = true;
+    off.yaw = 1.0f;
+    UnitPlacement p;
+    CHECK_OK(placeUnit(t, g, off, p));
+    CHECK(p.yaw == 1.0f && p.placed.size() == 7);
+    for (size_t i = 0; i < p.placed.size(); ++i) {
+        const std::pair<float, float>& q = gold()[0].pts[i];
+        CHECK(approx(p.placed[i].x, p.rootX + std::cos(1.0f) * q.first - std::sin(1.0f) * q.second, 3e-4f));
+        CHECK(approx(p.placed[i].y, p.rootY + std::sin(1.0f) * q.first + std::cos(1.0f) * q.second, 3e-4f));
+        CHECK(p.placed[i].yaw == 1.0f);
+    }
+    off.yaw = std::nanf("");
+    CHECK_ERR(placeUnit(t, g, off, p), Err::BadLayout);
+}
+
 C5R_TEST(place_unit)
 {
     FormationTable t = table();

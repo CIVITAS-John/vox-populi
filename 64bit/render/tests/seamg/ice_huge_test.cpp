@@ -360,6 +360,7 @@ C5R_TEST(huge_copies_and_cull_per_chunk) {
     if (!a.start(320, 180)) return;
     FrameInputs in = a.in;
     in.wrapX = true;
+    in.cullToCamera = false;   // the copies and the cull box alone (the camera test: render/tests/ice, ticket 5675)
     if (!a.draw(in, nullptr)) return;
     CHECK_EQ(a.st.copies, 3u);
     CHECK_EQ(a.st.draws, 3 * kHugeChunks);

@@ -8,6 +8,8 @@
 //       OnAttach(child pid), NoteBoot, with load NoteLoad; waits for the child to end (early: does not wait), then calls
 //       OnPeerGone from three threads at once (as three service threads whose channels failed) and prints
 //       "RESULT <i> <clause>" for each, "CHILD exit 0x%08X", and ends with exit code 3 as the server does.
+//       server.cfg key unit_fail_new=<bytes> (ticket 6042): from OnPeerGone on, every allocation of that size or more throws
+//       std::bad_alloc, as in a process without memory.
 //   exe_crash_unit.exe codes                        prints "CODE 0x%08X crash=<0|1> name=<name>" for a fixed list
 // Server functions stood in: SrvLog (stdout and <run_dir>\server.log), SrvRunDir, SrvCfgStr, SrvNow, SrvBuildIdText.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -16,6 +18,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <new>
 #include <string>
 #include <vector>
 #include "remote/srv_exe_crash.h"
@@ -25,6 +28,8 @@ namespace
 std::string g_cfgText, g_runDir;
 LARGE_INTEGER g_t0, g_freq;
 CRITICAL_SECTION g_cs;
+
+size_t g_failFrom = 0;   // ticket 6042: 0 = never
 
 bool ReadText(const char* path, std::string& out)
 {
@@ -39,6 +44,17 @@ bool ReadText(const char* path, std::string& out)
 	return true;
 }
 }  // namespace
+
+// Ticket 6042: the program's own operator new, so that a case can plant a failed allocation
+void* operator new(size_t n)
+{
+	void* p = g_failFrom && n >= g_failFrom ? NULL : malloc(n ? n : 1);
+	if(!p)
+		throw std::bad_alloc();
+	return p;
+}
+void operator delete(void* p) noexcept { free(p); }
+void operator delete(void* p, size_t) noexcept { free(p); }
 
 void SrvLog(const char* szFormat, ...)
 {
@@ -157,6 +173,7 @@ int Peer(int argc, char** argv)
 		SrvExeCrash::NoteLoad();
 	if(!early)
 		WaitForSingleObject(pi.hProcess, 90000);
+	g_failFrom = (size_t)strtoul(SrvCfgStr("unit_fail_new", "0").c_str(), NULL, 10);
 	HANDLE th[3];
 	for(int i = 0; i < 3; ++i)
 		th[i] = CreateThread(NULL, 0, GoneThread, (void*)(INT_PTR)i, 0, NULL);

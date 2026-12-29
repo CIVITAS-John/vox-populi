@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "release": "Release-5.5.1",
+  "x86_dlls": [
+    {"sha256": "@sha256:vp/m43/CvGameCore_Expansion2.dll"}
+  ]
+}

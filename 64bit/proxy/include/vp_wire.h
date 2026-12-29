@@ -33,8 +33,8 @@ inline uint32_t MakeType(uint32_t kind, bool engine) { return (kind & kKindMask)
 // was such a change). The proxy sends it with kRt_Boot and the server answers with its own; a pair that differs
 // refuses to go on at that first call, and the player gets the D118 report and popup naming both numbers and the
 // remedy (run the VP64 patch installer again). 0 is what a side older than ticket 5283 shows (it sends no number).
-// History: 1 = ticket 5283's wire (5248's push token and 5252's read-ahead included); 2 = 5482 (Lua value tag kLLib).
-const uint32_t kWireProtocol = 2u;
+// History: 1 = ticket 5283's wire (5248's push token and 5252's read-ahead included); 2 = 5482 (Lua value tag kLLib); 3 = 5668 (kRt_Options); 4 = 5605 (kRt_LuaCallLean, vp_lualean.h).
+const uint32_t kWireProtocol = 4u;
 const uint32_t kWireProtocolNone = 0u;  // the other side sent no number: it is older than ticket 5283
 // The pair goes on only with equal numbers; a side without the number (0) never matches.
 inline bool WireProtocolMatch(uint32_t mine, uint32_t theirs) { return theirs != kWireProtocolNone && theirs == mine; }
@@ -120,6 +120,21 @@ enum RtMethod
 	// the scalar replies under the D30 rule (proxy_lua.cpp, the sweep). Value 0x15 (the Lua family), so that a kind
 	// another branch appends after kRt_UiRecord cannot collide with it.
 	kRt_LuaSweep = 0xFFF00015u,
+	// ticket 5605 (fork #90; research/03-dll-engine-boundary/ipc-design-and-measurements.md 8.7): a DLL Lua function
+	// (kLCFunc only) with at most 4 arguments, each nil, a boolean, a number or an instance of a listed type, in a fixed
+	// record without the value codec. args and ret: proxy/include/vp_lualean.h. The server runs it as a kRt_LuaCall
+	// (the same stack, stale check, protected call, statistics); a reply that is not one scalar or none carries
+	// kRt_LuaCall's RETURN unchanged after the kind word. Sent only with [Performance] LeanLuaCrossing = 1.
+	kRt_LuaCallLean = 0xFFF00016u,
+	// ticket 5668 (D426 step 3; the design note's 4.1, research/06-tooling-and-workflows/live-options.md section 3): one
+	// revision of the options in force, sent by the proxy as a POST only (no answer) on the core channel, from the thread
+	// that calls ICvGame1::Update, before the Update (so the server has it before that call is served). args: bytes (the
+	// message of options/include/vp64_ini_writer.h EncodeLive: every option by key, the revision; at most kLiveMsgMax).
+	// The proxy sends revision 0 (the values it read at its boot) before the first Update, then each new revision once
+	// the file has changed a value; a failed post is sent again at the next Update. The server only stores it: the DLL's
+	// thread takes it at its next safe point (before the next ICvGame1::Update), the render thread before its next new
+	// frame (server/src/srv_options.h SrvLiveOptions). Never touches the DLL in the post handler (rule R1).
+	kRt_Options = 0xFFF00060u,
 
 	// server -> proxy (served by the proxy on the thread waiting in a call)
 	kRtE_LuaGetGlobal = 0xFFF10001u,   // args: u32 engine Lua thread id, str name. ret: value.

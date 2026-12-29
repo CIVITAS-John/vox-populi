@@ -39,6 +39,7 @@
 // (default 4390913; "0": a header no build has) holding every pattern, one of them broken by forest_test_pattern=<k>,
 // -1 = none broken; forest_test_drop=<symbol> makes that symbol not carried).
 #include "forest_tap.h"
+#include "log_lines.h"   // ticket 5949: how many lines this module may write
 #include "shell_exe.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -92,7 +93,7 @@ struct Rec { uint32_t index, layout; int32_t c[3]; uint32_t kind, built, decals;
 
 static bool g_init, g_dead, g_checked, g_patternsOk;
 static void (*g_log)(const char*, ...);
-static uint32_t g_logs;
+static vplines::ModuleLog g_lines = { "forest_tap", 2000 };
 static char g_lastLoud[256]; static uint32_t g_loudRepeat;
 static wchar_t g_dir[MAX_PATH];
 static uint32_t g_pollMs = 500, g_settlePolls = 2, g_minWriteMs = 5000, g_maxFiles = 200;
@@ -107,7 +108,8 @@ static Rec* g_rec; static uint32_t g_nRec, g_recCap;
 static uint32_t g_layoutCount, g_treeTotal, g_random, g_gridded;
 static double g_pollCostMax, g_pollCostSum; static uint32_t g_pollCostN;
 
-#define FLOG(...) do { if (g_log && g_logs < 2000) { g_logs++; g_log(__VA_ARGS__); } } while (0)
+#define FLOG(...) do { if (g_lines.Ordinary(g_log)) g_log(__VA_ARGS__); } while (0)
+#define FLOUD(...) g_lines.Loud(g_log, (double)GetTickCount64(), __VA_ARGS__)   // a fault: LOUD, FAILED, REFUSED
 
 static uint64_t NowMs() { return GetTickCount64(); }
 
@@ -117,7 +119,7 @@ static void Loud(const char* fmt, ...)
 	va_list ap; va_start(ap, fmt); _vsnprintf_s(b, _TRUNCATE, fmt, ap); va_end(ap);
 	if (!strcmp(b, g_lastLoud) && (++g_loudRepeat % 1000) != 0) return;
 	if (strcmp(b, g_lastLoud)) { strncpy_s(g_lastLoud, b, _TRUNCATE); g_loudRepeat = 0; }
-	if (g_log) g_log("forest_tap: LOUD: %s", b);
+	if (!FLOUD("forest_tap: LOUD: %s", b)) g_lastLoud[0] = 0;   // left out by the bound: said again at its next occurrence
 }
 
 // ---- guarded reads (decal_tap.cpp: a loop under SEH, never memcpy on a wild address) ------------------------------------
@@ -468,6 +470,7 @@ void ForestTap_OnPresent(const ForestTapEnv& env)
 		else g_patternsOk = CheckPatterns(env.exeBase, why, sizeof(why));
 		if (!g_patternsOk)
 		{
+			g_lines.OffForGood();
 			Loud("refused for good: %s", why);
 			g_dead = true;
 			return;
@@ -491,6 +494,7 @@ void ForestTap_OnPresent(const ForestTapEnv& env)
 	if (rc == 0) { if (ms > g_pollCostMax) g_pollCostMax = ms; g_pollCostSum += ms; g_pollCostN++; }
 	if (rc == 3)
 	{
+		g_lines.OffForGood();
 		Loud("a read of EXE memory faulted (%s): the tap is off for this process", why);
 		g_dead = true;
 		return;
@@ -534,6 +538,7 @@ void ForestTap_OnPresent(const ForestTapEnv& env)
 
 void ForestTap_Shutdown(const char* why)
 {
+	g_lines.End(g_log);
 	// Nothing of the tap depends on the device. The test world is freed and built again at the next call (with the keys
 	// read again and the patterns checked again); the load, the last file's set and the counters stay.
 	if (!g_init) return;

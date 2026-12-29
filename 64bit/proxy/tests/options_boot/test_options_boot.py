@@ -36,6 +36,8 @@ import toolchain as tc  # noqa: E402
 SRC = REPO / 'proxy' / 'src'
 OPT_INC = REPO / 'options' / 'include'
 OPT_SRC = REPO / 'options' / 'src' / 'vp64_options.cpp'
+WRITER_SRC = REPO / 'options' / 'src' / 'vp64_ini_writer.cpp'  # ticket 5668: the live path
+APPLY_SRC = SRC / 'proxy_live_apply.cpp'  # ticket 5670: the proxy's apply step (the test's own sinks)
 TEST_CPP = HERE / 'options_boot_test.cpp'
 VCVARSALL = Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat")
 OLD_INCLUDE = '#include "proxy_rt_internal.h"'
@@ -91,7 +93,7 @@ def test_old(s, rev):
     src = d / 'proxy_options_old.cpp'
     src.write_text(cp.stdout.replace(OLD_INCLUDE, OLD_DECL, 1), encoding='utf-8')
     exe = d / 'options_boot_old.exe'
-    cp = clang(d, exe, [TEST_CPP, src, OPT_SRC], ['VP_OPTIONS_BOOT_OLD'])
+    cp = clang(d, exe, [TEST_CPP, src, OPT_SRC, WRITER_SRC], ['VP_OPTIONS_BOOT_OLD'])
     if not check('old: built (clang-cl -m32, VC9 headers)', cp.returncode == 0 and exe.exists(), (cp.stdout + cp.stderr)[-3000:]):
         return
     run_unit([exe], 'old (the reproduction; its checks describe the gap)', d, s / 'run-old', show=True)
@@ -101,7 +103,7 @@ def test_new(s):
     d = s / 'proxy'
     d.mkdir(parents=True, exist_ok=True)
     exe = d / 'options_boot_test.exe'
-    cp = clang(d, exe, [TEST_CPP, SRC / 'proxy_options.cpp', OPT_SRC])
+    cp = clang(d, exe, [TEST_CPP, SRC / 'proxy_options.cpp', OPT_SRC, WRITER_SRC, APPLY_SRC])
     if not check('new, proxy toolchain: built (clang-cl -m32, VC9 headers)', cp.returncode == 0 and exe.exists(),
                  (cp.stdout + cp.stderr)[-3000:]):
         return
@@ -146,7 +148,7 @@ def test_asan(s):
     exe = d / 'options_boot_test.exe'
     flags = ['/nologo', '/EHsc', '/W3', '/Zi', '/Oy-', '/fsanitize=address', '/D_CRT_SECURE_NO_WARNINGS',
              '/I' + str(SRC), '/I' + str(OPT_INC)]
-    cp = subprocess.run([cl] + flags + [str(TEST_CPP), str(SRC / 'proxy_options.cpp'), str(OPT_SRC), '/Fe' + str(exe),
+    cp = subprocess.run([cl] + flags + [str(TEST_CPP), str(SRC / 'proxy_options.cpp'), str(OPT_SRC), str(WRITER_SRC), str(APPLY_SRC), '/Fe' + str(exe),
                                         '/Fo' + str(d) + '\\', '/Fd' + str(d / 'options_boot_test.pdb')],
                         cwd=str(d), env=env, capture_output=True, text=True, errors='replace')
     if not check('new, asan: compiled with MSVC /fsanitize=address', cp.returncode == 0, (cp.stdout + cp.stderr)[-2000:]):

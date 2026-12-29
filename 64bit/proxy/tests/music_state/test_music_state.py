@@ -3,6 +3,22 @@ proxy/src/proxy_music_state.cpp, driven by music_state_test.cpp on a fake EXE im
 object at each build's pxa_audio_system + 0x18, the App pointer at cam_app). No game is started and nothing of the EXE is
 read. Written 2026-12-12 after proxy/tests/label_guard/test_label_guard.py (GPL-3.0-or-later); every run of the program
 is on a hidden desktop (COMMON rule 14).
+Ticket 5548 (2026-12-12): also [Extras] WarSongsOnly, on laid-out fakes of the FAudioManager (its script map, object slots
+and script objects) and a playlist block: the filter, a negative test per guard, the binding and the poll on both builds'
+layouts (the manager pointer at pxa_audio_manager). Its fail-first: server/evidence/5548/failfirst_5548.py.
+Ticket 5549 (2026-12-17): also [Extras] LeaderWarThemeAtWar: the state per playlist block (first sight, 0 -> above 0,
+the byte already 1, a reused block address, hot seat, more blocks than remembered), the write of the music object's
++0x40 and nothing else, the guards (no block, a block not readable, the music object read-only) and the refusals, on
+both builds' layouts. Its fail-first: server/evidence/5549/failfirst_5549.py.
+Ticket 5874 (2026-12-20): also [Extras] FixMusicKeptSound, on a fake music player (its fields and a real CRITICAL_SECTION
+on two pages of their own) and 2D sound objects: the kept sound forgotten only when orphaned (+0x14 = -1; second design,
+impl-5874b), never while a resume is possible, nor when it is the live current sound; the lock busy (another thread) or
+held by this thread meaning no write; the let-go lines (the mend, the EXE, no player) with their counts; the lock's layout
+in doubt turning it off; the fields read-only; the refusals, on both builds' layouts. Its fail-first:
+server/evidence/5874/failfirst_5874.py.
+Ticket 5924 (2026-12-21): also a live change of the last two (the "theme live" and "kept live" checks): the setter alone
+does nothing, the next poll takes the newest value, what a switch-off leaves, the refusals. Its fail-first, against main's
+source: server/evidence/5924/failfirst_5924.py.
 
     python -I proxy/tests/music_state/test_music_state.py --scratch <dir> [--no-asan] [-v]
 
@@ -32,6 +48,8 @@ SRC = REPO / 'proxy' / 'src'
 SOURCES = [HERE / 'music_state_test.cpp', SRC / 'proxy_music_state.cpp']
 EXE = 'music_state_test.exe'
 DEFINE = 'VP_MUSIC_STATE_OFFLINE'
+MIN_CHECKS = 284  # 37 of 5525, 61 of 5548, 42 of 5670 and 5716, 49 of 5549, 67 of 5874 (65 where
+                 # InitializeCriticalSectionEx is missing), 32 of 5924; a run that skips some reports fewer
 RESULTS = []
 VERBOSE = False
 DESKS = {}
@@ -65,7 +83,7 @@ def run_unit(argv, label, cwd, out, env=None, expect_fail=False):
         if ln.startswith('FAIL') or ln.startswith('measure:') or VERBOSE:
             print('    ' + ln)
     return check('%s: %s' % (label, m.group(0) if m else 'no summary line (exit %s)' % rc),
-                 rc == 0 and m and m.group(1) == m.group(2) and int(m.group(2)) >= 37 and 'AddressSanitizer' not in text,
+                 rc == 0 and m and m.group(1) == m.group(2) and int(m.group(2)) >= MIN_CHECKS and 'AddressSanitizer' not in text,
                  text[-2000:])
 
 

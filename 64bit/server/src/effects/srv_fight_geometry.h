@@ -78,6 +78,9 @@ public:
 	// 5095 (RouteParams::projectileChildScale): a NULL ProjectileChildEffectScale gives the ProjectileEnd children the
 	// EXE's 0.14 (c5r::effects::childScaleOf). False: the rule before 5095 (1.0).
 	void setProjectileChildScale(bool on) { projectileChildScale_ = on; }
+	// 5978 (UnitsOptions::fightAcrossSeam): a volley at a city over the seam of a wrapping map flies to the copy of the city's
+	// centre nearest its launch (the fight itself is in the attacker's copy). False: the rule before 5978.
+	void setFightAcrossSeam(bool on) { fightAcrossSeam_ = on; }
 
 	// Each frame, with the controller after its apply (its pose programs of this frame).
 	void beginFrame(const c5r::unitanim::Controller& c);
@@ -131,7 +134,7 @@ private:
 	const c5r::units::MemberArt* memberOf(int32_t player, int32_t unit, int32_t figure) const;
 	bool frameOf(int32_t player, int32_t unit, int32_t figure, c5r::effects::FigureFrame& out);
 	float ground(float x, float y) const;
-	bool cityCentre(const FightState& f, float out[3]) const;
+	bool cityCentre(const FightState& f, float nearX, float out[3]) const;   // 5978: nearX: the launch
 
 	c5r::effects::ProjectileWeaponTable weapons_;
 	std::map<std::string, MemberRow> rows_;
@@ -150,6 +153,7 @@ private:
 	GeometryCounters c_;
 	bool projectilePose_ = true;   // 5064
 	bool projectileChildScale_ = true;   // 5095
+	bool fightAcrossSeam_ = true;        // 5978
 	bool lastYawKnown_ = true;     // 5064: the last frameOf's FigurePose::yaw_known
 };
 

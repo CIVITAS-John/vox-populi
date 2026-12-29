@@ -10,7 +10,7 @@ research/06-tooling-and-workflows/installer-notes.md 4.2).
 
 The generator runs on a synthetic git repository made under C:/c5-64bit-work/5493/tests (removed at the end): three
 Release-* tags, two of them with the same DLL and different .modinfo files. The real-tag cases read the clone with
-`git show` (read only) and compare hashes; no file of Vox Populi goes into the repository.
+`git cat-file` (read only) and compare hashes; no file of Vox Populi goes into the repository.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 INST = HERE.parent
@@ -29,7 +30,7 @@ sys.path.insert(0, str(INST))
 import vp_releases  # noqa: E402
 
 SCRATCH = Path('C:/c5-64bit-work/5493/tests')
-CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'))
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 CP, VP = '(1) Community Patch', '(2) Vox Populi'
 DLL = 'CvGameCore_Expansion2.dll'
 # Release-5.5.1's (1) and (2) .modinfo (upstream 7b6fd9864, read 2026-12-11) and upstream master's (2) .modinfo after
@@ -206,6 +207,28 @@ class GeneratorTests(unittest.TestCase):
         blob = b'<Mod>\r\ncommitted with CR LF\r\n</Mod>\r\n'
         self.assertEqual(vp_releases.modinfo_hashes(blob), {sha(blob), sha(blob.replace(b'\r\n', b'\n'))})
         self.assertEqual(vp_releases.modinfo_hashes(MI['cp2']), both(MI['cp2']))
+
+    def test_a_damaged_blob_stops_the_generator(self):
+        # ticket 5773: git gives a damaged object's bytes out with exit 0; the generator must not hash them into a row
+        real = subprocess.run
+        for path in ('(3b) 43 Civs Community Patch/' + DLL, VP + '/(2) Vox Populi (v 1).modinfo'):
+            want = 'Release-1.1:' + path
+            blob = git(self.repo, 'rev-parse', want).strip()
+
+            def one_wrong_byte(cmd, **kw):
+                r = real(cmd, **kw)
+                at = {'show': -1, 'cat-file': -2}.get(cmd[3])   # cat-file --batch ends with an LF of its own
+                if at and want in cmd[-1] + (kw.get('input') or b'').decode():
+                    b = bytearray(r.stdout)
+                    b[at] ^= 1
+                    r.stdout = bytes(b)
+                return r
+
+            with mock.patch.object(vp_releases.subprocess, 'run', one_wrong_byte):
+                with self.assertRaises(SystemExit) as e:
+                    vp_releases.table(self.repo)
+            for part in ('Release-1.1', path, blob):
+                self.assertIn(part, str(e.exception))
 
     def test_read_table_reads_six_and_five_columns(self):
         p = self.root / 'six.tsv'

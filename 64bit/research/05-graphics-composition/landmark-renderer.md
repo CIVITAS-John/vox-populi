@@ -633,7 +633,8 @@ composite ini.
 - Build 26577625 (n1): the 10 patterns matched from the local table (D202: addresses not quoted), the same node (list of
   6, channel 0), sweep, margin and counters as on 4390913; tour landmark misses 16, refused 0.
 - Arms logged LOUD still-camera bridges (a2 19, n1 17: absent instances drawn at a still camera, R3's counter as
-  designed; their cause is not read here).
+  designed; their cause is not read here; one cause, the instance stream outgrowing its copy in the sweep, is in
+  `06-tooling-and-workflows/live-options.md` 6.2, 2026-12-18).
 
 **The product layout on VP 5.5 [L, 2026-11-27 20:43-20:57 EST, impl-0792's successor, c5h-55-c (mods55, EXE 26577625)
 hidden, MC-B #19998].** Branch `task-0792-landmark-cull-box` with main d519d423a merged in (merge 9b439096b: clean, 0844's

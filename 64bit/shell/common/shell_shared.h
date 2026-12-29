@@ -99,6 +99,9 @@ enum VPShellCamStatus
 
 #define VPCAM_FLAG_PROJ_MISMATCH 1u   /* g_Proj differs from PerspectiveFovRH(fov, aspect, near, far) at GVS (info) */
 #define VPCAM_FLAG_TEST_CORRUPT 2u    /* camera_test=corrupt: view 0 shifted on purpose (negative test) */
+// Ticket 5819: the EXE ran no world update before this Present: a leader's screen. Its fights stand in such a frame, so the
+// server's stand too (route-s-outer-bound.md 15). Set by VPCamNoWorld only; an older composite never sets it.
+#define VPCAM_FLAG_NO_WORLD 4u
 
 #pragma pack(push, 8)
 struct VPShellCamera
@@ -164,6 +167,17 @@ static_assert(offsetof(VPShellCamera, sx) == 672, "layout");
 static_assert(offsetof(VPShellCamera, samplesX) == 692, "layout");
 static_assert(sizeof(VPShellCamera) == 708 + 4, "layout");
 static_assert(offsetof(VPShellCamera, heightmapAddr) == 700, "layout");
+#endif
+
+#ifdef __cplusplus
+// Ticket 5819, the composite, for a camera published at Present: whether the frame had no world update. The world update is the
+// only caller of UpdateViews in a game (game-core-thread.md), so with the hook on it since the Present before and its count
+// not moved there was none (ticket 5140's condition). Only with the map's own camera (status OK): the strategic view has no
+// UpdateViews either, and its fights play on (ticket 5806). A hook that is off or refused: never.
+static inline bool VPCamNoWorld(uint32_t status, bool hookOn, bool hookOnAtPrev, long uvCount, long uvCountAtPrev)
+{
+	return status == VPCAM_OK && hookOn && hookOnAtPrev && uvCount == uvCountAtPrev;
+}
 #endif
 
 // Camera block of a mapped section.
@@ -684,7 +698,10 @@ static_assert(sizeof(VPShellOverlaySlot) == 336, "layout");
 #define VPMODE_UNITS 0x1u       /* bit 0: the server draws the units: drop the EXE's pass-0 unit draws (epic 0040) */
 #define VPMODE_CITIES 0x2u      /* bit 1: reserved (0037): the server draws the cities */
 #define VPMODE_LANDMARKS 0x4u   /* bit 2: reserved (0037): the server draws the landmarks */
-#define VPMODE_PATHS 0x8u       /* bit 3: reserved (0300): the server draws the path models */
+/* bit 3: unused, never written (it was reserved for the path models, 0300). Every bit of this word says "drop the EXE's
+   draws of this kind in the compositor"; the arc and the path have no draws to drop there (their systems are held by the
+   EXE's view mask), so their state is in a block of its own: VPShellOverlay below (ticket 5729). */
+#define VPMODE_PATHS 0x8u
 /* bit 4 (ticket 4785, unit-combat-server.md 9 and 13): the server casts the units' shadows: drop the EXE's unit shadow-mask
    draws (pass 1) as well. Set by the server only together with VPMODE_UNITS and a working mask path; the compositor drops
    the mask pairs only while it latches both bits, and flags each shadow-tap slot copied under that latch
@@ -784,6 +801,49 @@ static_assert(offsetof(VPShellMode, passedSetUnitMask) == 68, "layout");
 static_assert(sizeof(VPShellMode) == 72, "layout");   // ticket 4785: was 64
 #endif
 #define VPSHELL_MODE(hdrPtr) ((VPShellMode*)((char*)(hdrPtr) + VPSHELL_MODE_OFFSET))
+
+// ---- Overlay readiness (ticket 5729; research/06-tooling-and-workflows/live-options.md 6.3) ----------------------------
+// "The server's pass for the ranged-attack arc / the move path's markers is ready to draw". It says nothing about who
+// draws: the proxy decides that (proxy_ui_bridge.h OverlayOwner) and hands an overlay to the server only while its bit is
+// set. The compositor neither reads nor writes this block.
+// Producer: the server's render thread (Scene::publishOverlays), single 32-bit stores: serverPid and generation before
+// bits; a bit is cleared in the step that releases its pass, between two frames. Consumer: the proxy on the EXE's main
+// thread; it takes the bits only while the process serverPid runs. VPSHELL_VERSION stays 3: a block of zeros (an older
+// server, or none yet) reads as "not ready", and the EXE draws. Added in unused, zero-filled bytes between the mode block
+// and the minimap block.
+#define VPSHELL_OVERLAY_OFFSET 592u
+#define VPOVL_ARC 0x1u
+#define VPOVL_PATH 0x2u
+// refused (ticket 5731, live-options.md 6.6): a live switch that the server refused before it drew a unit; the game goes on
+// as it was. One store, after <run folder>/live-refused.txt (the reason) is written; 0 when a server starts; a bit stays
+// until its process ends. Consumer: the proxy, which tells the player and sets the option back in the options file.
+#define VPREF_UNITS 0x1u   // [Renderer] ServerUnits = 1
+
+#pragma pack(push, 8)
+struct VPShellOverlay   // in the main section at VPSHELL_OVERLAY_OFFSET
+{
+	volatile uint32_t bits;         // VPOVL_* (the others are 0)
+	volatile uint32_t serverPid;    // the server that wrote it (0 = never written)
+	volatile uint32_t generation;   // + 1 each time the server made its passes (a start, a device made again, a live change)
+	volatile uint32_t changes;      // + 1 after every change of bits
+	volatile uint32_t losses;       // times a bit was cleared
+	volatile uint32_t drawn[2];     // frames the server drew with the arc [0], with the path [1] (the proxy's check that none was
+	                                // drawn while the EXE draws; a frame that was kept counts once)
+	volatile uint32_t refused;      // VPREF_* (was reserved, 0)
+};
+#pragma pack(pop)
+
+#ifdef __cplusplus
+static_assert(VPSHELL_MODE_OFFSET + sizeof(VPShellMode) <= VPSHELL_OVERLAY_OFFSET, "mode block overlaps the overlay block");
+static_assert(VPSHELL_OVERLAY_OFFSET + sizeof(VPShellOverlay) <= 640u /* VPSHELL_MINIMAP_OFFSET */, "overlay block overlaps the minimap block");
+static_assert(VPSHELL_OVERLAY_OFFSET % 8 == 0, "overlay block alignment");
+static_assert(offsetof(VPShellOverlay, serverPid) == 4, "layout");
+static_assert(offsetof(VPShellOverlay, generation) == 8, "layout");
+static_assert(offsetof(VPShellOverlay, drawn) == 20, "layout");
+static_assert(offsetof(VPShellOverlay, refused) == 28, "layout");
+static_assert(sizeof(VPShellOverlay) == 32, "layout");
+#endif
+#define VPSHELL_OVERLAY(hdrPtr) ((VPShellOverlay*)((char*)(hdrPtr) + VPSHELL_OVERLAY_OFFSET))
 
 // ---- Minimap texture broadcast (epic 0377, ticket 5200 R2; research/05-graphics-composition/minimap-server.md 1.5) ------
 // Producer: the proxy (proxy_ui_bridge_rt.cpp), on the EXE's main thread, at every Events.MinimapTextureBroadcastEvent

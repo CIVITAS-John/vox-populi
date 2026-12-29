@@ -261,7 +261,9 @@ struct VPFramePublish
 	uint32_t source;                // VPFramePubSource
 	int64_t frameId;                // F; equals VPShellCamera::frameStamp of the camera block written just before
 	int64_t publishQpc;             // QPC right after the camera block was written
-	int64_t deadlineQpc;            // publishQpc + boundUs: the composite will not wait for F past this (0: no wait)
+	int64_t deadlineQpc;            // publishQpc + boundUs: the composite will not wait for F past this (0: no wait). Ticket 5931:
+	                                // exact mode moves it later for the same F after a standstill (one interlocked 64-bit store,
+	                                // seq unchanged): read it again for every draw of F
 	uint32_t boundUs;               // the bound in force (0..VPFRAME_BOUND_US_MAX)
 	uint32_t lockstep;              // 1 = the composite waits for F at the insertion (up to deadlineQpc)
 	// ---- outside the seqlock: single aligned stores ----

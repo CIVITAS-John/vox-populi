@@ -377,6 +377,10 @@ def default_tools():
         'src_fingerprint': py + [str(REPO / 'tools/x64-dll/src_fingerprint.py')],
         'census': py + [str(REPO / 'tools/x64-dll/save-audit/save-width-census.py')],
         'test_proxy_rt': py + [str(REPO / 'proxy/tools/test_proxy_rt.py')],
+        'test_proxy_session': py + [str(REPO / 'proxy/tools/test_proxy_session.py')],   # 5797: stage proxysuites
+        'test_proxy_pack': py + [str(REPO / 'proxy/tools/test_proxy_pack.py')],
+        'test_vp_adapters': py + [str(REPO / 'proxy/tools/test_vp_adapters.py')],
+        'testrun': py + [str(REPO / 'tools/testrun/testrun.py')],
         'hutest': py + [str(REPO / 'proxy/tools/hutest/build_hutest.py')],
         'run_proxy_game': py + [str(REPO / 'proxy/tools/run_proxy_game.py')],
         'run_d10': py + [str(REPO / 'tools/d10/run_d10.py')],
@@ -1180,6 +1184,10 @@ def parse_args(argv):
                          'variant: the define on the DLL compile, -m43 names, the (3b) player DLL); recorded')
     ap.add_argument('--unvalidated-major-civs', action='store_true', default=None,
                     help='allow a --major-civs value other than 22 and 43 (2..62); recorded')
+    ap.add_argument('--release-mark', default=None, metavar='NAME',
+                    help='ticket 5829: the VP64 release this take is for (0.1b10): an x64 DLL built here carries "+vp64-NAME" '
+                         'in its version string (crash dumps, crashes.log, CustomMods.log, saves); an adopted DLL keeps the '
+                         'mark of the take that built it. tools/x64-dll/build.py\'s name rule; recorded')
     ap.add_argument('--for-owner', dest='for_owner', action='store_true', default=None,
                     help='a take for a build meant for the owner to play (D162, the owner 2026-11-16; issue 0436): the '
                          'validated tier is reached only when both HI release journeys passed on this build, product '
@@ -1232,6 +1240,7 @@ def build_config(a, work: Path):
         'scratch': str(a.scratch.resolve()) if a.scratch else rec.get('scratch'),
         'major_civs': pick('major_civs', a.major_civs, MAJOR_CIVS_DEFAULT),
         'unvalidated_major_civs': bool(pick('unvalidated_major_civs', a.unvalidated_major_civs, False)),
+        'release_mark': pick('release_mark', getattr(a, 'release_mark', None), None),   # ticket 5829
         'for_owner': bool(pick('for_owner', a.for_owner, rec.get('for_art', False))),   # for_art: before 0708
         'test_only': bool(pick('test_only', getattr(a, 'test_only', None), False)),       # ticket 0837
         'series': str(a.series.resolve()) if a.series else rec.get('series'),                    # issue 3509
@@ -1263,8 +1272,8 @@ def major_work_suffix(n) -> str:
     return '' if n is None or int(n) == MAJOR_CIVS_DEFAULT else f'-m{int(n)}'
 
 
-def _check_major(cfg):
-    """tools/x64-dll/build.py's check (22 and 43 validated, 2..62 with --unvalidated-major-civs); ArgError otherwise."""
+def _x64dll_build():
+    """tools/x64-dll/build.py by path, for its checks of --major-civs and --release-mark."""
     import importlib.util
     name = 'take_release_x64dll_build'
     if name not in sys.modules:
@@ -1272,10 +1281,26 @@ def _check_major(cfg):
         mod = importlib.util.module_from_spec(spec)
         sys.modules[name] = mod
         spec.loader.exec_module(mod)
-    xb = sys.modules[name]
+    return sys.modules[name]
+
+
+def _check_major(cfg):
+    """tools/x64-dll/build.py's check (22 and 43 validated, 2..62 with --unvalidated-major-civs); ArgError otherwise."""
+    xb = _x64dll_build()
     try:
         xb.check_major_civs(cfg['major_civs'], cfg['unvalidated_major_civs'])
     except xb.MajorCivsError as e:
+        raise ArgError(str(e))
+
+
+def check_release_mark(cfg):
+    """tools/x64-dll/build.py's check of the mark's name (ticket 5829); ArgError otherwise."""
+    if cfg.get('release_mark') is None:
+        return
+    xb = _x64dll_build()
+    try:
+        xb.check_release_mark(cfg['release_mark'])
+    except xb.ReleaseMarkError as e:
         raise ArgError(str(e))
 
 
@@ -1334,6 +1359,7 @@ def check_config(cfg, work: Path):
     if cfg.get('base_commit') and not COMMIT_RE.match(cfg['base_commit']):
         raise ArgError(f'--base-commit {cfg["base_commit"]!r}: 7-40 hex digits')
     _check_major(cfg)
+    check_release_mark(cfg)
 
 
 def _say_flush(line):

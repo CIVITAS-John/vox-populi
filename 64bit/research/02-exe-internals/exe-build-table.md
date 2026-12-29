@@ -1413,3 +1413,81 @@ followed by `R(pxr_want_force_resync)`, so one row checks both the site and the 
 `gen_table.py --identity` and the carry each: patterns 300 of 300 OK, symbols 462 of 462, unresolved 0, catalogue hash
 `a48955e649d081fe` (both tables written under `exe_tables`, nothing committed). The flag lies in `.data` beyond the
 section's raw data (zero-initialised) on both builds, so a fresh process starts with 0.
+
+## 20. The path's marker models (ticket 5803) [C, impl-5803, 2026-12-20, golden copies, workstation]
+
+Four proxy rows for the data write of `proxy/src/proxy_path_markers.h` (the behaviour is `arrows-and-movement-path.md` 2.5):
+
+| name | kind | anchor (4390913) | what it is |
+|---|---|---|---|
+| `pxp_path_system` | data | 0xDAB490 | the MovementPath system's object |
+| `pxp_marker_object` | code | 0x70BFA4 | the pre-pass takes a marker's model: index * 0x60, +0x940, the instance pointer at +0x958 |
+| `pxp_marker_draw` | code | 0x70C021 | the fields handed to the recorder: +0x48, +0x38, +0x30, +0x40, +0x50 |
+| `pxp_path_entry` | code | 0x74948B | the frame's test of view bit 0x800000, then the system's address |
+
+The three patterns stand in `proxy/src/proxy_path_markers.h` (listed in `exebuild/patterns.txt`); `pxp_path_entry` ends with
+`R(pxp_path_system)`, so it checks the address too. Each occurs once in `.text` of both builds. `gen_table.py --identity` and the
+carry to 26577625, written to a folder of the ticket's own: 548 of 548 symbols, 350 of 350 patterns, catalogue hash `86a622ed17d99212`. No value
+of that build is written here (D202).
+
+## 21. A server build without the tables: `--standalone-only` (ticket 5702, fork PR #105) [impl-5702, 2026-12-17]
+
+Contributed by a trusted outside author (D358) as fork PR #105 (one commit, +52/-17, 6 files), taken into this repository
+with the author's commit under the author's name and the author's GitHub noreply address (branch `task-5702b`,
+2026-12-20, commit a915bbb50, as 5771 did; corrected 2026-12-20: the first take on `task-5702` kept the private address
+the PR carries and is never merged). It answers the part of fork issue #104 that needs
+no EXE at all: a headless simulation build. The live single-EXE build is ticket 5703's design
+(`research/07-architecture-decisions/design-2026-12-17-single-exe-live-build.md`), not this.
+
+What it does [C, source read 2026-12-17]:
+- `server/build_server.py --standalone-only`: skips `emit_exe_tables` (no `tools/exebuild/emit_header.py`, so the setting
+  `exe_tables` is not read), compiles every unit with `exebuild/include` and `/DVP_STANDALONE_ONLY` instead of
+  `<out>/gen-exebuild` and `/DVP_REQUIRE_EXE_TABLES`, passes `--standalone-only` to `render/build.py`, and skips the proxy
+  as `--no-proxy` does. Without `VP_REQUIRE_EXE_TABLES`, `srv_liveterrain_exefield.cpp` compiles its existing
+  "built without the EXE build table" variant that refuses every EXE (13.4).
+- `render/build.py --standalone-only`: no header emit; CMake option `C5R_STANDALONE_ONLY` defines `VP_STANDALONE_ONLY` on
+  c5render and leaves the generated folder off its include path. `shadersection.cpp` then includes only
+  `vp_exe_build.h` and `createSiteArray()` returns an empty array (no create sites on any build). It is the only render
+  source that needs the generated header (grep of `render/src`, `render/tests`, `render/tools`), so the render tests
+  also compile in this mode, but every create-site check would see no rows: the mode is for the c5render library only.
+- `server/src/srv_main.cpp`: with `VP_STANDALONE_ONLY`, `--remote` is refused right after the argument scan, before any
+  configuration is loaded: one stderr line `server: this standalone-only build does not support --remote`, exit 1.
+- The default build and `--no-proxy` are unchanged and still need the tables.
+
+Normal build unchanged [C, offline, 2026-12-17]: `server/evidence/5702/argcheck.py` loads `build_server.py` of main
+(21e05c713) and of the branch from `git archive`s and compares the render units' compile arguments (release and debug)
+and `exebuild_includes()`: equal; with `standalone=True` they differ only by `/DVP_STANDALONE_ONLY` for
+`/DVP_REQUIRE_EXE_TABLES` and the missing `/I<out>/gen-exebuild` (`argcheck-2026-12-17.txt`). The server's own compile
+arguments are built by the same `exebuild_includes()`; `render/build.py`'s normal configure gains only
+`-DC5R_STANDALONE_ONLY=0`, and c5render's include order (exebuild/include, then the generated folder) is kept. Re-run
+2026-12-20 on main 1ca909c35 against task-5702b: the same five lines (`argcheck-2026-12-20.txt`).
+
+Live builds [pending, 2026-12-17]: the three builds (main and branch normal from archives with one `--repo-commit` for a
+byte comparison; the branch `--standalone-only` from a clean worktree with `C5_EXE_TABLES` pointed at a missing folder),
+the negative normal build without tables, the refusal run and the render shader tests are in
+`server/evidence/5702/gap_5702.sh`. Inputs since 2026-12-20: the lock's source e90b3913f (plain copy, fingerprint
+matches `deps/dll.lock`) with `--deps F:/c5-64bit-work/keep/pin-b44ba16e5-release-pgo` (no deps folder of e90b3913f was
+kept; build_server does not compare the deps' `src_commit` with `--src`, and every arm uses the same pair).
+
+Live builds [L, 2026-12-20 07:38-08:12 EST, workstation, one GAP under desk override #52929, release, `--jobs 4`; main
+1ca909c35 against task-5702b ea56c8d5b; `server/evidence/5702/gap-2026-12-20.txt`, `same-path-2026-12-20.txt`]:
+- `--standalone-only` from the clean worktree (0 changed files) with `C5_EXE_TABLES` at a folder that does not exist:
+  `build_server: OK in 184 s`; no `gen-exebuild` in `<out>` or `<out>/render`, `<out>/proxy/bin` empty (proxy skipped);
+  13 files in `<out>/bin`, 10 of them byte-equal to the normal build's (the DLL and its libraries, civ5save): only
+  VP64Server.exe/.pdb and build.json differ.
+- The same normal build with the same missing tables: `build_server: FAILED: the EXE address header ... no address table
+  for build 4390913`, exit 1, so the standalone build really ran without tables.
+- `VP64Server.exe --remote --section x --config <missing>`: the standalone build exits 1 with the one stderr line
+  `server: this standalone-only build does not support --remote`; the normal build exits 1 with its two usage lines.
+- Normal builds unchanged: main and branch from two archive folders (OK in 248 s and 294 s) differ in VP64Server.exe and
+  vp64helper.exe, but only by the source path: clang-cl hashes the source file's path into anonymous-namespace names
+  (`?A0x...` in RTTI strings of c5render's units: unitanim, bake, units, c5m; render/build.py's CMake build has no path
+  mapping, unlike the server's own units, issue 0115), and lld's PDB GUID and `/Brepro` time stamp follow
+  (`bdiff-2026-12-20.txt`, `server/evidence/5702/bdiff.py`). Built at ONE path (`gap_5702.sh same`; main twice: the same
+  VP64Server.exe hash both times, so the build is deterministic): every file of `bin` and `proxy/bin` equal except
+  VP64Server.exe/.pdb, whose exe differs in 20 bytes, all of them the PE time stamp and the debug directory's PDB GUID;
+  of the server's objects only srv_main.obj differs (its 7 added lines move the debug line numbers). Code and data equal.
+- Render tests: `c5r_test_launcher` and `c5r_shaders_test` (ctest) from main's archive and from the branch: built and
+  passed on both (1 of 1, 0.97 s and 1.03 s).
+Trap met on the way [L]: a bash script edited while bash runs it continues at the old byte offset of the new text (here
+it started the new `same` phase mid-way; stopped and run again from a copy). Run long GAP scripts from a copy.
