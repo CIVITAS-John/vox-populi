@@ -57,14 +57,19 @@ bool RingSource::open(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t
 		m_log("ring source: no ID3D11Device5/ID3D11DeviceContext4 (hr 0x%08lX): CPU sync requested", (unsigned long)qi);
 		if (m_cfgSync == VPSYNC_FENCE) { m_localWhy = VPSYNCW_EXE_NO_CTX4; m_localCode = (uint32_t)qi; }
 	}
-	if (m_wantSync == VPSYNC_FENCE && ring::UnderWine())
+	m_wantSync = m_cfgSync;
+	if (m_cfgSync == VPSYNC_FENCE && ring::UnderWine())
 	{
-		// Wine (Proton 11 and before) cannot import a fence another process shared: OpenSharedFence ends the EXE inside
-		// vkImportSemaphoreWin32HandleKHR ("d3d12 fence from other process"), so this cannot be tried and caught
-		m_wantSync = VPSYNC_CPU;
-		m_log("ring source: running under Wine: CPU sync requested (Wine cannot open a fence shared by another process)");
+		// Proton 11 and earlier can terminate the EXE inside vkImportSemaphoreWin32HandleKHR.
+		// Only a launcher with a known working cross-process fence implementation may opt in.
+		wchar_t optIn[2];
+		if (GetEnvironmentVariableW(L"VPSHELL_WINE_SHARED_FENCE", optIn, _countof(optIn)) != 1 || optIn[0] != L'1')
+		{
+			m_wantSync = VPSYNC_CPU;
+			if (!m_localWhy) m_localWhy = VPSYNCW_EXE_WINE;
+			m_log("ring source: running under Wine: CPU sync requested (shared fences disabled by default)");
+		}
 	}
-	if (m_cfgSync == VPSYNC_FENCE && ring::UnderWine() && !m_localWhy) m_localWhy = VPSYNCW_EXE_WINE;
 	IDXGIDevice* xd = nullptr; IDXGIAdapter* ad = nullptr;
 	if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&xd)) && SUCCEEDED(xd->GetAdapter(&ad)))
 	{
