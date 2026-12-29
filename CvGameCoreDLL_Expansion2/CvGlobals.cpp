@@ -3525,7 +3525,8 @@ static LONG CALLBACK StackOverflowHandler(EXCEPTION_POINTERS* pep)
 
 static void InstallStackOverflowHandler()
 {
-	if (g_pStackOverflowHandler)
+	// A thread that RemoveStackOverflowHandler gave up on still uses the events below
+	if (g_pStackOverflowHandler || g_hStackOverflowThread)
 		return;
 	g_lStackOverflowQuit = 0;
 	g_hStackOverflowRequest = CreateEvent(NULL, TRUE, FALSE, NULL);
@@ -3548,7 +3549,13 @@ static void RemoveStackOverflowHandler()
 	{
 		InterlockedExchange(&g_lStackOverflowQuit, 1);
 		SetEvent(g_hStackOverflowRequest);
-		WaitForSingleObject(g_hStackOverflowThread, 5000);
+		if (WaitForSingleObject(g_hStackOverflowThread, 5000) != WAIT_OBJECT_0)
+		{
+			// The thread still runs this DLL's code: keep the DLL loaded, and the handles the thread uses open
+			HMODULE hSelf = NULL;
+			GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCSTR)&StackOverflowReportThread, &hSelf);
+			return;
+		}
 		CloseHandle(g_hStackOverflowThread);
 		g_hStackOverflowThread = NULL;
 	}
