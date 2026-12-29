@@ -181,7 +181,8 @@ def test_feed_changed_plots_rebake_their_tiles(rig, field):
     change of an improvement, of a terrain type) passes. The synthetic map is 6 plots wide and 2 rows high without its
     margins: plots 0..11 lie on the map, 12..19 are counted and ignored by the residency."""
     rig.sec.write_camera(fx.synth_camera(frame=1))
-    rig.tap(load_seq=1)
+    # ticket 5850: a wrapping map's field (the 6-wide synthetic field has no margin columns; one that does not wrap has 4)
+    rig.tap(load_seq=1, payload=fx.c5hf(fx.synth_field(), flags=1))
     # ticket 0496: the run ends once the residency has taken both rounds and re-baked what they raised (was a fixed 6 s)
     p = rig.start_until(feed_plots=20, feed_delay_ms=1500, render_tiles="bake", render_baker="standin",
                         extra=["--feed-rounds", "2", "--feed-field", field])
@@ -573,7 +574,8 @@ def test_table_after_the_field_takes_the_styles_without_plot_changes(rig):
     map's size (6 x 2 plots, every plot America) and no plot patch: the residency takes it at the next drain, the tiles are
     restyled once (America tiles, the raised tiles counted once and not again), plots_changed stays 0."""
     rig.sec.write_camera(fx.synth_camera(frame=1))
-    rig.tap(load_seq=1)
+    # ticket 5850: a wrapping map's field (the 6-wide synthetic field has no margin columns; one that does not wrap has 4)
+    rig.tap(load_seq=1, payload=fx.c5hf(fx.synth_field(), flags=1))
     # ticket 0496: the run ends one per-second line after the second camera burst (was a fixed 6 s); mid is a line written
     # after the intake and the first burst
     p = rig.start_until(feed_plots=1, feed_delay_ms=1500, render_tiles="bake", render_baker="standin",
@@ -608,7 +610,8 @@ def test_table_before_the_field_unchanged(rig):
     p = rig.start_until(feed_plots=1, render_tiles="bake", render_baker="standin",   # ticket 0496: was a fixed 6 s
                         extra=["--feed-rounds", "0", "--feed-table", "6x2", "--feed-art", "4"])
     rig.wait_stdout(r"result: snapshot 6x2 art 4 taken", p=p)
-    rig.tap(load_seq=1)
+    # ticket 5850: a wrapping map's field (the 6-wide synthetic field has no margin columns; one that does not wrap has 4)
+    rig.tap(load_seq=1, payload=fx.c5hf(fx.synth_field(), flags=1))
     rig.wait_log(r"tile styles of load seq 1: art types 6x2 from the feed's table \(table generation 1\), tiles Generic \d+ "
                  r"America 0 Asia 0 Africa 0 Europe [1-9]", p=p)
     cameras(rig, 2, 100, hz=40)

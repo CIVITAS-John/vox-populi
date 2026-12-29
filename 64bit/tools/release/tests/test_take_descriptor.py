@@ -22,18 +22,24 @@ import descriptor  # noqa: E402
 import export_fixture as xf  # noqa: E402  (ticket 0857: the example descriptor in an export)
 import test_take_release as T  # noqa: E402  (its Fixture and write_desc only; its test classes are not imported)
 
-# The set beta 4 (cand6) and beta 5's re-take (0759) shipped; release-builds.md section 9 lists each key's decision.
+# The set beta 4 (cand6) and beta 5's re-take (0759) shipped, with the Memory and Extras sections beta 8's take added
+# (5381, ca856e5fa, 2026-12-10); release-builds.md section 9 lists each key's decision. Ticket 5700: this test kept
+# beta 5's set after 5381 and failed on main from then on.
 SHIPPED = {
     'Renderer': {'ServerUnits': 1, 'ServerCombat': 1, 'ServerCities': 1, 'ServerLandmarks': 1, 'ServerFarmFields': 1,
                  'ServerArc': 0, 'ServerPath': 0},
     'Performance': {'AiUpdateTickMs': 0, 'AiSkipVisualDrain': 1, 'AiDrainUnordered': 1, 'HiddenEmbarks': 1,
                     'GameEventsOneCrossing': 0},
+    'Memory': {'FreeTerrainReserve': 1},
+    'Extras': {'FixUnitPlacement': 1, 'AirRebaseFlight': 0, 'AirAnimationMaxSeconds': 0, 'AirInterceptPatrol': 4},
 }
+SHIPPED_OFFERS = {'Extras': {'AirAnimationMaxSeconds': 3}}   # ticket 5388 (D392): the installer's offer, i3 only
 
 
 def thin(path, **over):
-    """A Release-9.9.9 descriptor from Release-5.4.8.json without shell_config and options (beta 5's first take)."""
-    return T.write_desc(path, shell_config=None, options=None, **over)
+    """A Release-9.9.9 descriptor from Release-5.4.8.json without shell_config and options (beta 5's first take), and
+    without option_offers (5388: i3 only; the descriptor check refuses offers on a thin descriptor, ticket 5700)."""
+    return T.write_desc(path, shell_config=None, options=None, option_offers=None, **over)
 
 
 class RepositoryDescriptors(unittest.TestCase):
@@ -46,6 +52,7 @@ class RepositoryDescriptors(unittest.TestCase):
                 d = descriptor.load(tag)
                 self.assertEqual(d.shell_config, 'i3')
                 self.assertEqual(d.options, SHIPPED)
+                self.assertEqual(d.option_offers, SHIPPED_OFFERS)
                 self.assertEqual(tr.player_descriptor_missing(d), [])
 
     def test_current_release_is_one_of_them(self):
@@ -55,6 +62,8 @@ class RepositoryDescriptors(unittest.TestCase):
 class Missing(unittest.TestCase):
     def parse(self, **over):
         raw = xf.descriptor_raw('Release-5.5')
+        if over.get('shell_config', 'i3') != 'i3':
+            raw.pop('option_offers', None)   # 5388: offers only with i3 (ticket 5700: stale since 5381 added them)
         for k, v in over.items():
             if v is None:
                 raw.pop(k, None)

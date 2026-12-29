@@ -63,6 +63,11 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   Use a decimal version and a nonempty name. These entries describe the database; they do not activate mods.
   With no entries the list is empty. A native load keeps the saved list, even if empty.
   `run_server.py` supplies the release descriptor's mods by default when available; `--save-mods none` omits them.
+  A bad `save_mod` line ends the server at its configuration (exit 1, `invalid save_mod: expected GUID|version|name`).
+  A server built before ticket 5709 ignores `save_mod` and writes an empty list: when `server/tools/civ5save.py` is
+  present (it is not exported), `run_server.py` still fills an empty list of a new game's `--save-at-start` /
+  `--save-out` save after the run (0303's fill, only the header's mod block changes), and prints `header mods: same`
+  for a server that wrote them itself; exit code 5 when such a header cannot be read.
   Test: `server/tests/tools/test_save_mods.py` (hermetic; live with `C5_SERVER_BIN`).
 
 - For an externally controlled standalone game, set `managed_shutdown=1` in `server.cfg`.
@@ -78,18 +83,28 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   The Python launcher's separate process timeout still applies. For a short controller check, add
   `--start-paused --lua-probe server/tests/managed.lua --turns 3 --turn-timeout-seconds 60`
   to a new game run. Expect a requested close on turn 1.
+  An error in `StandalonePoll` ends the run as failed (exit 2, no final save). A paused game without a `StandalonePoll`
+  (a probe file with an error, for example) also fails at once; without one, a victory ends the run as usual. A requested
+  close reports `result: closed` with exit 0 and still writes `--save-out`. `turn-times.tsv` includes the held time.
+  Test: `server/tests/tools/test_managed.py` (hermetic; live with `C5_SERVER_BIN`).
+  In Vox Deorum the default poll is always present, so a probe file with an error leaves the game paused under bridge
+  control, and a victory waits for the bridge to close the game. The cases without a poll need a DLL without
+  `Game.PollConnection` or a probe that sets `StandalonePoll = nil`.
 
 - SPEC: the civ5-headless spec format (`map.script`, `map.size`, `speed`, `era`, `difficulty`, `majors`, `cityStates`,
   `slots`, `gameOptions`, `victories`, `maxTurns`, `seeds`); names are resolved against the database. Fixed seeds only.
+  For new games, omit `victories` to enable all victories, list only the ones to enable, or use `[]` to disable them
+  all. In `server.cfg`, the list uses comma-separated database IDs: `victories=2` enables only ID 2 and
+  `victories=` enables none. The server logs and ignores invalid IDs.
   The specs the server is tested with are kept in `server/specs/` (issue 2007): `continents-tiny-fixed-seed.json`
   (Tiny Continents, seeds 30017/40017) and `continents-standard-fixed-seed.json` (Standard Continents 80x52, seeds
   1001/2002); they carry the same fields as civ5-headless `examples\specs\` files of the same names, so the 32-bit
   reference runs use the same game. Example: `python server/run_server.py server/specs/continents-tiny-fixed-seed.json
   --turns 50 --run <run dir> --bin <dir>/bin`.
-- Defaults: the game folder is the toolkit copy (`...\headless_data\game\VP_MODPACK_5_4_8_NEUTRALS\Sid Meier's
-  Civilization V`), read in place and never written; the database is
-  `%TEMP%\claude\cv64-deps\testdb\vp548-cdrift-Civ5DebugDatabase.db` (VP 5.4.8, `SQLITE_LOGGING` = 1), copied into the
-  run folder.
+- Defaults (issue 3501): the game folder and the database are the release descriptor's (`tools/release/releases/<tag>.json`,
+  `game_dir` and `test_db`); the game folder is read in place and never written, the database is copied into the run
+  folder. (Corrected 2026-12-21, ticket 5907; replaced: the toolkit copy `VP_MODPACK_5_4_8_NEUTRALS` and the database copy
+  `%TEMP%\claude\cv64-deps\testdb\vp548-cdrift-Civ5DebugDatabase.db`, which no longer exists.)
 - Localization (issue 1704): at boot, before the DLL's `Init` (as the EXE), the server opens a read-only run copy
   (`db\Localization-Merged.db`) of `--loc-db` (default: civ5-headless
   `pinned\vp-modpack-5.4.8-cdrift\Localization-Merged.db`, the set the 32-bit reference runs used) and calls
@@ -109,13 +124,22 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   whether the server serves it (audit: `research/03-dll-engine-boundary/server-host.md` section 11).
 - Net loopback: every `send*` the DLL calls that has a `Response*` is queued and delivered after the current
   top-level call (section 11 of `server-host.md` has the list); a sender without a player argument is the active player.
+- A save of the run's last turn (`--save-out`, or a rotating autosave of it) is made after the autoplay has ended: player 0
+  is a human again, and played on it can part from the game that ran through. `--save-continuable` (`save_continuable=1` in
+  `server.cfg`) keeps the autoplay on through the last turn and runs no idle updates, so the save plays on as the game
+  would have. Pass it whenever the save is to be played on. Without it
+  everything stays as it was (the end state is the 32-bit host's) and `run_server.py` prints a note after `--save-out`; with it
+  the end state of the run changes, so compare such a run only with runs that have it too.
 - Direct runs have no autosaves by default. Add `--autosave-dir saves --autosave-prefix Game42 --autosave-interval 2
   --autosave-keep 2` to write `Game42-1.Civ5Save` at turn 2, `Game42-2.Civ5Save` at turn 4 and replace slot 1 at
   turn 6. Loading a save continues the rotation by game turn. Reserve a unique prefix per game in a shared folder.
   The server closes each temporary file before replacing the slot, writes no raw parts and never scans or deletes
   other saves. Write failures produce a warning and play continues. The server writes `Game42-Victory.Civ5Save` separately when the game ends, unless given `--no-autosave-victory`.
   In `server.cfg`, set `autosave_dir` to enable this. Defaults: `autosave_prefix=AutoSave`, `autosave_interval=1`
-  (0 for victory only), `autosave_keep=5`, `autosave_victory=1`. The parent directory must exist. Test with
+  (0 for victory only), `autosave_keep=5`, `autosave_victory=1`. The parent directory must exist. `run_server.py` refuses an `--autosave-dir` inside `--run`,
+  which it empties at every start. A slot that is read-only or open in another program keeps its old save, and the new
+  one stays beside it as `NAME.Civ5Save.tmp` until the next save of that slot; a killed server can leave such a file too.
+  The time a save takes counts for the next turn in `turn-times.tsv`. Test with
   `python -I server/tests/tools/test_autosaves.py` and `C5_SERVER_BIN` set to the server's bin folder.
 - The run folder gets `server.cfg`, `server.log`, `server-report.txt` (phases, result, every engine method the DLL
   called and whether the server or a generated zero stub answered), `turn-times.tsv`, `t000-summary.txt`,

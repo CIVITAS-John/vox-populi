@@ -114,14 +114,23 @@ struct Fight
 	bool endPassed;       // 4740: the server's fight end passed to the hold (R8, once); the watchdog does not set it
 	uint32_t owner, fightSeq;
 	DWORD lastMs;         // the newest record of this fight (live), or its end (ended)
+	ProxyFightBounds::Mark heard;   // 5798: ... on the watchdog's clocks (live)
 };
 Fight g_fights[kMaxFights];
 
 void* g_section = NULL;
+ProxyFightBounds::Clocks g_clocks = {false, 0, 0, 0, 0, false, 0, 0};   // 5798: one tick per Step
 uint32_t g_readerPid = 0;
 Audio g_audio;
 VPTrigCursor g_cursor;
 int g_script[VPTRIG_NAME_CAPACITY];   // name index -> script index; -2 = not resolved yet, -1 = unknown
+
+void Heard(Fight& f, DWORD now)
+{
+	if (f.ended) return;
+	f.lastMs = now;
+	f.heard = g_clocks.At(now);
+}
 
 bool SameFight(uint32_t o1, uint32_t s1, uint32_t o2, uint32_t s2)
 {
@@ -161,7 +170,7 @@ Fight* TouchFight(uint32_t owner, uint32_t fightSeq, DWORD now)
 		f->owner = owner;
 		f->fightSeq = fightSeq;
 	}
-	if (!f->ended) f->lastMs = now;
+	Heard(*f, now);
 	return f;
 }
 
@@ -329,7 +338,7 @@ void DoStop(const VPTrigRecord& r, DWORD now)
 {
 	++g_n.stopRecords;
 	if (Fight* f = FindFight(r.owner, r.fightSeq))
-		if (!f->ended) f->lastMs = now;
+		Heard(*f, now);
 	for (int i = 0; i < kMaxSounds; ++i)
 		if (g_sounds[i].used && g_sounds[i].handle == r.handle && r.handle != 0) StopNow(g_sounds[i], g_n.stRecord);
 }
@@ -365,7 +374,7 @@ void DoOwnerEnd(const VPTrigRecord& r, DWORD now)
 	if (r.reason == VPTRIG_END_CLIP_ENDED)
 	{
 		if (Fight* f = FindFight(r.owner, r.fightSeq))
-			if (!f->ended) f->lastMs = now;
+			Heard(*f, now);
 		for (int i = 0; i < kMaxSounds; ++i)
 		{
 			Sound& s = g_sounds[i];
@@ -387,7 +396,7 @@ void Housekeep(DWORD now)
 	for (int i = 0; i < kMaxFights; ++i)
 	{
 		Fight& f = g_fights[i];
-		if (!f.used || f.ended || !Elapsed(f.lastMs, now, kSilentMs)) continue;
+		if (!f.used || f.ended || !g_clocks.Past(f.heard)) continue;
 		long before = g_n.stWatchdog;
 		for (int k = 0; k < kMaxSounds; ++k)
 			if (g_sounds[k].used && SameFight(g_sounds[k].owner, g_sounds[k].fightSeq, f.owner, f.fightSeq))
@@ -395,7 +404,7 @@ void Housekeep(DWORD now)
 		f.ended = true;
 		f.lastMs = now;
 		Log(true, "LOUD: sound exec: fight %lu (seq %lu) sent nothing for %lu ms: its sounds are stopped (%ld) by the "
-		    "watchdog", (unsigned long)f.owner, (unsigned long)f.fightSeq, (unsigned long)kSilentMs,
+		    "watchdog", (unsigned long)f.owner, (unsigned long)f.fightSeq, (unsigned long)g_clocks.RunSince(f.heard),
 		    g_n.stWatchdog - before);
 	}
 	for (int k = 0; k < kSweepPerStep && g_live > 0; ++k)
@@ -413,7 +422,7 @@ void Housekeep(DWORD now)
 	for (int i = 0; i < kMaxFights; ++i)
 	{
 		Fight& f = g_fights[i];
-		if (!f.used || !f.ended || !Elapsed(f.lastMs, now, kSilentMs)) continue;
+		if (!f.used || !f.ended || !Elapsed(f.lastMs, now, kEndedForgetMs)) continue;
 		bool any = false;
 		for (int k = 0; k < kMaxSounds && !any; ++k)
 			any = g_sounds[k].used && SameFight(g_sounds[k].owner, g_sounds[k].fightSeq, f.owner, f.fightSeq);
@@ -445,6 +454,7 @@ bool Attach(void* section, uint32_t readerPid, const Audio& audio)
 	g_cursor.next = 1;
 	g_cursor.generation = 0;
 	g_cursor.lost = 0;
+	g_clocks.Reset();
 	ClearStarted();   // 4783
 	for (int i = 0; i < (int)VPTRIG_NAME_CAPACITY; ++i) g_script[i] = -2;
 	VPTrigPublishReader(g_section, g_cursor, g_readerPid);
@@ -473,6 +483,7 @@ void Step(int64_t frameShown)
 {
 	if (!g_section) return;
 	const DWORD now = Now();
+	g_clocks.Tick(now, VPTrigFightTime(g_section), VPTrigStandTime(g_section));   // 5798, 5819
 	int done = 0;
 	VPTrigRecord r;
 	while (frameShown >= 0 && done < kMaxRecordsPerStep)
@@ -511,6 +522,13 @@ void Step(int64_t frameShown)
 	}
 	Housekeep(now);
 	VPTrigPublishReader(g_section, g_cursor, g_readerPid);
+}
+
+void EndLostFight(uint32_t eventId)
+{
+	if (!g_section || eventId == 0) return;   // 0 names no fight (R7)
+	Fight* f = FindFight(eventId, 0);         // a known event id names the fight alone (SameFight)
+	if (f && !f->ended) EndFight(*f, Now(), g_n.stWatchdog);
 }
 
 void CountersLine(char* out, size_t cap)
@@ -801,6 +819,9 @@ HMODULE SelfModule()
 	return self;
 }
 
+// One line of the report's tail in vpproxy.log (the sink of ProxyReport::ReportNonFatal).
+void ReportLog(const char* line) { ProxyRtInt::Log("%s", line); }
+
 // The D118 report of the non-fatal stage "sound-exec" and the helper's popup, on a thread of its own (4773's form).
 DWORD WINAPI ReportThread(LPVOID)
 {
@@ -827,21 +848,9 @@ DWORD WINAPI ReportThread(LPVOID)
 	in.hashes.push_back(h);
 	if (!s.logPath.empty()) in.tails.push_back(s.logPath);
 	if (s.iniFound) in.copies.push_back(s.iniPath);
-	std::wstring root, dir;
-	std::vector<std::string> lines;
-	if (!ProxyReport::Root(&root))
-		lines.push_back("report: FAILED: the Documents folder could not be found; no report");
-	else
-		ProxyReport::Write(in, root, &dir, &lines);
-	for (size_t i = 0; i < lines.size(); ++i) ProxyRtInt::Log("sound exec: %s", lines[i].c_str());
-	if (dir.empty()) dir = root;
-	std::string helperLine;
-	const bool started = ProxySession::StartHelper(ProxySession::Widen(s.proxyDir), L"popup", dir,
-	                                               s.iniFound ? ProxySession::Widen(s.iniPath) : std::wstring(),
-	                                               &helperLine);
-	ProxyRtInt::Log("sound exec: %s%s; the game goes on (non-fatal)", started ? "" : "the popup FAILED to start: ",
-	                ProxyReport::Scrub(helperLine).c_str());
-	ProxyRtInt::LogFlush();
+	// Ticket 5510: the shared tail (proxy_report.h ReportNonFatal, ticket 5414); the inline form's lines, order and flush.
+	const ProxyReport::NonFatalSink sink = {"sound exec", "the popup FAILED to start: ", ReportLog, ProxyRtInt::LogFlush, NULL};
+	ProxyReport::ReportNonFatal(in, s.proxyDir, s.iniFound ? s.iniPath : std::string(), sink);
 	return 0;
 }
 
@@ -935,8 +944,7 @@ int64_t FrameShown()
 		if ((s1 & 1) == 0 && s1 != 0 && pb->seq == s1) published = f;
 	}
 	const int64_t latest = VPTrigLoad64(&VPFRAME_RING(g_frameView)->latestFrameId);
-	if (published < 0) return latest > 0 ? latest : -1;
-	return latest < published ? latest : published;
+	return VPTrigFrameShown(g_trigView, published, latest);   // 5806: or a frame closed without a picture (R12)
 }
 }  // namespace
 
@@ -964,6 +972,25 @@ bool SetServerFights(bool on)
 	    why);
 	InterlockedExchange(&g_want, 1);
 	return true;
+}
+
+// Ticket 5778: the hold's reader (ProxyCombatHold::SetEndsReader): what waits in the stream is read before a bound of the
+// hold is judged. The same step as this frame's own, which then finds the stream read; nothing while not attached.
+static void ReadWaiting()
+{
+	if (g_want != 0 && Attached()) Step(FrameShown());
+}
+
+// Ticket 5798: the server's fight clock for the hold's bounds.
+static int64_t FightTime()
+{
+	return Attached() ? VPTrigFightTime(g_section) : -1;
+}
+
+// Ticket 5819: the time its fights stood behind a leader's screen, for the same bounds.
+static int64_t StandTime()
+{
+	return Attached() ? VPTrigStandTime(g_section) : 0;
 }
 
 void FrameHook()
@@ -1005,6 +1032,9 @@ void Init(void (*existingFrameHook)())
 	g_prevHook = existingFrameHook;
 	SetSinks(GlueLog, ProxyCombatHold::OwnerEnd, NULL);
 	SetFightStartSink(ProxyCombatHold::FightStarted);   // 4783: the hold's watchdog from the server's start of each fight
+	ProxyCombatHold::SetEndsReader(ReadWaiting);        // 5778: the waiting ends are read before a bound is judged
+	ProxyCombatHold::SetFightTime(FightTime);           // 5798
+	ProxyCombatHold::SetStandTime(StandTime);           // 5819
 	// TEST ONLY (ticket 4723, until 4782/4795 call SetServerFights): VP64_TEST_SOUND_EXEC=1 in the EXE's process arms the
 	// executor at the boot as route S would. Never set by the product or the installer.
 	char v[8] = "";

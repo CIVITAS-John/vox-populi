@@ -1260,6 +1260,112 @@ size_t textureNames(const LayerTables& t) {
 }
 }  // namespace
 
+// Ticket 6014: the near bakes' post step by part ("pipeline post split 1s:"). Only a bake with a near pair is counted; the
+// line is written by the first bake that starts a second after the first counted one, whatever its kind, and starts the
+// next line empty; a failed near bake is not counted; the parts add up to the step the pipeline's own clock reads (limit,
+// fixed 2026-12-23 before any run: rest at most 0.02 ms a bake, mean of the line); the caches are the same bytes as without
+// a near pair.
+C5R_TEST(game_post_split_line_of_the_near_bakes) {
+    Game game;
+    if (!game.ok) return;
+    Device d;
+    LogSink sink;
+    PipelineConfig cfg;
+    cfg.fs = &game.fs;
+    cfg.exe = &game.exe;
+    cfg.log = &LogSink::fn;
+    cfg.logUser = &sink;
+    cfg.slowBakeMs = 1e9;
+    cfg.firstUseLogs = 0;
+    PipelineBaker b(cfg);
+    CHECK_OK(b.init(d.dev, d.ctx));
+    heightfield::HeightGrid g = twoMaterialGrid();
+    MapInputs mi;
+    mi.grid = &g;
+    mi.tables = &game.tables;
+    CHECK_OK(b.setMap(mi));
+    ID3D11Texture2D* pair[2] = {nullptr, nullptr};
+    for (ID3D11Texture2D*& t : pair) CHECK_OK(createNearCache(d.dev, 512, &t));
+    decal::DecalSet set;
+    set.worldRect[2] = static_cast<float>(g.samplesX);
+    set.worldRect[3] = static_cast<float>(g.samplesY);
+    quadDecal(set, 70, 70, 120, 110, 0);   // tile (1, 1)
+    decal::buildIndex(set);
+    const decal::TileDecalList mine = decal::decalsForTile(set, 64, 64);
+    CHECK_EQ(mine.indices.size(), size_t(1));
+    PipelineBaker::Overrides ov;
+    ov.needSecond = 1;
+    BakeRequest plain;
+    plain.tile.x = plain.tile.y = 1;
+    plain.sizeClass = 256;
+    BakeRequest nearReq = plain;
+    nearReq.nearCache[0] = pair[0];
+    nearReq.nearCache[1] = pair[1];
+    auto bake = [&](const BakeRequest& r, std::vector<uint8_t>* t0) {
+        BakedTile o;
+        const Status st = b.bakeWith(r, ov, o);
+        if (t0) CHECK(readBc1(d.dev, d.ctx, o.t0, *t0));
+        if (o.t0) o.t0->Release();
+        if (o.t8) o.t8->Release();
+        return st;
+    };
+    std::vector<uint8_t> a0, a1;
+    CHECK_OK(bake(plain, &a0));
+    Sleep(1100);
+    CHECK_OK(bake(plain, nullptr));
+    CHECK_EQ(sink.count("pipeline post split 1s:"), size_t(0));   // no near bake: no line
+    CHECK_OK(bake(nearReq, &a1));
+    CHECK(!a0.empty() && a0 == a1);
+    double post = b.lastSteps().postMs, sum = b.lastSteps().post.sum();
+    CHECK(b.lastSteps().post.nearMs > 0 && b.lastSteps().post.decalsMs == 0);
+    CHECK(sum > 0 && sum <= post);
+    BakeRequest withDecal = nearReq;
+    withDecal.decals = &mine;
+    CHECK_OK(bake(withDecal, nullptr));
+    CHECK(b.lastSteps().post.decalsMs > 0 && b.lastSteps().post.mipsMs > 0);
+    post += b.lastSteps().postMs;
+    sum += b.lastSteps().post.sum();
+    BakeRequest bad = nearReq;
+    bad.nearCache[1] = pair[0];
+    CHECK_ERR(bake(bad, nullptr), Err::BadLayout);
+    Sleep(1100);
+    CHECK_EQ(sink.count("pipeline post split 1s:"), size_t(0));   // written by the next bake, not by a clock
+    CHECK_OK(bake(plain, nullptr));
+    CHECK_EQ(sink.count("pipeline post split 1s:"), size_t(1));
+    for (const std::string& l : sink.lines) {
+        if (l.find("pipeline post split 1s:") != 0) continue;
+        std::printf("  %s\n", l.c_str());
+        CHECK(l.find("pipeline post split 1s: near n=2 two=2 decal_tiles=1 ago=") == 0);
+        CHECK(l.find("pipeline steps 1s:") == std::string::npos);   // the readers of that line do not meet this one
+        auto val = [&](const char* k) {
+            const size_t at = l.find(std::string(" ") + k + "=");
+            CHECK(at != std::string::npos);
+            return at == std::string::npos ? -1.0 : std::atof(l.c_str() + at + std::strlen(k) + 2);
+        };
+        CHECK(std::fabs(val("post") - post / 2) < 1e-3 && std::fabs(val("sum") - sum / 2) < 1e-3);
+        CHECK(val("rest") >= 0 && val("rest") <= 0.02);
+        double parts = 0;
+        for (const char* k : {"decals", "mips", "normal", "shadow", "cache", "compress", "output", "setup", "grids", "upload", "cleanup"}) {
+            CHECK(val(k) > 0);
+            parts += val(k);
+        }
+        const size_t bar = l.find(" | ");   // "near" is the kind before the bar and the part after it
+        const size_t np = l.find(" near=", bar);
+        CHECK(bar != std::string::npos && np != std::string::npos);
+        if (np != std::string::npos) parts += std::atof(l.c_str() + np + 6);
+        CHECK(std::fabs(parts - val("sum")) < 2e-3);
+        // ticket 6039: the parts of two of them
+        CHECK(val("gshadow") > 0 && val("gcache") > 0 && val("gindex") >= 0 && val("gfree") >= 0 && val("gfree") <= val("cleanup"));
+        CHECK(std::fabs(val("gshadow") + val("gcache") + val("gindex") - val("grids")) < 1e-3);
+        CHECK(val("faults") >= val("gfaults") && val("gfaults") >= 0);
+    }
+    Sleep(1100);
+    CHECK_OK(bake(plain, nullptr));
+    CHECK_EQ(sink.count("pipeline post split 1s:"), size_t(1));   // nothing counted since: no second line
+    for (ID3D11Texture2D* t : pair)
+        if (t) t->Release();
+}
+
 // Without the warm-up: the first bake of a tile makes its first uses (layer textures, the height page, the style) and is
 // logged with its steps; the same bake again makes none and is not logged. The steps add up to the bake (only the
 // inputs' assembly between them is not counted). A slow bake (cfg.slowBakeMs) is logged and counted, at most 32 lines;

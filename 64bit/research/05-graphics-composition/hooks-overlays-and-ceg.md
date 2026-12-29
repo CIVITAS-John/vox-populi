@@ -32,6 +32,85 @@ With that, the resolution-change round trip (2560x1440 -> 1920x1080 -> back) pas
 (Superseded 2026-11-10 by issue 3006: the DLL now uses MinHook inline hooks and writes no vtable slot, so the
 step-aside is gone; see section 2 for why the recursion cannot recur. Not yet verified live with the overlay.)
 
+**The same recursion came back through the test harness, and its fix (tickets 5683 and 5687, 2026-12-17).** The
+harness's frame cap (`tools/harness/native/src/focus_guard.cpp`, issue 0157) writes its `LimitPresent` into dxgi's
+shared swap chain vtable Present slot: the vtable write this section describes, in the harness, not in the product.
+The overlay took `LimitPresent` as its original, `LimitPresent`'s own original (dxgi's Present entry) jumped into the
+overlay's detour, and with a 33 ms wait per level the EXE's 1 MB main stack ran out after 269 s (8052 cycles of 0x80
+bytes, oldpc's dump) [C, 5683's dump; L, 5683-O1's split: cap on crashed, cap off reached the menu]. Details: section 7's
+TRAP notes and `../06-tooling-and-workflows/known-crash-causes.md` K81. **Fix (ticket 5687, branch `task-5687`):**
+- `capInstall` (called by `frameCapThread`) writes the slot only when the jmp (E9) at Present's entry leads into the
+  module `C5_FRAME_CAP_AFTER` names (`shell_composite.dll`, whose MinHook x86 hook jumps straight into its detour). A
+  jmp into any other module, or into a page outside every module, is a foreign inline hook (the Steam overlay's
+  `GameOverlayRenderer.dll`, RTSS): the slot is left alone, the game runs **uncapped**, the guard's shared memory reads
+  `framecap_state` -1 with `framecap_error` 6, and the guard log has one line `LOUD: frame cap NOT installed, the game
+  runs UNCAPPED: the jmp at Present's entry (...) leads to ... in <module>, not into shell_composite.dll ...`. The
+  decision is taken at the first E9 the guard's poll sees after the module loads; beside the overlay that is the
+  overlay's own jump when the guard's poll comes before the composite's hooks (5683-O1: `entry e9 after 0 ms`), and then
+  the launch runs uncapped; when the composite's hooks come first the jump is the composite's and the cap is installed
+  (corrected 2026-12-17 after 5687-O1, which saw both orders; was "a capped launch beside the overlay now runs
+  uncapped"). No jmp
+  within 120 s: written as before. Without `C5_FRAME_CAP_AFTER` (no composite) the slot is written at once, as before
+  [I: a stock-EXE instance beside the overlay may still form the loop; the re-entry guard below makes it end fast].
+- `LimitPresent` keeps its nesting depth per thread (`TlsAlloc`). Called again from inside its own original on the same
+  thread, it does not wait below the outermost call and writes one `LOUD: frame cap: LimitPresent re-entered on the
+  same thread ...` line per process; a loop that still forms reaches the stack's end in well under a second instead
+  of 269 s, and the guard log names the cause.
+- Unit test `tools/harness/native/tests/test_framecap_foreign.py` (`framecap_x86.cpp`, synthetic pages, no device, no
+  game): 19 checks; before the fix 12 failed (the foreign and relay targets got the slot written; 40 nested Presents
+  took 1300 ms, 33 ms a level, 5683's arithmetic), after it 0, also under MSVC `/fsanitize=address` [C, 2026-12-17,
+  workstation]. Ticket 5715 adds `framecap_x64.cpp` to the same runner: `focus_guard.cpp` unchanged, built x86_64 (the
+  shipped `focus_guard.dll` stays 32-bit and `build.bat` is unchanged), so 5695's x64 branch of `capRelayTarget`
+  (`FF 25 disp32` = `jmp [rip+disp32]`, pointer at the jump + 6 + disp32) is covered: pointer after and before the
+  jump into kernel32 (the LOUD line names the module and the exact address), FF 25 and E9 into the
+  `C5_FRAME_CAP_AFTER` module (verdict still -1/6), and three relays that name nothing (pointer in an uncommitted
+  page, pointer outside every module, no jump); 15 checks. A failing-first build in the runner reads the x64 operand
+  as an absolute address (the x86 form) in a copy of `focus_guard.cpp` and must fail exactly the three FF 25 name
+  checks. The whole of `focus_guard.cpp` compiles for x64 without warnings (clang-cl and MSVC `/Zs /W3`) [C, by
+  compile, 2026-12-17]. Run on 2026-12-18 (GAP 5715, workstation) [C]: x86 26 of 26, x64 15 of 15, both again under
+  MSVC `/fsanitize=address`, the broken resolver exactly the FAIL lines 2a, 2b, 2c; `focus_guard.dll` built by
+  `build.bat` from main and from the ticket's branch is the same file but for its PE time stamps. Ticket 5920
+  (2026-12-21) follows the REX.W form too: on x64 only (`#ifdef _WIN64`; on x86 `0x48` is `dec eax`) `capRelayTarget`
+  steps over a `48` before `FF 25` (`48 FF 25 disp32` = `jmp qword [rip+disp32]`, the form of some Windows x64 stubs,
+  see `guard_shapes_x64.cpp`; pointer at the prefix + 7 + disp32). `framecap_x64.cpp` cases 2e (pointer after the jump,
+  into kernel32) and 2f (pointer before it, into the `C5_FRAME_CAP_AFTER` module): 19 checks. The runner's failing-first
+  builds: the x86-operand copy fails exactly the five name checks 2a-2c, 2e, 2f; a copy without the 48 step (main
+  before 5920) exactly 2e and 2f, which stay plain `no module` there. Run on 2026-12-21 22:50-22:54 EST (workstation,
+  `quietlock.py run --light`, during the owner's desk HOLD; evidence `F:/c5-64bit-work/5920/acceptance.txt`) [C]: x86 26
+  of 26, x64 19 of 19, both again under MSVC `/fsanitize=address`; both failing-first copies exactly as above; the new
+  `framecap_x64.cpp` built against main's own `focus_guard.cpp` (ea6a3246f) fails exactly 2e and 2f; `focus_guard.dll`
+  by `build.bat` from main and from the branch, 195,072 bytes each, `pe32cmp.py` (4705) IDENTICAL-EXCEPT-BUILD-ID.
+  Corrected 2026-12-21 (5920): this replaced "Not covered, by the code [C]: a relay `48 FF 25` ... is not followed and
+  stays plain `no module`". Still not covered, by the code [C]: a jump that does not sit at the relay's entry (the E9
+  target itself), and any other prefix before `FF 25` (a segment override such as `3E`, or `66`); whether any real
+  relay uses one is not known [I].
+- **Live check [L]** (TB_GRANT 5687-O1, oldpc tb2-551mpk on Valve's `steam_api.dll` beside the signed-in client,
+  0.1b8h2 for VP 5.5.1 with 5683's test proxy, cap on with `C5_FRAME_CAP_AFTER=shell_composite.dll`, focus_guard.dll
+  c188b7e1... from GAP 5687, 2026-12-17 09:14-09:47 EST; `submit5683.sh frontend`, three identical launches). Both
+  orders of the race occurred, and neither crashed:
+  - The composite first (jobs `20261217-091417-3acf`, `20261217-092705-8192`): its hooks committed 109 and 121 ms after
+    its load, the guard's poll came at 149 and 147 ms and found the composite's own jump: `frame cap: shell_composite.dll
+    loaded; Present implementation entry e9 after 0 ms`, `installed, 30 fps`. The overlay's jump now sits in the
+    composite's trampoline, so `LimitPresent` -> dxgi's entry -> composite -> overlay -> dxgi, no loop: 8 min at the
+    menu, capped (the composite's pacing line: `presents=30` a second).
+  - The guard first (job `20261217-093737-273c`): guard 94 ms after the composite's load, the composite's hooks 19 ms
+    later: `LOUD: frame cap NOT installed, the game runs UNCAPPED: the jmp at Present's entry (...) leads to ... in no
+    module, not into shell_composite.dll: a foreign Present hook ... the vtable slot ... is left alone (ticket 5687)`;
+    no `re-entered` line. The composite's line for the same entry: `a jump to a page outside every module (a hooker's
+    trampoline) -> gameoverlayrenderer.dll+0x86500`, so on this build the overlay's jump goes through a relay page and
+    the guard's line says "no module" instead of naming the overlay (the guard did not follow the relay's jump; from ticket 5695 on, natives with focus_guard.dll SHA-256
+    e39b59cc5b954ef24743387c1ed449bdd159a420f7a03be5149a0819dd99dbbf, the line reads no module (a relay page whose
+    jump leads to ADDR in gameoverlayrenderer.dll), the verdict unchanged: unit test [C] 2026-12-17, live naming not
+    run [I]). The composite then hooked Present and adopted the swap chain with the overlay loaded
+    (13907 Presents through its vtable copy in 7.5 min, about 33 a second, uncapped), main menu, no crash. In 5683-O1's
+    arm 3 the same order crashed after 269 s.
+  - All three: the main menu reached (Lua.log `Restoring MainMenu UI`), stopped by the job, product removed, settings
+    back, `provision.py verify --quick` 0. The job's exit 4 (menu-wait timeout) each time is the Lua.log seek trap of
+    section 7, not the game. The copy restored by SHA-256 afterwards (cmp_hashlists: only run outputs differ).
+  This supersedes the advice in section 7's TRAP notes to launch beside a foreign hooker with `C5_TIMING=1` "until the
+  guard is fixed" (correction dated 2026-12-17 there): with natives from 5687 on, a capped launch beside the Steam
+  overlay needs no `C5_TIMING=1`; it is capped when the composite hooks first and uncapped with the LOUD line otherwise.
+
 Note: the stand-in work had listed "coexistence with the Steam overlay or RenderDoc" as untested; the nofocus
 README notes the overlay is "only injected into Steam-launched games".
 
@@ -353,6 +432,63 @@ installed RTSS on oldpc and started it themselves, about 20:17-20:18. Agents did
   discovery read the slot and refused a target outside dxgi. So with any inline hooker on Present a capped harness
   launch shows a no-Present composite that a player never has: launch with `C5_TIMING=1` (`tb.py submit --env
   C5_TIMING=1`, or `cli.py launch --timing`) for overlay checks. Not changed here (no code in this step).
+  **Correction 2026-12-17 (ticket 5687):** with harness natives from 5687 on, the guard writes the slot only when the
+  jump at Present's entry leads into `shell_composite.dll`; RTSS's or the overlay's jump leaves the slot alone (uncapped,
+  one LOUD line), so the composite hooks Present. `C5_TIMING=1` is no longer needed for that reason; it is still the
+  way to declare an uncapped timing launch. Live [L] beside the Steam overlay (section 1, 5687-O1); beside RTSS only
+  the unit test's foreign-module case [C], not run live. Older natives: the advice above still holds.
+- **The same TRAP beside the Steam overlay is a stack overflow, not only a no-Present composite (ticket 5683, 2026-12-17;
+  known-crash-causes.md K81) [C, the dump].** 5545-P1c's J3 (0.1b8h2 for VP 5.5.1, modpack-form copies on Valve's
+  `steam_api.dll` beside signed-in Steam clients, run_pair, frame cap on with `C5_FRAME_CAP_AFTER=shell_composite.dll`):
+  both composite logs read `overlays in this process (the EXE): GameOverlayRenderer.dll (Steam overlay)` at load and
+  `hook IDXGISwapChain::Present: target ... is in focus_guard.dll ... NOT hooked` (oldpc 64 ms after the composite's
+  load, laptop 600 ms), dxgi's ResizeBuffers, Present1 and CreateSwapChain already jumping into
+  `gameoverlayrenderer.dll`, then no Present at all and 0xC00000FD on the main thread about 300 s after launch. oldpc's
+  dump (pid 6332, read with `server/evidence/5683/dumpstack.py`, module + offset only; summary
+  `server/evidence/5683/j3-oldpc-dump-stack.json`): the main thread's whole 1 MB stack is 8052 cycles of exactly 0x80
+  bytes, each the return into `LimitPresent` after its call of the original (`focus_guard.dll+0x95EB`; the slot target the
+  composite logged, `focus_guard.dll+0x9410`, is `LimitPresent`'s entry) and three overlay returns
+  (`gameoverlayrenderer.dll+0x8661C`, `+0x146DB4`, `+0xEE68D`); the outermost of them is the overlay's, called from the
+  EXE. So the EXE presents into the overlay's detour, the overlay calls the original it recorded, which is the guard's
+  `LimitPresent`, and `LimitPresent` calls its own original, dxgi's Present entry, whose first bytes jump into the overlay
+  again. `LimitPresent` waits one 30 fps interval per level before it calls on: 8052 x 33.3 ms = 268 s, against 269 s
+  from the proxy log's last line (27.2 s after the proxy's start) to its crash record (296.1 s) [L]. Then Steam's own
+  handler faults on the exhausted stack (WER: `steam.dll+0x341F7`, c0000005, on both machines). This is section 1's
+  recursion with the guard's slot write in the place of the old compositor's vtable hook: the overlay takes whatever the
+  vtable slot holds as its original when it (re)hooks, which section 1 recorded for a new swap chain. **Why earlier capped
+  runs beside the overlay did not loop [I]:** the guard writes the slot as soon as its poll (every 200 ms) finds
+  `shell_composite.dll` loaded and Present's entry is already a jump, which the overlay's hook is; the composite reads
+  the slot during its dummy-device discovery, which also creates a swap chain the overlay sees. Whoever comes first
+  decides: in 5545's J2 retry (job `20261213-181421-2706`, oldpc, tb2-551 mods form, overlay loaded, cap on) the server's
+  world is drawn in the journey's pictures, so the composite hooked Present before the guard wrote, and the overlay kept
+  dxgi's own function; in J3 the guard came first on both machines (laptop: a 600 ms discovery, which the 200 ms poll
+  always wins; oldpc 64 ms, about one time in three). `NOT hooked` without the Steam overlay does not loop (0877's RTSS run
+  above, 5155's j2).
+  **Live split [L]** (TB_GRANT 5683-O1, oldpc tb2-551mpk, 0.1b8h2 with a test proxy whose crash record names foreign
+  modules, no run_pair edit; `server/evidence/5683/arm3-cap-on`, `arm4-cap-off`): frame cap ON (job `20261217-061959-9a1d`):
+  the guard's log `shell_composite.dll loaded; Present implementation entry e9 after 0 ms` and `installed` 46 ms after the
+  composite's load, the composite's `NOT hooked` 6 ms later, the same 0xC00000FD 296 s later (proxy silent 269.1 s); the new
+  record's overlays line names `gameoverlayrenderer.dll` and its frames alternate `focus_guard.dll+0x95EB` and
+  `GameOverlayRenderer.dll+0x8661C` every 0x80. Frame cap OFF, `C5_TIMING=1` (job `20261217-062917-dace`): the composite hooked
+  Present (its first bytes a jump into the overlay), adopted the swap chain with the overlay loaded, main menu in 53.7 s. **Player path: none** (no player loads `focus_guard.dll`; the overlay beside the product without a
+  frame cap: section 6, 0323). **For test runs:** beside the Steam overlay (copies on Valve's `steam_api.dll` with a
+  signed-in client) launch with `C5_TIMING=1` until the guard is fixed (it should write the slot only when the jump at
+  Present's entry leads into the module `C5_FRAME_CAP_AFTER` names). **Correction 2026-12-17 (ticket 5687; replaces
+  "launch with `C5_TIMING=1` until the guard is fixed" for natives from 5687 on):** the guard is fixed (section 1), and
+  5687-O1 ran this same arm 3 form three times with the cap on and no crash [L]: twice the composite hooked first (cap
+  installed, 30 fps, no loop), once the guard came first (`LOUD: frame cap NOT installed ...`, uncapped, the composite
+  hooked and adopted). A capped launch beside the overlay needs no `C5_TIMING=1` with these natives; with natives older
+  than 5687 the advice stands. Race observed on oldpc: guard first 2 times in 4 capped launches (5683-O1 arm 3 and
+  5687-O1's third), composite first 2 times. **Harness trap, job5683's menu watch (5687-O1, 2026-12-17) [L]:**
+  `server/evidence/5683/job5683.py` `watch` reads Lua.log from the byte size it had before the launch; the game rewrites
+  Lua.log from the start at every launch, and on tb2-551mpk the menu run's Lua.log is 5281 bytes each time, so after a
+  menu launch the next one seeks to the end of a file of the same size, never sees `Restoring MainMenu UI`, waits out its
+  480 s and exits 4 (timeout) with the menu reached (all three 5687-O1 runs; 5683-O1's arm 4 passed because arm 3's
+  crash left a 2974-byte Lua.log). Read the Lua.log in out/logs, not the exit code, until it is fixed; fix idea: record
+  the file's creation time or first line with the size and read from 0 when either changed (follow-up proposed in
+  5687's READY). The dump reader (`server/evidence/5683/dumpstack.py`)
+  skips every stack value inside the EXE's listed range: it names only other modules' code, as module + offset
+  (MC #45679, 2026-12-17; replaced a line that gave the EXE record's range and printed such values as VAs).
 - **(a2) every detection line fires with real RTSS, and the take-back is seen live [L].** Job `20261128-204913-0ae4`,
   the same job and save with builds from main a356fb6ec (= 247b9960e + research) on the 8459e414d pins
   (`build_server.py --config release --offline`, server.exe ccf5b526..., x64 DLL 0976a1b7..., proxy 175900d7...;
@@ -535,7 +671,8 @@ default) [L on the stand-in, Windows 11 26100's dxgi; live with RTSS: see "0895 
   Present's entry byte is E9) is kept: the copy records the slot's value at adoption and calls it. *[L for the frame cap,
   oldpc job 20261129-124938-2ef7, RTSS closed, frame cap on: `Present -> focus_guard.dll+0x9410 (first bytes: no jump)`,
   2,530 of 2,531 Presents through the copy, the world drawn.]* The Steam overlay hooks inline (0323), so it stays behind
-  the copy as RTSS does [I].
+  the copy as RTSS does [I]. (2026-12-17, ticket 5683: but its detour calls an original it took from the vtable slot; when
+  that was the guard's `LimitPresent` the two called each other until the stack ended [C], see the TRAP note above.)
 
 **The EXCEPTION 0xC0000096 in the OMSetRenderTargets hook (0877 (a1)/(a2)/(b first try); 0895 (7)) [L, the cause, oldpc
 2026-11-29 with the owner's RTSS 7.3.5 running; C, the address by a disassembly of oldpc's SysWOW64 dxgi.dll

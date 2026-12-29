@@ -6,7 +6,7 @@ file the fix table names. Own code (GPL-3.0-or-later), impl-0917, 2026-11-29.
 
 Not `python -I`: lupa (the Lua 5.1 VM for Python, accepted as a test dependency by the MC on 2026-11-13, issue 0146)
 is in the user site; a missing lupa is a failure, not a skip. The clone tests read Vox Populi's Release-5.5 file from
-the Community-Patch-DLL clone (C5_VP_CLONE, default ~/Documents/GitHub/Community-Patch-DLL), read only; a missing clone
+the Community-Patch-DLL clone (C5_VP_CLONE, no default since ticket 5625), read only; a missing clone
 or tag is a failure too.
 
 What the Lua tests prove: the release's comparator (the edits' old text, which apply() checks is in the release's file
@@ -35,7 +35,7 @@ sys.path.insert(0, str(INST))
 import vp_own_fixes  # noqa: E402
 import vp_lua_fixes  # noqa: E402
 
-CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'))
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 FIX = vp_own_fixes.by_id('unitpanel-sort')
 (OLD_SORT, NEW_SORT), (OLD_CALL, NEW_CALL) = FIX['edits']
 

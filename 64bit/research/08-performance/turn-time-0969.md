@@ -49,8 +49,8 @@ Run: `python -I -X utf8 -m unittest discover -s tools/testbed/tests -p test_host
 
 ## 4. Not covered
 
-- No live testbed run was made with the change (none needed for the command line; a 5.5 x86 series on oldpc would
-  confirm it end to end) `[I]`.
+- ~~No live testbed run was made with the change.~~ *Confirmed live 2026-12-19 (5752): a VP 5.5.1 Tiny save on oldpc got CP 152 and VP 17 from its
+  header and the x86 host played turns 8 to 11, job 20261219-005423-013b* `[L]`. No 5.5 x86 series has run.
 - The 5.5 x86 arm still needs a game folder without the DLC folders the save's header does not list (DLC_SP_Maps,
   VP_MODPACK_5_5, VT; `run_d10.py` `GameDirs.for_save`), which job0911.py also patched in. That is the caller's
   `--game-dir`, not hostruns' mod list; a later ticket could derive it from the same header (its `dlc` field).

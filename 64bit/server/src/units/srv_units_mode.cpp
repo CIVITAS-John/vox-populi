@@ -65,6 +65,7 @@ void ModeWriter::configure(bool on, uint32_t pid, int64_t qpcFreq, LogFn log, vo
 	m_c = ModeCounters();
 	m_shadowBit = false;   // ticket 4785: follows m_bit (0); wanted and withdrawn are kept
 	m_maskBaseKnown = false;
+	m_liveOff = false;   // ticket 5730
 	if(on)
 		say("units mode: the unit bit's writer is on (render_units_ready_hold_ms=%.0f of step time, a step adding at most %.0f ms; "
 		    "render_units_positions=%s)",
@@ -137,6 +138,22 @@ void ModeWriter::writeWord(int64_t qpc, bool force)
 	m_block->changes = m_block->changes + 1;
 }
 
+// Ticket 5730: ServerUnits switched in the running game
+void ModeWriter::setLive(bool on, int64_t qpc)
+{
+	if(!m_on || m_failed || on != m_liveOff)
+		return;
+	write(0, qpc);   // on: it is 0 already
+	m_liveOff = !on;
+	m_phase = on ? kStarting : kOff;
+	m_transFromLoad = false;
+	m_haveFirstFrame = false;
+	m_transFrames = 0;
+	m_notExeSaid = false;
+	say("units mode: live: %s (ticket 5730)", on ? "on: the unit bit is set at the first ready frame"
+	                                             : "off: the unit bit is cleared, the EXE draws its units from the compositor's next latch");
+}
+
 void ModeWriter::setUnitShadow(bool wanted, int64_t qpc)
 {
 	if(wanted == m_shadowWanted)
@@ -176,7 +193,7 @@ void ModeWriter::checkMaskDrop(int64_t qpc)
 
 void ModeWriter::onLoadBegin(int64_t qpc)
 {
-	if(!m_on || m_failed)
+	if(!m_on || m_failed || m_liveOff)
 		return;
 	m_c.loads++;
 	if(m_phase == kLost)
@@ -256,7 +273,7 @@ void ModeWriter::checkFilter(int64_t qpc)
 
 void ModeWriter::onPoll(bool ready, int64_t qpc)
 {
-	if(!m_on || m_failed)
+	if(!m_on || m_failed || m_liveOff)
 		return;
 	step(qpc);   // ticket 0641
 	if(m_phase == kLive && !ready)
@@ -270,7 +287,7 @@ void ModeWriter::onPoll(bool ready, int64_t qpc)
 
 void ModeWriter::onFrame(bool ready, int64_t qpc)
 {
-	if(!m_on || m_failed)
+	if(!m_on || m_failed || m_liveOff)
 		return;
 	step(qpc);   // ticket 0641
 	checkFilter(qpc);   // issue 4761: before the frame's own rule, with the bit as the compositor may have latched it

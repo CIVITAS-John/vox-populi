@@ -59,6 +59,25 @@
 //      routeSState, then routeSGen last). The server writes no record of a generation whose answer is not ARMED; with no
 //      answer at its first fight record it decides NOT TAKEN (routeSTaken), and the shell then disarms as one. An answer
 //      may later turn DISARMED (the hold's watchdog, a part's fault): the server then writes no further record.
+//   R10 Given-up fights (ticket 5794). When route S lets one lost fight go (proxy_route_s.h, 5783) the shell writes its EXE
+//      event id and the generation into the reader block's ring givenUp[], each entry in one 64-bit store, then raises
+//      givenUpCount, which never goes back while the section lives. The server reads the ring once per frame, takes the
+//      entries of its own generation, and ends those fights at once. More than VPTRIG_GIVEN_UP_RING between two reads: the
+//      newest are taken, the rest are counted lost (those fights play to their own end, as before this rule). A side that
+//      does not know the rule changes nothing: an older shell leaves the count 0, an older server does not read it.
+//   R11 The fight time (ticket 5798). Once per drawn frame the server adds to fightTimeUs what its fight clock took of that
+//      frame (at most 0.2 s, as the EXE's own world timer). The shell's bounds on a fight count this time, not the EXE's
+//      frames: a frame the server neither draws nor closes unseen (R12) moves no fight. 0 = not told (an older server): the
+//      shell then counts min(gap, 0.2 s) of its own frames (proxy/src/proxy_fight_bounds.h).
+//   R12 The unseen frame (ticket 5806). In the strategic view the composite publishes frames without a map camera and the
+//      server draws none, but stock's fight plays on there. While a fight is open the server closes such a frame without a
+//      picture: the fight clock and the records run as in a drawn one, and then unseenFrameId = that frame's id. The shell
+//      executes records up to the newer of that and the ring's latestFrameId, never past the frame it published itself
+//      (VPTrigFrameShown). A value is written after the frame's records (as R1) and only grows: frame ids never go back, so
+//      the first picture after the view has a higher one. 0 = none, or an older server: the picture alone counts.
+//   R13 The standing fight (ticket 5819). While a leader's screen is up the EXE runs no world update and its fights stand; the
+//      server then holds its units' clock and adds the time to standUs. The shell's bounds on a fight do not count while this
+//      value moves (proxy_fight_bounds.h): a server that died or hangs moves it no more. 0 = never stood, or an older server.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -73,6 +92,8 @@
 #define VPTRIG_CAPACITY 4096u             /* records in the ring (a power of two) */
 #define VPTRIG_NAME_CAPACITY 4096u        /* name slots; index 0 is never used */
 #define VPTRIG_RESERVE 256u               /* R3: free records kept for OwnerEnd while a reader is attached */
+#define VPTRIG_FIGHT_TIME 1               /* R11: the section tells the server's fight time (ticket 5798) */
+#define VPTRIG_GIVEN_UP_RING 4u           /* R10: entries of the given-up fights' ring (a power of two) */
 #define VPTRIG_SERVER_OFFSET 0u
 #define VPTRIG_READER_OFFSET 128u
 #define VPTRIG_NAMES_OFFSET 256u
@@ -206,7 +227,11 @@ struct VPTrigServer
 	volatile uint32_t propsGen;     //  80 ticket 0795: the generation whose prop route runs (the server draws the props
 	                                //     of vp_walk_effects.h at its own figures, unit-owned); 0 = none. The shell drops
 	                                //     the EXE's own copy of those names only while this equals `generation`.
-	uint32_t reserved[11];          //  84
+	uint32_t pad1;                  //  84
+	volatile int64_t fightTimeUs;   //  88 R11: 1 + the microseconds the server's fight clock has taken since the init; 0 = not told
+	volatile int64_t unseenFrameId; //  96 R12: the newest frame closed without a picture; 0 = none, or not told
+	volatile int64_t standUs;       // 104 R13: microseconds the server's fights stood behind a leader's screen; 0 = never, or not told
+	uint32_t reserved[4];           // 112
 };
 
 // ---- reader block (writer: shell) -------------------------------------------------------------------------------------
@@ -223,7 +248,10 @@ struct VPTrigReader
 	volatile uint32_t routeSState;  //  44 R9: VPTrigRouteSState (may change later for the same generation: disarmed)
 	volatile uint32_t routeSParts;  //  48 R9: VPTRIG_PART_* bits: each part's answer (armed) and that it answered
 	volatile uint32_t routeSBuild;  //  52 R9: the EXE's Steam build number (4390913, 26577625; 0 = not a known build)
-	uint32_t reserved[18];          //  56
+	volatile uint32_t givenUpCount; //  56 R10: entries written so far (entry n is at givenUp[n % VPTRIG_GIVEN_UP_RING])
+	uint32_t pad0;                  //  60
+	volatile int64_t givenUp[VPTRIG_GIVEN_UP_RING];   // 64 R10: generation << 32 | the fight's EXE event id, one 64-bit store
+	uint32_t reserved[8];           //  96
 };
 
 #pragma pack(pop)
@@ -270,10 +298,18 @@ static_assert(offsetof(VPTrigReader, generationSeen) == 36, "layout");
 static_assert(offsetof(VPTrigServer, routeSAsk) == 72, "layout");
 static_assert(offsetof(VPTrigServer, routeSTaken) == 76, "layout");
 static_assert(offsetof(VPTrigServer, propsGen) == 80, "layout");   // 0795
+static_assert(offsetof(VPTrigServer, fightTimeUs) == 88, "layout");   // 5798
+static_assert(offsetof(VPTrigServer, unseenFrameId) == 96, "layout");   // 5806
+static_assert(offsetof(VPTrigServer, standUs) == 104, "layout");         // 5819
+static_assert(offsetof(VPTrigServer, reserved) == 112, "layout");
 static_assert(offsetof(VPTrigReader, routeSGen) == 40, "layout");
 static_assert(offsetof(VPTrigReader, routeSState) == 44, "layout");
 static_assert(offsetof(VPTrigReader, routeSParts) == 48, "layout");
 static_assert(offsetof(VPTrigReader, routeSBuild) == 52, "layout");
+static_assert(offsetof(VPTrigReader, givenUpCount) == 56, "layout");   // 5794
+static_assert(offsetof(VPTrigReader, givenUp) == 64, "layout");
+static_assert(offsetof(VPTrigReader, reserved) == 96, "layout");
+static_assert((VPTRIG_GIVEN_UP_RING & (VPTRIG_GIVEN_UP_RING - 1)) == 0, "the given-up ring is a power of two");
 static_assert(VPTRIG_SERVER_OFFSET + sizeof(VPTrigServer) <= VPTRIG_READER_OFFSET, "server block past the reader's");
 static_assert(VPTRIG_READER_OFFSET + sizeof(VPTrigReader) <= VPTRIG_NAMES_OFFSET, "reader block past the names");
 static_assert((VPTRIG_CAPACITY & (VPTRIG_CAPACITY - 1)) == 0, "capacity is a power of two");
@@ -360,6 +396,9 @@ static inline void VPTrigInit(void* section, uint32_t generation, uint32_t serve
 	s->routeSAsk = 0;      // R9: no question until VPTrigAskRouteS
 	s->routeSTaken = VPTRIG_TAKEN_UNDECIDED;
 	s->propsGen = 0;       // 0795: no prop route until VPTrigSetProps
+	VPTrigStore64(&s->fightTimeUs, 0);   // R11: not told yet
+	VPTrigStore64(&s->unseenFrameId, 0);   // R12: none
+	VPTrigStore64(&s->standUs, 0);         // R13: never stood
 	VPTRIG_BARRIER();
 	s->magic = VPTRIG_MAGIC;
 }
@@ -413,6 +452,86 @@ static inline void VPTrigPublishRouteS(void* section, uint32_t gen, uint32_t sta
 	r->routeSState = state;
 	VPTRIG_BARRIER();
 	r->routeSGen = gen;
+}
+// R11, server: the microseconds its fight clock has taken since the init (once per drawn frame; never goes back).
+static inline void VPTrigPublishFightTime(void* section, int64_t us)
+{
+	VPTrigStore64(&VPTRIG_SERVER(section)->fightTimeUs, us + 1);
+}
+// R11, shell: that time, or -1 when the server has not told it (an older server, a new generation before its first frame, no
+// stream).
+static inline int64_t VPTrigFightTime(const void* section)
+{
+	const VPTrigServer* s = VPTRIG_SERVER(section);
+	return s->magic == VPTRIG_MAGIC ? VPTrigLoad64(&s->fightTimeUs) - 1 : -1;
+}
+// R12, server: frame frameId was closed without a picture, all its records are written.
+static inline void VPTrigPublishUnseen(void* section, int64_t frameId)
+{
+	VPTRIG_BARRIER();
+	VPTrigStore64(&VPTRIG_SERVER(section)->unseenFrameId, frameId);
+}
+// R12, shell: the frame up to which records are executed, -1 = none yet. published: the frame the composite published this EXE
+// frame (-1: not readable now); drawn: the ring's latestFrameId.
+static inline int64_t VPTrigFrameShown(const void* section, int64_t published, int64_t drawn)
+{
+	const VPTrigServer* s = VPTRIG_SERVER(section);
+	const int64_t unseen = s->magic == VPTRIG_MAGIC ? VPTrigLoad64(&s->unseenFrameId) : 0;
+	const int64_t newest = unseen > drawn ? unseen : drawn;
+	if (published < 0) return newest > 0 ? newest : -1;
+	return newest < published ? newest : published;
+}
+// R13, server: the time its fights stood, in all; only grows within a generation.
+static inline void VPTrigPublishStand(void* section, int64_t us)
+{
+	VPTrigStore64(&VPTRIG_SERVER(section)->standUs, us);
+}
+// R13, shell: that time; 0 = never, not told, or no stream.
+static inline int64_t VPTrigStandTime(const void* section)
+{
+	const VPTrigServer* s = VPTRIG_SERVER(section);
+	return s->magic == VPTRIG_MAGIC ? VPTrigLoad64(&s->standUs) : 0;
+}
+// R10, shell: the fight of EXE event id eventId (generation gen) was let go. Nothing is written for id 0 or generation 0. The
+// shell's one writer thread only.
+static inline void VPTrigGiveUp(void* section, uint32_t gen, uint32_t eventId)
+{
+	if (gen == 0 || eventId == 0) return;
+	VPTrigReader* r = VPTRIG_READER(section);
+	const uint32_t n = r->givenUpCount;
+	VPTrigStore64(&r->givenUp[n & (VPTRIG_GIVEN_UP_RING - 1u)],
+	              static_cast<int64_t>((static_cast<uint64_t>(gen) << 32) | eventId));
+	VPTRIG_BARRIER();
+	r->givenUpCount = n + 1;
+}
+// R10, server: the ids given up since `cursor` (the count at the last call; the caller starts it at the count it finds at its
+// init), oldest first, into out[VPTRIG_GIVEN_UP_RING]; the return value is their number. Entries of another generation or with
+// id 0 are passed over. lost = entries overwritten unread. An entry is one 64-bit value, so it is never read half written
+// (one that is being overwritten is read as the newer entry, which the next call then takes once more).
+static inline uint32_t VPTrigTakeGivenUp(const void* section, uint32_t gen, uint32_t& cursor, uint32_t* out, uint32_t& lost)
+{
+	const VPTrigReader* r = VPTRIG_READER(section);
+	const uint32_t count = r->givenUpCount;
+	VPTRIG_BARRIER();
+	const uint32_t behind = count - cursor;
+	const uint32_t take = behind < VPTRIG_GIVEN_UP_RING ? behind : VPTRIG_GIVEN_UP_RING;
+	lost = behind - take;
+	uint32_t n = 0;
+	for (uint32_t k = 0; k < take; ++k)
+	{
+		const uint32_t at = count - take + k;
+		const uint64_t e = static_cast<uint64_t>(VPTrigLoad64(&r->givenUp[at & (VPTRIG_GIVEN_UP_RING - 1u)]));
+		VPTRIG_BARRIER();
+		if (r->givenUpCount - at > VPTRIG_GIVEN_UP_RING)
+		{
+			++lost;   // overwritten while this call read: the newer entry is taken by the next call, under its own number
+			continue;
+		}
+		const uint32_t id = static_cast<uint32_t>(e);
+		if (id != 0 && gen != 0 && static_cast<uint32_t>(e >> 32) == gen) out[n++] = id;
+	}
+	cursor = count;
+	return n;
 }
 // R5: publish a name; its index (1..), or 0 when refused (empty, too long, a control character, the table full).
 static inline uint32_t VPTrigAddName(void* section, uint32_t kind, const char* text)

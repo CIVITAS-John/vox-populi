@@ -294,8 +294,10 @@ bool CaseNullFactory()
 	EXPECT(!probe->extras() && !probe->core().extras());
 	EXPECT(LogCount("units: extras: module not linked (the scene as before)") == 1 && g_log.size() == 1);
 	probe->attachExtras(srvextras::MakeUnitsExtrasImpl(), OptsFromText("[Extras]\nFixAirBases = 0\n"), true);
-	EXPECT(!probe->extras() && !probe->core().extras());
-	EXPECT(LogCount("units: extras: module linked, 0 in effect: dropped (the scene as before)") == 1 && g_log.size() == 10);   // 9 until 4989
+	// ticket 5670: the module is kept with none in effect (its extras' history for a live switch-on); nothing runs
+	EXPECT(probe->extras() && probe->core().extras() && !probe->extras()->anyOn());
+	EXPECT(LogCount("units: extras: module linked, 0 in effect: kept for their history only (the scene as before; ticket 5670)") == 1 &&
+	       g_log.size() == 10);   // 9 until 4989
 	EXPECT(LogCount("units PerimeterGarrisons: off: EnableVisualAdditions = 0 (default) switches off every visual addition") ==
 	       1);   // issue 4983 (D243)
 	EXPECT(LogCount("units AirRebaseFlight: off: EnableVisualAdditions = 0 (default) switches off every visual addition") ==
@@ -538,7 +540,7 @@ bool CaseServerUnitsOff()
 	std::vector<std::unique_ptr<srvextras::UnitExtra>> v;
 	v.emplace_back(c);
 	probe->attachExtras(srvextras::MakeUnitsExtrasWith(std::move(v)), Vp64Opt::Options(), false);
-	EXPECT(!probe->extras() && !probe->core().extras());
+	EXPECT(probe->extras() && !probe->extras()->anyOn());   // ticket 5670: kept, none in effect
 	return true;
 }
 
@@ -1696,7 +1698,44 @@ struct Case
 	const char* name;
 	bool (*fn)();
 };
+// Ticket 5670 (live options): an extra not in effect is fed every batch through track() (its history), one in effect
+// only through onBatch (never twice); configured again with it on, it is in effect with the history it kept; a failed
+// extra gets nothing more; the scene host keeps the module with none in effect and its liveOptions configures it again.
+bool CaseLiveTrack()
+{
+	g_log.clear();
+	StandIn* a = new StandIn();
+	StandIn* b = new StandIn();
+	a->nm = "LiveA";
+	b->nm = "LiveB";
+	a->on = false;   // off at the start
+	std::unique_ptr<UnitsExtras> m = ModuleOf({a, b});
+	EXPECT(m->inEffect() == 1);
+	SrvFeed::Batch batch;
+	m->onBatch(batch);
+	m->track(batch);
+	EXPECT(a->batches == 1 && b->batches == 1);   // a through track only, b through onBatch only
+	a->on = true;
+	m->configure(Vp64Opt::Options(), true);
+	EXPECT(m->inEffect() == 2);
+	m->track(batch);
+	EXPECT(a->batches == 1 && b->batches == 1);   // both in effect: track feeds none
+	m->onBatch(batch);
+	EXPECT(a->batches == 2 && b->batches == 2);
+	// negative: an extra whose history throws is failed (LOUD once) and gets no more batches
+	a->on = false;
+	a->throwInBatch = true;
+	m->configure(Vp64Opt::Options(), true);
+	m->track(batch);
+	EXPECT(LogCount("units extra LiveA: LOUD: failed: onBatch (its history while off): an exception: off for the session") == 1);
+	a->throwInBatch = false;
+	m->track(batch);
+	EXPECT(a->batches == 3);   // the throwing call counted, nothing after it
+	return true;
+}
+
 const Case kCases[] = {
+    {"live_track", CaseLiveTrack},   // ticket 5670
     {"null_factory", CaseNullFactory},   {"override_root", CaseOverrideRoot}, {"show", CaseShow},
     {"scale_heading", CaseScaleHeading}, {"server_units_off", CaseServerUnitsOff}, {"failing_extra", CaseFailingExtra},
     {"held_in_fight", CaseHeldInFight},  {"host_lines", CaseHostLines},

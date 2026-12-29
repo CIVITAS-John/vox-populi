@@ -28,7 +28,8 @@ void CvPlayerManager::Refresh(bool bWarStateChanged)
 		kPlayer.invalidatePlotFoundValues();
 		kPlayer.UpdateAreaEffectUnits();
 		kPlayer.UpdateAreaEffectPlots();
-		kPlayer.UpdateMilitaryStats();
+		if (bWarStateChanged) // they are in the savegame, new values would differ from those of the game which went on
+			kPlayer.UpdateMilitaryStats();
 		kPlayer.UpdateCurrentAndFutureWars();
 		kPlayer.UpdateMonopolyCache();
 

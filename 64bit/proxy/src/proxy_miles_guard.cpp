@@ -7,6 +7,7 @@
 // compared or reproduced (D83); the plug-in's import table is read by name, as the loader reads it.
 // Toolchain: clang-cl -m32, VC9 headers, C++03. x86 only (pointers are DWORDs).
 #include "proxy_miles_guard.h"
+#include "proxy_addrspace.h"  // ticket 5781: the mark under Wine
 #include <stdio.h>
 #include <string.h>
 
@@ -273,6 +274,13 @@ void AddressSpaceText(char* out, size_t cap)
 	_snprintf_s(out, cap, _TRUNCATE,
 	            "committed %.1f MB (private %.1f MB), free %.1f MB, largest free block %.1f MB, top 0x%08lX, %lu regions",
 	            committed / mb, priv / mb, freeBytes / mb, largest / mb, static_cast<unsigned long>(top), regions);
+	// Ticket 5781: under Wine "free" and "largest" above can be far too low; the true figure is in the sampler's lines.
+	if (ProxyAddrSpace::UnderWine())
+	{
+		const size_t n = strlen(out);
+		ProxyAddrSpace::Text t(out + n, cap - n);
+		ProxyAddrSpace::AppendWineNote(t);
+	}
 }
 
 void Install()

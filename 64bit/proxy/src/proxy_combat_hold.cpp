@@ -88,8 +88,8 @@ struct Hold
 	uint32_t id;
 	DWORD keys[kRecKeyWords];  // header words 0-9 as the take saw them
 	DWORD taken;               // the clock at the take
-	DWORD due;                 // the watchdog (4783): before the start, the outer bound taken + (limit + grace) x
-	                           // (position + 1); from the server's start of the fight, start + limit + grace
+	ProxyFightBounds::Mark mark;   // 5798: the watchdog (4783) counts from here, the take, then the server's start of the fight
+	ProxyFightBounds::Mark takenAt;   // 5798: the take
 	DWORD testEndAt;           // TEST seam: an OwnerEnd at this time (valid when testEnd)
 	bool testEnd;
 	bool ended;                // the server's OwnerEnd came
@@ -128,6 +128,7 @@ DWORD g_testEndMs = 0;
 // that failed, where 22 s instead of 14 s costs the wait of one fight. SetLimitMs takes the fight's own limit once the
 // server tells it (ticket 4782's fight record).
 DWORD g_limitMs = kLimitAirMs;
+typedef char LimitPlusGraceIsTheSharedBound[kLimitAirMs + kGraceMs == ProxyFightBounds::kLostFightMs ? 1 : -1];
 Hold g_holds[kMaxHolds];
 Hold g_drop[kMaxHolds];   // the main thread's copies of the holds it drops this frame (OnFrame only)
 volatile LONG g_held = 0;
@@ -142,10 +143,17 @@ volatile LONG g_epoch = 1;
 volatile LONG g_notTaken = 0, g_releasedNotTaken = 0;
 // 5257 (fork #49): the stalled-queue bound. Under g_cs: the clock of the last start or end of any hold (FightStarted and
 // OwnerEnd of a held fight, and every hold the frame drops, whatever the cause), and the takes' order.
-DWORD g_lastProgress = 0;
+ProxyFightBounds::Mark g_lastProgress = {0, 0};
 bool g_progressSeen = false;
 LONG g_takeSeq = 0;
 volatile LONG g_dropsStalled = 0;
+// 5778, 5798: the bounds' clocks (proxy_fight_bounds.h), under g_cs: one tick per OnFrame; a take and a start mark them. How
+// often a standstill of the main thread was seen while a hold was held.
+ProxyFightBounds::Clocks g_clocks = {false, 0, 0, 0, 0, false, 0, 0};
+FightTimeFn g_fightTime = NULL;
+FightTimeFn g_standTime = NULL;   // 5819
+volatile LONG g_standstills = 0;
+EndsReaderFn g_endsReader = NULL;   // 5778: reads the server's waiting messages before a bound is judged
 void (*g_chained)() = NULL;
 
 void EnsureInit()
@@ -542,6 +550,57 @@ bool ArmChecked(const Target& t)
 	    g_testEndMs ? "; TEST: an OwnerEnd after each take (VP64_TEST_COMBAT_HOLD)" : "");
 	return true;
 }
+// ---- the bounds (5778, 5798: under g_cs, the main thread) ------------------------------------------------------------
+// One fight's bound, n times over, has run since `m`.
+bool Past(const ProxyFightBounds::Mark& m, DWORD n)
+{
+	return g_clocks.Past(m, n, g_limitMs + kGraceMs);
+}
+
+// The hold's own bound is due: the fight's from the server's start, before it the outer one.
+bool Due(const Hold& h)
+{
+	return Past(h.mark, h.started ? 1 : (DWORD)(h.position + 1));
+}
+
+// Where the stalled-queue bound of `h` runs from: the last start or end of any hold, or its own take when that is later.
+ProxyFightBounds::Mark StalledFrom(const Hold& h)
+{
+	return g_progressSeen && ProxyFightBounds::Later(h.mark, g_lastProgress) ? g_lastProgress : h.mark;
+}
+
+// The stalled-queue bound's one candidate, the queue's head (5257, fork #49): the oldest hold held, not started, not ended,
+// not passed by a later start, of the gate's current opening. -1 while a started fight is still held (its own bound comes
+// first, also in the frame where it fires).
+int StalledHead(bool gateOpen, LONG epoch)
+{
+	int head = -1;
+	for (int i = 0; i < kMaxHolds; ++i)
+	{
+		const Hold& h = g_holds[i];
+		if (h.phase != kHeld || h.ended) continue;
+		if (h.started) return -1;
+		if (h.passed || !gateOpen || h.epoch != epoch) continue;
+		if (head < 0 || h.seq < g_holds[head].seq) head = i;
+	}
+	return head;
+}
+
+// The head's bound is due: (limit + grace) after StalledFrom; only when it comes before the outer bound (that one is named
+// when both are due).
+bool StalledDue(const Hold& h)
+{
+	return Past(StalledFrom(h), 1) && !Due(h);
+}
+
+// A hold whose end has not come is due by one of its bounds.
+bool AnyBoundDue(bool gateOpen, LONG epoch)
+{
+	for (int i = 0; i < kMaxHolds; ++i)
+		if (g_holds[i].phase == kHeld && !g_holds[i].ended && Due(g_holds[i])) return true;
+	const int head = StalledHead(gateOpen, epoch);
+	return head >= 0 && StalledDue(g_holds[head]);
+}
 }  // namespace
 
 // ---- the interface ---------------------------------------------------------------------------------------------------
@@ -556,6 +615,11 @@ void SetReportSink(ReportFn report) { g_report = report; }
 void SetWatchdogSink(WatchdogFn watchdog) { g_watchdog = watchdog; }
 
 void SetWatchdogBoundSink(WatchdogBoundFn watchdog) { g_watchdogBound = watchdog; }
+
+void SetEndsReader(EndsReaderFn reader) { g_endsReader = reader; }
+void SetFightTime(FightTimeFn fightTime) { g_fightTime = fightTime; }
+
+void SetStandTime(FightTimeFn standTime) { g_standTime = standTime; }
 
 const char* LayoutVerified(int build)
 {
@@ -614,6 +678,8 @@ void SetLimitMs(DWORD limitMs) { g_limitMs = limitMs; }
 
 State CurrentState() { return static_cast<State>(g_state); }
 
+long FightsPlayed() { return (long)(g_dropsEnd - g_notPlayed); }   // 5783: g_notPlayed counts drops by an OwnerEnd only
+
 void AfterCombatCall(uint32_t eventId)
 {
 	if (g_state != kActive)
@@ -667,7 +733,7 @@ void AfterCombatCall(uint32_t eventId)
 		h.id = eventId;
 		h.taken = now;
 		h.position = position;
-		h.due = now + (g_limitMs + kGraceMs) * (DWORD)(position + 1);
+		h.mark = h.takenAt = g_clocks.At(now);
 		h.testEnd = g_testEndMs != 0;
 		h.testEndAt = now + g_testEndMs;
 		h.epoch = epoch;
@@ -715,7 +781,7 @@ void OwnerEnd(uint32_t eventId, bool played)
 		}
 	if (found)
 	{
-		g_lastProgress = now;   // 5257: an end of a hold is the queue's progress
+		g_lastProgress = g_clocks.At(now);   // 5257: an end of a hold is the queue's progress
 		g_progressSeen = true;
 	}
 	LeaveCriticalSection(&g_cs);
@@ -745,11 +811,11 @@ void FightStarted(uint32_t eventId)
 			{
 				g_holds[i].started = true;
 				g_holds[i].startedAt = now;
-				g_holds[i].due = now + g_limitMs + kGraceMs;
+				g_holds[i].mark = g_clocks.At(now);
 				position = g_holds[i].position;
 				// 5257: a start is the queue's progress, and it passes every hold taken before it that is not started yet
 				// (the server skipped those: they stay with their outer bound)
-				g_lastProgress = now;
+				g_lastProgress = g_holds[i].mark;
 				g_progressSeen = true;
 				const LONG seq = g_holds[i].seq;
 				for (int j = 0; j < kMaxHolds; ++j)
@@ -793,6 +859,13 @@ void OnFrame()
 {
 	const LONG frame = InterlockedIncrement(&g_frames);
 	if (g_csInit != 2) return;
+	const DWORD now = g_clock();
+	const int64_t fightUs = g_fightTime ? g_fightTime() : -1;   // 5798
+	const int64_t standUs = g_standTime ? g_standTime() : 0;    // 5819
+	EnterCriticalSection(&g_cs);
+	const DWORD step = g_clocks.seen ? now - g_clocks.last : 0;   // 5778
+	g_clocks.Tick(now, fightUs, standUs);
+	LeaveCriticalSection(&g_cs);
 	if (g_held == 0)
 	{
 		if ((frame % 36000) == 0 && g_takes)
@@ -803,30 +876,31 @@ void OnFrame()
 		}
 		return;
 	}
-	const DWORD now = g_clock();
 	// 5238: the gate as it is now (a close and reopen between the two reads shows the newer epoch: the older holds go)
 	const bool gateOpen = InterlockedCompareExchange(&g_gateOpen, 0, 0) != 0;
 	const LONG epoch = InterlockedCompareExchange(&g_epoch, 0, 0);
+	// 5778: the clocks first (a standstill counts kStandstillMs at most), then the messages that wait, then the bounds. The trigger stream's reader runs after this
+	// function in the frame's chain, so an end that came since the last frame is not read yet: it is read here when a bound is
+	// due (never while the table is locked: OwnerEnd and FightStarted take the lock), and the bounds are judged after it.
+	int waiting = 0;
+	EnterCriticalSection(&g_cs);
+	if (step > kStandstillMs)
+		for (int i = 0; i < kMaxHolds; ++i)
+			if (g_holds[i].phase == kHeld && !g_holds[i].ended) ++waiting;
+	const bool due = AnyBoundDue(gateOpen, epoch);
+	LeaveCriticalSection(&g_cs);
+	if (waiting)
+	{
+		const LONG k = InterlockedIncrement(&g_standstills);
+		if (k <= 20 || (k % 100) == 0)
+			Log(false, "combat hold: no frame for %lu ms while %d fight(s) were held: the game's main thread stood still, the "
+			           "bounds count %lu ms of it (%ld times; ticket 5778)", (unsigned long)step, waiting,
+			    (unsigned long)kStandstillMs, (long)k);
+	}
+	if (due && g_endsReader) g_endsReader();
 	int n = 0;
 	EnterCriticalSection(&g_cs);
-	// 5257 (fork #49): the stalled-queue bound's one candidate, the queue's head: the oldest hold held, not started, not
-	// ended, not passed by a later start, of the gate's current opening. None while a started fight is still held (its own
-	// bound comes first, also in the frame where it fires).
-	int head = -1;
-	bool startedHeld = false;
-	for (int i = 0; i < kMaxHolds; ++i)
-	{
-		const Hold& h = g_holds[i];
-		if (h.phase != kHeld || h.ended) continue;
-		if (h.started)
-		{
-			startedHeld = true;
-			continue;
-		}
-		if (h.passed || !gateOpen || h.epoch != epoch) continue;
-		if (head < 0 || h.seq < g_holds[head].seq) head = i;
-	}
-	if (startedHeld) head = -1;
+	const int head = StalledHead(gateOpen, epoch);
 	for (int i = 0; i < kMaxHolds; ++i)
 	{
 		Hold& h = g_holds[i];
@@ -846,18 +920,12 @@ void OnFrame()
 			h.released = true;
 			h.notTaken = true;
 		}
-		// 5257: the head's stalled-queue bound, (limit + grace) after the last start or end of any hold or after its own take,
-		// whichever is later; only when it comes before the outer bound (that one is named when both are due)
-		if (i == head && !h.ended)
+		if (i == head && !h.ended && StalledDue(h))   // 5257: the head's stalled-queue bound
 		{
-			const DWORD from = (g_progressSeen && (LONG)(g_lastProgress - h.taken) > 0) ? g_lastProgress : h.taken;
-			if ((LONG)(now - (from + g_limitMs + kGraceMs)) >= 0 && (LONG)(now - h.due) < 0)
-			{
-				h.stalled = true;
-				h.stalledMs = now - from;
-			}
+			h.stalled = true;
+			h.stalledMs = g_clocks.RunSince(StalledFrom(h));
 		}
-		if (h.ended || h.stalled || (LONG)(now - h.due) >= 0)
+		if (h.ended || h.stalled || Due(h))
 		{
 			g_drop[n++] = h;
 			h.phase = kFree;
@@ -866,7 +934,7 @@ void OnFrame()
 	}
 	if (n)
 	{
-		g_lastProgress = now;   // 5257: a hold ended this frame (any cause): the queue moved
+		g_lastProgress = g_clocks.At(now);   // 5257: a hold ended this frame (any cause): the queue moved
 		g_progressSeen = true;
 	}
 	LeaveCriticalSection(&g_cs);
@@ -891,6 +959,8 @@ void OnFrame()
 		else
 			_snprintf_s(cause, sizeof(cause), _TRUNCATE, "%s", causeName);
 		const DWORD after = now - h.taken;
+		const DWORD ran = g_clocks.RunSince(h.takenAt);           // 5798: the running time of it (written by this thread alone)
+		const DWORD stoodMs = (LONG)(after - ran) > 0 ? after - ran : 0;   // 5778
 		if (h.notTaken)
 			InterlockedIncrement(&g_releasedNotTaken);
 		else if (h.released)
@@ -915,10 +985,21 @@ void OnFrame()
 				            (unsigned long)(h.startedAt - h.taken), (long)h.position);
 			else if (!h.ended)
 				_snprintf_s(st, sizeof(st), _TRUNCATE, " (queue position %ld)", (long)h.position);
-			Log(loud, "%scombat hold: drop id %lu by %s%s after %lu ms%s, %ld frames: %s, counter %ld -> %ld",
+			char stood[160] = "";   // 5778
+			if (stoodMs)
+				_snprintf_s(stood, sizeof(stood), _TRUNCATE, " (%lu ms of it a standstill of the main thread, not counted)",
+				            (unsigned long)stoodMs);
+			if (!h.ended)   // 5798: which clock it was
+			{
+				const size_t at = strlen(stood);
+				_snprintf_s(stood + at, sizeof(stood) - at, _TRUNCATE, " (fight time %lu ms%s, the server's clock still for %lu)",
+				            (unsigned long)g_clocks.FightSince(h.mark), g_clocks.told ? "" : " by our frames",
+				            (unsigned long)g_clocks.StillSince(h.mark));
+			}
+			Log(loud, "%scombat hold: drop id %lu by %s%s after %lu ms%s%s, %ld frames: %s, counter %ld -> %ld",
 			    loud ? "LOUD: " : "", (unsigned long)h.id, cause,
 			    h.ended && !h.played && !h.released ? " (the server could not play this fight)" : "", (unsigned long)after,
-			    st, (long)h.frames, where, (long)before, (long)(before - 1));
+			    st, stood, (long)h.frames, where, (long)before, (long)(before - 1));
 		}
 		else if (r == kDropGone)
 		{
@@ -934,13 +1015,15 @@ void OnFrame()
 			            (unsigned long)h.id, cause);
 			Refuse("combat-hold-counter", "%s at the drop%s: nothing written", why, d);
 		}
-		// 4783: the watchdog is route S's last safety net; the common state disarms as one (proxy_route_s.h)
+		// 4783: the watchdog is route S's last safety net; the common state disarms as one, or (5783) lets only this fight go
+		// and keeps the hold on (proxy_route_s.h). The hold is gone from the table either way: a late start or end of this
+		// fight names no hold (event ids are never used twice), so it neither ends nor delays a later one
 		// 5257: the bound named when route S's sink takes it
 		if (!h.ended && g_watchdogBound)
-			g_watchdogBound(h.id, after, h.started ? kBoundStarted : h.stalled ? kBoundStalled : kBoundOuter,
+			g_watchdogBound(h.id, after - stoodMs, h.started ? kBoundStarted : h.stalled ? kBoundStalled : kBoundOuter,
 			                h.stalled ? h.stalledMs : 0);
 		else if (!h.ended && g_watchdog)
-			g_watchdog(h.id, after, h.started);
+			g_watchdog(h.id, after - stoodMs, h.started);
 	}
 }
 
@@ -1004,10 +1087,14 @@ void Reset()
 	g_gateOpen = 1;
 	g_epoch = 1;
 	g_notTaken = g_releasedNotTaken = 0;
-	g_lastProgress = 0;
+	g_lastProgress.fight = g_lastProgress.run = 0;
 	g_progressSeen = false;
 	g_takeSeq = 0;
 	g_dropsStalled = 0;
+	g_clocks.Reset();
+	g_fightTime = NULL;
+	g_standTime = NULL;
+	g_standstills = 0;
 	g_chained = NULL;
 }
 void SetClock(ClockFn clock) { g_clock = clock ? clock : TickClock; }
@@ -1027,6 +1114,7 @@ long Starts() { return g_starts; }
 long UnknownStarts() { return g_unknownStart; }
 long DropsOuter() { return g_dropsOuter; }
 long DropsStalled() { return g_dropsStalled; }
+long Standstills() { return g_standstills; }
 long NotTaken() { return g_notTaken; }
 long ReleasedNotTaken() { return g_releasedNotTaken; }
 int Held() { return (int)g_held; }
@@ -1061,6 +1149,9 @@ HMODULE SelfModule()
 	                   reinterpret_cast<LPCSTR>(&SelfModule), &self);
 	return self;
 }
+
+// One line of the report's tail in vpproxy.log (the sink of ProxyReport::ReportNonFatal).
+void ReportLog(const char* line) { ProxyRtInt::Log("%s", line); }
 
 // The D118 report of the non-fatal stage "combat-hold" and the helper's popup. On its own thread: a refusal can come on
 // the main thread inside a Lua listener (the frame hook), where no report is written (ticket 0487's rule).
@@ -1098,21 +1189,9 @@ DWORD WINAPI ReportThread(LPVOID)
 		CountersLine(c, sizeof(c));
 		in.session.push_back(c);
 	}
-	std::wstring root, dir;
-	std::vector<std::string> lines;
-	if (!ProxyReport::Root(&root))
-		lines.push_back("report: FAILED: the Documents folder could not be found; no report");
-	else
-		ProxyReport::Write(in, root, &dir, &lines);
-	for (size_t i = 0; i < lines.size(); ++i) ProxyRtInt::Log("combat hold: %s", lines[i].c_str());
-	if (dir.empty()) dir = root;
-	std::string helperLine;
-	const bool started = ProxySession::StartHelper(ProxySession::Widen(s.proxyDir), L"popup", dir,
-	                                               s.iniFound ? ProxySession::Widen(s.iniPath) : std::wstring(),
-	                                               &helperLine);
-	ProxyRtInt::Log("combat hold: %s%s; the game goes on (non-fatal)", started ? "" : "the popup FAILED to start: ",
-	                ProxyReport::Scrub(helperLine).c_str());
-	ProxyRtInt::LogFlush();
+	// Ticket 5510: the shared tail (proxy_report.h ReportNonFatal, ticket 5414); the inline form's lines, order and flush.
+	const ProxyReport::NonFatalSink sink = {"combat hold", "the popup FAILED to start: ", ReportLog, ProxyRtInt::LogFlush, NULL};
+	ProxyReport::ReportNonFatal(in, s.proxyDir, s.iniFound ? s.iniPath : std::string(), sink);
 	return 0;
 }
 

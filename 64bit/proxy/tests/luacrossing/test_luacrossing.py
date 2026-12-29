@@ -7,7 +7,8 @@ EngineCalls, MirrorBegin, StillValid), compiled from the product's own text (cop
 
     python -I proxy/tests/luacrossing/test_luacrossing.py --scratch <empty or new dir> [--no-asan] [-v]
 
-1. today    built with -DLUACROSSING_TODAY (as before 5491 and 5501: every reply a std::string, every flush under the
+Ticket 5906 adds the token index (TokenIndex, dropped at a map generation's end): -DTOKENINDEX_TODAY keeps it (as before).
+1. today    built with -DLUACROSSING_TODAY -DTOKENINDEX_TODAY (as before 5491 and 5501: every reply a std::string, every flush under the
             lock, PhaseWord's null handle looked up under the lock): the failing-first arm. Passes only when the program
             FAILS exactly the checks marked [5491] and [5501] and passes the others.
 2. proxy    5491's code, the proxy's toolchain (clang-cl -m32 in the VS 2008 environment, VC9 headers, /MT): every check
@@ -106,7 +107,7 @@ def run(exe, env=None, memcap=False):
 
 
 def test_today(s):
-    exe, log = build_clang(s / 'today', ['LUACROSSING_TODAY'])
+    exe, log = build_clang(s / 'today', ['LUACROSSING_TODAY', 'TOKENINDEX_TODAY'])
     if not check('today: built (clang-cl -m32, -DLUACROSSING_TODAY)', exe is not None, log):
         return
     rc, out = run(exe)
@@ -114,13 +115,16 @@ def test_today(s):
     m, fails = parse(out)
     marked = [f for f in fails if f.startswith('[5491]')]
     marked01 = [f for f in fails if f.startswith('[5501]')]
-    other = [f for f in fails if not f.startswith('[5491]') and not f.startswith('[5501]')]
+    marked06 = [f for f in fails if f.startswith('[5906]')]
+    other = [f for f in fails if not f[:6] in ('[5491]', '[5501]', '[5906]')]
     check('today (failing first): the program fails (exit 1) with a summary line', rc == 1 and m is not None,
           'exit %d' % rc)
     check('today (failing first): every [5491] check fails (%d of 5): replies on the heap, empty flushes and token lookups under the lock' %
           len(marked), len(marked) == 5, '; '.join(fails))
     check('today (failing first): every [5501] check fails (%d of 3): PhaseWord locks and counts a miss for the null handle' %
           len(marked01), len(marked01) == 3, '; '.join(fails))
+    check('today (failing first): every [5906] check fails (%d of 3): the token index keeps every ended generation' %
+          len(marked06), len(marked06) == 3, '; '.join(fails))
     check('today (failing first): no other check fails', not other, '; '.join(other))
 
 

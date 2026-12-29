@@ -92,6 +92,10 @@ size: [evidence/5418/removed.tsv](evidence/5418/removed.tsv). Branches kept (no 
 After: 193 entries in `git worktree list` (336 when the removal started: 7 new worktrees appeared during the dry runs
 and 4 during the removal), 159 folders under `.claude/worktrees`, none prunable.
 
+### 4.2a MC, 2026-12-17 23:57 to 2026-12-18 00:50 EST `[L]`
+
+Cause found by MC-B (#46675) after the Lightbearer saw C: fall about 7.5 GiB/h (#46672): 403 `agent-*` worktrees, about 0.45 GB each before any build (71 made on 2026-12-17, 27 after 20:00). Pass: plain `git worktree remove <path>` (no `--force`) on every `agent-*` worktree whose newest of the gitdir's HEAD, index and logs/HEAD and the folder itself was over 6 h old; branches were kept, so nothing committed is lost, and git itself refuses any worktree with local changes or untracked files. Result: 199 removed, 169 refused (local changes or untracked files: the empty `.implementer-worktree` marker counts), 5 locked, 31 used in the last 6 h. C: free 97.2 GB to 174.3 GB (77 GB). The 169 refused need the 5418 proof tool (section 3) or a look each. Branch refs of the removed ones stay until a branch clean-up.
+
 ### 4.3 What the next pass should know
 
 - Run the dry run first and read its keep reasons; then remove from it with `--from-dry` (the proofs are not redone).
@@ -100,3 +104,120 @@ and 4 during the removal), 159 folders under `.claude/worktrees`, none prunable.
 - The 27 with local changes are mostly empty-marker plus an untracked scratch folder (`scratch-*/`, `.scratch*/`,
   evidence not committed) or a finished lead's uncommitted MC-STATE edits: the same judgement applies.
 - Rows kept only for the 24 h open-ticket rule (17 in dry 2) become removable a day later if still idle.
+
+### 4.4 Ticket 5769 step 1, 2026-12-18 15:02-16:06 EST, read only `[L]`
+
+Nothing was removed. 263 folders under `.claude/worktrees`, 92.6 GB (main 23629907b). One row a folder, with branch,
+tickets and states, proof, idle hours, size and reason: [worktrees.tsv](../../server/evidence/5769/worktrees.tsv).
+
+| group | folders | GB | what it means |
+|---|---|---|---|
+| removable-a | 2 | 0.7 | clean, every commit on origin or main |
+| removable-b | 55 | 19.8 | clean, commits on no remote, content proven on main per path (section 2); the local branch stays |
+| decision: not proven | 27 | 9.0 | clean, ticket done or withdrawn, paths in [unproven.tsv](../../server/evidence/5769/unproven.tsv); every commit stays on its local branch |
+| decision: stale | 11 | 3.2 | shows 1 to 1496 staged changes but holds no work: its branch moved on from another folder, index and files equal an older commit of that branch |
+| decision: own files | 13 | 4.1 | changed or untracked files whose content is nowhere else |
+| decision: files on main or a branch | 3 | 0.7 | changed or untracked files whose content main or a branch has |
+| decision: other | 2 | 0.0 | leftovers git does not know: an empty folder and one with only a `.git` file |
+| keep | 150 | 55.0 | changed in the last 24 h (or 3 days), ticket not done, protected name, ticket or epic, locked, in use, not `agent-*` |
+
+- **Of the 13 with own files, two hold code that main lacks:** `agent-ac4419edfc520898a` (5429, `tools/mp/pair/flow.py`:
+  `LogMark` sees a log that was made again and is already longer) and `agent-af6c22c7864afc809` (5234,
+  `shell/composite/unit_filter.cpp`: a diagnostic count of bad bone rows). The rest is scratch: briefs, logs, polling
+  scripts, a 12 MB desk dump, an older `tools/netshape/profile.py` (main has `ns_profile.py`), other versions of 5303's
+  and 5454's evidence.
+- **Ignored files:** 0.45 GB in all 263 folders, interpreter and build output; no save, live log, picture, bundle or
+  `.profdata` in any `agent-*` folder. No junction or symlink in any folder, no file hidden from `git status`.
+- **13 of the kept (4.7 GB) are kept only because their done or withdrawn ticket belongs to epic 0042 or 0686,** which
+  the MC protects as a whole; the tool proves all 13.
+- **Where the tool and the ticket's acceptance differ.** The acceptance asks for commits on origin or main: only 2
+  folders pass. The tool proves content per path, because branches reach main as squashes: 55 more. The tool also does not
+  look at: processes that use a folder, links, ignored files, files hidden from `git status`, the queue's ticket states
+  (it reads the tracker file only), commits that only the folder's own HEAD history names, pushed but unproven branches.
+  `server/evidence/5769/wt_survey.py` and `wt_changes.py` do, and `wt_list.py` joins all of it.
+- **Two traps.** (1) `wt_prove.py` ends with WinError 206 on a branch with a very long path list (above 32,767
+  characters on one command line) and writes nothing, after 15 minutes of work; `server/evidence/5769/wt_dry.py` runs it
+  unchanged with such calls cut up and keeps finished proofs. (2) `git status` rewrites a worktree's index, which makes
+  it look used: set `GIT_OPTIONAL_LOCKS=0` for every look.
+- Times: survey 16 min (263 folders, below normal priority), dry run 23 min, rehearsal of step 2 under 2 min.
+
+The command of step 2, from the main checkout (the result is in 4.5):
+
+```
+export GIT_OPTIONAL_LOCKS=0
+python -I -X utf8 server/evidence/5769/wt_survey.py --repo <main checkout> --out C:/c5-64bit-work/5769/again.json   # processes, 16 min; optional
+python -I -X utf8 research/06-tooling-and-workflows/evidence/5418/wt_prove.py --repo <main checkout> \
+  --out C:/c5-64bit-work/5769/removed.json --idle-h 24 --open-ticket-idle-h 24 \
+  --from-dry server/evidence/5769/step2.json --remove
+```
+
+`step2.json` holds only the 57 removable rows with their HEADs; the tool skips every other folder and any of the 57 whose
+HEAD, status or age changed. All 57 carry the implementers' empty `.implementer-worktree` file, which the tool deletes
+first, since plain `git worktree remove` refuses an untracked file. The same command without `--remove` named the same 57 at
+16:05. `git worktree prune --dry-run -v` named nothing.
+
+### 4.5 Ticket 5769 step 2, run by the MC, 2026-12-18 16:21 EST `[L]`
+
+The command above on the 57: **57 removed, 0 failed, 208 kept**, 20.5 GB by the tool's record
+(`C:/c5-64bit-work/5769/removed.json`, main 56ebb2039); the 57 names are exactly those of `step2.json`. Then `git worktree
+prune`. C: free afterwards: 135 GB (MC #48312); 130 GB at 15:02, with other work writing to C: in between. The branches stay.
+
+### 4.6 Second list, open (the 56 that need a decision, state of 2026-12-18 15:19)
+
+Nothing here goes without the MC's yes. Names and reasons are the `decision` rows of
+[worktrees.tsv](../../server/evidence/5769/worktrees.tsv).
+
+| group | folders | GB | after a yes | look first? |
+|---|---|---|---|---|
+| 2a not proven on main | 27 | 9.0 | **the same command**, with `--from-dry server/evidence/5769/second-list-2a.json` | no: clean folders, every commit stays on its local branch. It waives the ticket's rule "no unpushed commits"; pushing the branches first would keep it |
+| 2b stale | 11 | 3.2 | not by this command: the tool and plain `git worktree remove` both refuse staged changes. The MC names the way (bring the folder to its branch's state first, or an exception to "never `--force`") | no: index and files equal a commit of the folder's own branch |
+| 2c own files | 13 | 4.1 | not by this command | **yes**, see below |
+| 2d files on main or a branch | 3 | 0.7 | not by this command: the changed files have to go first | no: the same content is in a commit |
+| 2d leftovers git does not know | 2 | 0.0 | not by this command: they are not worktrees (one is empty, one holds a lone `.git` file) | no |
+
+`second-list-2a.json` carries the 27 with their HEADs as the tool's `would-remove` rows. They are **not** proven: there the
+MC's yes stands in the place of the proof. The tool still checks lock, status, HEAD and age. This list was not rehearsed.
+
+Of 2c's 13:
+
+- **Kept until their owners are asked (MC #48312):** `agent-ac4419edfc520898a` (5429, `LogMark` in
+  `tools/mp/pair/flow.py`) and `agent-af6c22c7864afc809` (5234, the diagnostic in `shell/composite/unit_filter.cpp`).
+  Main has neither change.
+- **Somebody looks first, 11:** scratch, logs and briefs in `agent-a17e0fc5a1ad15b99` (5509), `agent-a5aef307be12fcc68`
+  (5162), `agent-a61a41d37c286f300` (0562), `agent-ab999b9013953fd95` (5270), `agent-ae504137493778054` (5469),
+  `agent-adeadf3fa6266fa60` (5231); other versions of evidence that main has in `agent-aad19b3284e2e7e04` (5303) and
+  `agent-af10bb0c0ff0b0367` (5454); a small change in `agent-a339b62dcf4c50ed7` (3704, one line marked as a local build
+  fix) and `agent-aac47e69daa375d63` (0681, one line of `arm2.sh`); `agent-a3c7a7b585bd7a6e7` (5427, `profile.py`; main
+  has `ns_profile.py`). By name, size and, for the changed files, the diff, nothing here looks worth keeping `[I]`; the
+  scratch files were not read one by one.
+
+## 5. DECIDED: how the number stays small (MC #48312, 2026-12-18)
+
+Of the folders that existed on 2026-12-18 at 16:00, 39 were made on 2026-12-17 and 55 that day, about 0.37 GB each: up to
+20 GB a day.
+
+1. **The worker, at hand-back,** names its worktree folder (`agent-...`) in the hand-back and leaves nothing uncommitted in
+   it: what matters is committed, scratch belongs in `C:/c5-64bit-work/<ticket>/`. Check: `git status --short` shows at most
+   `.implementer-worktree`.
+2. **The MC, once a day,** runs this pass on the folders idle for 24 h whose ticket is done. From the main checkout, with one
+   `--skip-name` for each running or parked agent of both accounts:
+
+```
+export GIT_OPTIONAL_LOCKS=0
+mkdir -p C:/c5-64bit-work/worktrees
+ARGS="--repo . --idle-h 24 --open-ticket-idle-h 100000 --protect worker-desk --protect epic-1200-ipc-transport-32a9c4 --protect lead5393-11 --protect oneoff-9001-tracker-page-5e20a7 --protect oneoff-9081-installer-customizations-a02082 --protect oneoff-9082-beta-known-issues-79179a --skip-name <agent id> --skip-name <agent id>"
+python -I -X utf8 server/evidence/5769/wt_dry.py $ARGS --out C:/c5-64bit-work/worktrees/dry.json
+# read the would-remove rows, then
+python -I -X utf8 research/06-tooling-and-workflows/evidence/5418/wt_prove.py $ARGS --out C:/c5-64bit-work/worktrees/removed.json --from-dry C:/c5-64bit-work/worktrees/dry.json --remove
+git worktree prune
+```
+
+- **`--open-ticket-idle-h 100000` is what makes "whose ticket is done" hold.** With 24 the tool also takes a folder whose
+  ticket is open once it is idle for a day: in 5769's dry run 17 such folders were `would-remove` (5769's own list had taken
+  them out). With 100000 (11 years) an open ticket's folder always counts as used `[C]` (impl-5769, read in `wt_prove.py`).
+  The tool counts only `done` and `closed` in the tracker file as done; a `dropped` ticket's folder stays.
+- The tool does not see a process that uses a folder: the `--skip-name` list has to be complete.
+- Run as a whole in this form: not yet. The dry run took 23 min for 263 folders.
+
+3. Not decided, offered with the proposal: `.implementer-worktree` in `.gitignore`, so that plain `git worktree remove`
+   works on a clean folder; `wt_dry.py`'s cutting of long calls moved into `wt_prove.py`.

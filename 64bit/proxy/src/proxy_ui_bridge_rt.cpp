@@ -35,6 +35,7 @@
 //     MinimapTextureBroadcastEvent into the main section's VPShellMinimap block (shell_shared.h) for the composite's
 //     probe (shell/composite/minimap_copy.cpp); 0 (the product) installs nothing of it.
 #include "proxy_turnstatus.h"
+#include "proxy_core_wake.h"  // ticket 5811
 #include "proxy_rt_internal.h"
 #include "proxy_rt_logic.h"
 #include "proxy_report.h"
@@ -42,8 +43,12 @@
 #include "proxy_u8.h"  // ticket 0920
 #include "proxy_ui_bridge.h"
 #include "proxy_ui_bridge_rt.h"
+#include "proxy_drawlists.h"
+#include "proxy_pool_guard.h"
 #include "proxy_uidraw.h"
 #include "proxy_livereload.h"   // ticket 0586
+#include "proxy_live_apply.h"   // ticket 5731: ProxyLive::Refuse
+#include "proxy_name_trim.h"    // ticket 5860
 namespace ProxyCombatHold  // proxy_combat_hold.cpp (ticket 4773, route S): its drop runs in the bridge's frame hook
 {
 void Init(void (*existingFrameHook)());
@@ -85,6 +90,12 @@ bool Allowed();
 uint32_t ViewGen();
 void SetClear(bool clear);
 int BitNow();
+}
+namespace ProxyShellOverlay  // proxy_shell.cpp (ticket 5729): the view mask's side of a live change
+{
+bool CanHandOver(char* why, size_t cap);
+void SetOption(int which, bool on);
+void PathFrame();   // ticket 5803
 }
 
 const ProxyLogic::Settings& ProxyIniSettings();  // proxy_update.cpp
@@ -171,6 +182,8 @@ UiBridge::MinimapRoute g_route;     // ticket 5203: route (a)'s decision
 uint32_t g_mmRouteLines = 0;
 bool g_mmLastLive = false;
 int g_mmLastBox = -1;
+volatile LONG g_mmWant = -1;        // ticket 5729: the live value handed over by the options' apply (-1 = none waits)
+uint32_t g_mmKept = 0;              // ticket 5729: broadcasts kept while the game draws its own minimap (D255)
 HANDLE g_mmMap = NULL;
 VPShellHeader* g_mmHdr = NULL;
 wchar_t g_mmName[256];
@@ -247,7 +260,10 @@ void MinimapHook(const UiBridge::MinimapBroadcast& m)
 	g_mmLast = m;
 	g_mmHaveBroadcast = true;
 	g_mmPending = true;
-	MinimapTryWrite();
+	// ticket 5729: the listener is there in every session, because the EXE announces the texture once per load; with the
+	// option off the values are only kept (written when the option is switched on), so no other part sees them
+	if (g_mmProbe || g_mmServer) MinimapTryWrite();
+	else ++g_mmKept;
 }
 
 // ---- ticket 5203: route (a), once per frame on the main thread ---------------------------------------------------------
@@ -301,7 +317,7 @@ void RouteLog(const char* fmt, ...)
 }
 
 // Ticket 5206 (a): the loaded map's plots from the camera block's grid constants in the main section (shell_shared.h
-// VPShellCamera: samplesX = 64 W, samplesY = 64 (H + 4), gridValid 1 while the EXE's grid is made for a map; the composite
+// VPShellCamera: samplesX = 64 W (64 (W + 4) when the map does not wrap, 5922), samplesY = 64 (H + 4), gridValid 1 while the EXE's grid is made for a map; the composite
 // writes the block under its seqlock at every Present; the server's minimap takes the same grid for this map, 4.11). A
 // torn read keeps the last size; a grid not valid, never written or not of that form = 0 x 0 (not known: no size check).
 int g_mmMapW = 0, g_mmMapH = 0;
@@ -321,9 +337,10 @@ void LoadedMapSize(int* w, int* h)
 			if (s0 & 1) continue;
 			MemoryBarrier();
 			const uint32_t valid = c->gridValid, sx = c->samplesX, sy = c->samplesY;
+			const int32_t wrapX = c->wrapX;
 			MemoryBarrier();
 			if (c->seq != s0) continue;
-			UiBridge::MapSizeFromGrid(valid, sx, sy, &g_mmMapW, &g_mmMapH);   // 0 x 0 when not valid (tested)
+			UiBridge::MapSizeFromGrid(valid, wrapX, sx, sy, &g_mmMapW, &g_mmMapH);   // 0 x 0 when not valid (tested)
 			break;
 		}
 	}
@@ -443,10 +460,262 @@ void TurnStatusFrame()
 	ProxyRtInt::Log("%s", line);
 }
 
+// Ticket 5729: [Renderer] ServerMinimap switched in the running game. The options' apply hands the value over from the
+// thread of ICvGame1::Update (OverlayLive); it is taken here, on the main thread at the top of a frame, so that the view
+// bit and the words the compositor and the server read change between two frames of the EXE. Only the newest value counts:
+// a value switched back before it was taken changes nothing.
+//   on:  the route runs from this frame; the EXE keeps drawing until the route says LIVE (the server's picture of the
+//        current box is in the compositor's hands), as after a load.
+//   off: the bit is set back at once (the EXE draws this frame's minimap: its redraw word is kept while the bit is
+//        cleared), and the box is published as OFF: the compositor stops copying, the server draws no more pictures.
+void MinimapLiveStep()
+{
+	const LONG want = g_mmWant;
+	if (want < 0) return;
+	if ((want != 0) != g_mmServer)
+	{
+		if (want != 0)
+		{
+			if (!ProxyMinimapFog::EnableReader())   // it logged its reason, LOUD
+				ProxyRtInt::Log("options: LOUD: live: [Renderer] ServerMinimap = 1 NOT applied: the game's explored area cannot be "
+				                "read on this version of the game (line above): the game goes on drawing its own minimap");
+			else
+			{
+				g_mmServer = true;
+				ProxyShellOverlay::SetOption(0, true);
+				MinimapTryWrite();
+				ProxyRtInt::Log("options: live: [Renderer] ServerMinimap = 1 applied: the game draws its minimap until the server's "
+				                "first picture is ready, then the server's is shown");
+			}
+		}
+		else
+		{
+			UiBridge::MinimapRouteIn in;
+			memset(&in, 0, sizeof(in));
+			in.viewGen = ProxyShellMinimap::ViewGen();
+			g_route.Step(in);                        // not live: the next switch starts from "kept"
+			ProxyShellMinimap::SetClear(false);      // writes the view at once
+			ProxyShellOverlay::SetOption(0, false);
+			g_mmServer = false;
+			g_mmLastLive = false;
+			g_mmLastBox = -1;
+			if (MinimapOpenMain())
+			{
+				VPShellMinimapLive* L = VPSHELL_MMLIVE(g_mmHdr);
+				LONG s = InterlockedIncrement((volatile LONG*)&L->seqP);
+				if (!(s & 1)) InterlockedIncrement((volatile LONG*)&L->seqP);
+				MemoryBarrier();
+				L->boxState = VPMMBOX_OFF;
+				MemoryBarrier();
+				InterlockedIncrement((volatile LONG*)&L->seqP);
+				L->bitCleared = 0;
+			}
+			ProxyRtInt::Log("options: live: [Renderer] ServerMinimap = 0 applied: the game draws its own minimap from this frame");
+		}
+	}
+	InterlockedCompareExchange(&g_mmWant, -1, want);   // a newer value that came meanwhile is taken at the next frame
+}
+
+// ---- ticket 5729: the arc and the path: who draws them, once per frame on the main thread ------------------------------
+// UiBridge::OverlayOwner decides; this reads its inputs, makes its changes (the EXE's view bit and the posting in one
+// call, before this frame's draws) and words its lines. Off and never switched on: one flag test per overlay and frame.
+struct OverlayGlue
+{
+	UiBridge::OverlayOwner owner;
+	bool active;                // the option is on, or the server still owns it
+	bool option;
+	uint32_t shown;             // frames of the server's turn in which the overlay was shown (the game's are not counted)
+	uint32_t drawnAt;           // the server's count of drawn frames at the last change of the owner
+	uint32_t startBack;         // ticket 5732: starts of this process whose pass never came and that went back to the game
+};
+OverlayGlue g_ovl[UiBridge::kOvlCount];
+volatile LONG g_ovlWant[UiBridge::kOvlCount] = {-1, -1};   // the live value handed over (-1 = none waits)
+
+// The server's ready bit of an overlay, false once that server has ended (its section outlives it). why: the reason of a
+// false, for the LOUD lines (ticket 5732).
+const char* g_ovlWhy[UiBridge::kOvlCount] = {"", ""};
+bool OverlayReady(int o)
+{
+	static uint32_t s_pid = 0;
+	static HANDLE s_server = NULL;
+	static uint32_t s_frames = 0;
+	g_ovlWhy[o] = "the server's picture section is not there";
+	if ((!g_mmHdr || (++s_frames % 60) == 0) && !MinimapOpenMain()) return false;
+	const VPShellOverlay* b = VPSHELL_OVERLAY(g_mmHdr);
+	if (!(b->bits & (o == UiBridge::kOvlArc ? VPOVL_ARC : VPOVL_PATH)))
+	{
+		g_ovlWhy[o] = b->serverPid ? "the server says that its drawing pass is not ready (its render log names the cause)"
+		                           : "the server has not reported its drawing passes";
+		return false;
+	}
+	g_ovlWhy[o] = "the server's process has ended or cannot be watched";
+	const uint32_t pid = b->serverPid;
+	if (pid != s_pid)
+	{
+		if (s_server) CloseHandle(s_server);
+		s_pid = pid;
+		s_server = pid ? OpenProcess(SYNCHRONIZE, FALSE, pid) : NULL;
+		if (!s_server)
+			ProxyRtInt::Log("LOUD: the server's process (pid %u) cannot be watched (error %lu): its arc and path markers count as "
+			                "not ready", pid, GetLastError());
+		else
+			ProxyRtInt::Log("the server's arc and path markers: state 0x%X of server pid %u, generation %u", b->bits, pid,
+			                b->generation);
+	}
+	return s_server && WaitForSingleObject(s_server, 0) == WAIT_TIMEOUT;
+}
+
+// The server's count of frames it drew with the overlay (0 without a section).
+uint32_t OverlayDrawn(int o) { return g_mmHdr ? VPSHELL_OVERLAY(g_mmHdr)->drawn[o == UiBridge::kOvlArc ? 0 : 1] : 0; }
+
+const char* OverlayKey(int o) { return o == UiBridge::kOvlArc ? "ServerArc" : "ServerPath"; }
+const char* OverlayWhat(int o) { return o == UiBridge::kOvlArc ? "the arc of a ranged attack" : "the markers of a planned move"; }
+
+void OverlaySay(int o, UiBridge::OverlayOwnerSay say)
+{
+	const char* const kWhat = OverlayWhat(o);
+	const bool server = g_ovl[o].owner.Server(), on = g_ovl[o].option;
+	const UiBridge::OverlaySeen s = UiBridge::GetOverlaySeen((UiBridge::Overlay)o);
+	char head[80];
+	_snprintf_s(head, sizeof(head), _TRUNCATE, "live: [Renderer] %s = %d", OverlayKey(o), on ? 1 : 0);
+	// the turn that ends here: what the server drew in it. Both at once: any frame of the server's in the game's turn
+	const uint32_t drawn = OverlayDrawn(o), at = g_ovl[o].drawnAt;
+	const uint32_t turn = drawn >= at ? drawn - at : drawn;   // less: another server's count, from 0
+	switch (say)
+	{
+	case UiBridge::kOwnToServer:
+		ProxyRtInt::Log("options: %s%s applied: the server draws %s from its next showing (change %u; while the game drew it, %u of "
+		                "its events stayed with the game and the server drew it in %u frames, right is 0)", turn ? "LOUD: " : "", head,
+		                kWhat, g_ovl[o].owner.Changes(), s.notPosted, turn);
+		break;
+	case UiBridge::kOwnToExe:
+		ProxyRtInt::Log("options: %s%s: the game draws %s from its next showing (change %u; in the server's turn it was shown in "
+		                "%u frames, and the server drew %u new frames with it)", head, on ? " is not in effect" : " applied", kWhat,
+		                g_ovl[o].owner.Changes(), g_ovl[o].shown, turn);
+		break;
+	case UiBridge::kOwnHeld:
+	case UiBridge::kOwnHeldLong:
+		ProxyRtInt::Log("options: %s waits%s: %s %s: %s draws it until it is gone", head,
+		                say == UiBridge::kOwnHeldLong ? " for a minute now" : "", kWhat,
+		                s.shown == 1 ? "is on the screen" : "may be on the screen (its next hiding tells)",
+		                server ? "the server" : "the game");
+		break;
+	case UiBridge::kOwnNotReady:
+		ProxyRtInt::Log("options: LOUD: %s is NOT in effect: the server is not able to draw %s (its own log says why): the game "
+		                "goes on drawing it; it changes by itself once the server is", head, kWhat);
+		break;
+	case UiBridge::kOwnStartNotReady:   // ticket 5732
+		ProxyRtInt::Log("options: LOUD: [Renderer] %s = 1 is NOT in effect: %u s into the game the server is still not able to draw "
+		                "%s: %s. The game draws it from now on; the server takes it over by itself once it is able to (count %u, "
+		                "ticket 5732)", OverlayKey(o), (unsigned)(UiBridge::kOwnNotReadyMs / 1000), kWhat, g_ovlWhy[o],
+		                g_ovl[o].startBack);
+		break;
+	case UiBridge::kOwnReadyLost:
+		ProxyRtInt::Log("options: LOUD: %s: the server can no longer draw %s (its own log says why): the game draws it again "
+		                "from its next showing", head, kWhat);
+		break;
+	default:
+		break;
+	}
+}
+
+void OverlayFrame(int o)
+{
+	OverlayGlue& g = g_ovl[o];
+	const UiBridge::Overlay ov = (UiBridge::Overlay)o;
+	const LONG want = g_ovlWant[o];
+	if (want >= 0)
+	{
+		g.option = want != 0;
+		if (g.option && !g.active)
+		{
+			g.active = true;
+			UiBridge::SetOverlayPosting(ov, g.owner.Server());   // the game's until the owner changes: no record goes out
+			if (ov == UiBridge::kOvlArc) ProxyUiBridgeRt::RequestArrows();   // nothing when its listeners are there
+			else
+			{
+				UiBridge::SetPathKeep(true);
+				ProxyUiBridgeRt::RequestPath();
+			}
+		}
+		InterlockedCompareExchange(&g_ovlWant[o], -1, want);   // a newer value is taken at the next frame
+		if (g.option == g.owner.Server())   // e.g. off again before a change to on was made
+			ProxyRtInt::Log("options: live: [Renderer] %s = %d applied: nothing to change: the %s draws %s", OverlayKey(o),
+			                g.option ? 1 : 0, g.option ? "server" : "game", OverlayWhat(o));
+	}
+	if (!g.active) return;
+	char why[8];
+	if (!ProxyShellOverlay::CanHandOver(why, sizeof(why))) return;   // no server picture in this session: as the start left it
+	const UiBridge::OverlaySeen s = UiBridge::GetOverlaySeen(ov);
+	UiBridge::OverlayOwnerIn in;
+	in.option = g.option;
+	in.ready = OverlayReady(o);
+	in.shown = s.shown;
+	in.events = s.events;
+	in.now = GetTickCount();
+	const UiBridge::OverlayOwnerSay say = g.owner.Step(in);
+	if (g.owner.Changed())
+	{
+		UiBridge::SetOverlayPosting(ov, g.owner.Server());
+		ProxyShellOverlay::SetOption(ov == UiBridge::kOvlArc ? ProxyUiBridgeRt::kOverlayArc : ProxyUiBridgeRt::kOverlayPath,
+		                             g.owner.Server());
+	}
+	if (say == UiBridge::kOwnStartNotReady) ++g.startBack;   // ticket 5732
+	if (say != UiBridge::kOwnQuiet) OverlaySay(o, say);
+	if (g.owner.Changed())
+	{
+		g.drawnAt = OverlayDrawn(o);
+		g.shown = 0;
+	}
+	else if (g.owner.Server() && s.shown == 1)
+		++g.shown;
+	if (ov == UiBridge::kOvlPath && g.owner.Server()) ProxyShellOverlay::PathFrame();   // ticket 5803
+	if (!g.option && !g.owner.Server())   // settled on the game: its listeners only count from here
+	{
+		g.active = false;
+		if (ov == UiBridge::kOvlPath) UiBridge::SetPathKeep(false);
+	}
+}
+
+// A boot with the option on (RequestArrows, RequestPath from proxy_shell.cpp): the server owns it from the start, as the
+// start's server.cfg line and view bit say. A request made by OverlayFrame itself finds the overlay active.
+void OverlayAtBoot(int o)
+{
+	if (g_ovl[o].active) return;
+	g_ovl[o].active = g_ovl[o].option = true;
+	g_ovl[o].owner.Start(true);
+}
+
+// Ticket 5731 (proxy_ui_bridge_rt.h WatchUnitsRefused): about twice a second, one look at one word, only after a switch on
+volatile LONG g_refusedWatch = 0;
+DWORD WINAPI UnitsRefusedThread(LPVOID serverPid);
+
+void UnitsRefusedStep()
+{
+	static uint32_t s_frames = 0;
+	if (!g_refusedWatch || (++s_frames % 30) != 0 || !MinimapOpenMain()) return;
+	const VPShellOverlay* b = VPSHELL_OVERLAY(g_mmHdr);
+	if (!(b->refused & VPREF_UNITS)) return;
+	InterlockedExchange(&g_refusedWatch, 0);   // once per process: a refused switch is not tried again
+	HANDLE t = CreateThread(NULL, 0, UnitsRefusedThread, (LPVOID)(ULONG_PTR)b->serverPid, 0, NULL);
+	if (t)
+	{
+		CloseHandle(t);
+		return;
+	}
+	ProxyRtInt::Log("LOUD: the refused switch's report thread could not start (error %lu): no report (ticket 5731)", GetLastError());
+	ProxyLive::Refuse(Vp64Opt::kServerUnits, 1, "the server could not take the units over", "");
+}
+
 void MinimapFrameHook()
 {
+	ProxyCoreWake::OnFrame();  // ticket 5811 (K86): a lost wake-up of the EXE's game-core thread
 	TurnStatusFrame();
 	ProxyMinimapFog::FrameHook();
+	OverlayFrame(UiBridge::kOvlArc);
+	OverlayFrame(UiBridge::kOvlPath);
+	MinimapLiveStep();
+	UnitsRefusedStep();   // ticket 5731
 	if (!g_mmProbe && !g_mmServer) return;
 	if (g_mmPending && (++g_mmFrames % 60) == 0) MinimapTryWrite();
 	if (g_mmServer) RouteFrame();
@@ -477,21 +746,12 @@ std::string FindRunFolder(const ProxyLogic::Settings& s, const std::string& cfgI
 	return best.empty() ? std::string() : root + "\\" + best;
 }
 
-// The D119 report of the non-fatal stage "uidraw" and the helper's popup (a stock-session popup: the game goes on).
-void WriteUiDrawReport()
+// What the bridge's non-fatal reports share: the builds, the logs' tails, the options file, the mods.
+void ReportFiles(ProxyReport::Input& in)
 {
 	const ProxyLogic::Settings& s = ProxyIniSettings();
-	ProxyReport::Input in;
-	in.stage = "uidraw";
-	in.code = g_uidrawCode;
-	in.details.push_back(g_uidrawDetail);
-	// ticket 0487, D118
-	in.details.push_back("non-fatal: the game goes on with the EXE's stock 1 MB / 4,096-command UI "
-	                     "draw buffers; more than about 450 unit flags in view can crash it");
 	in.d33 = false;
 	in.nonFatal = true;
-	in.summary = "The patch could not enlarge the game's interface drawing buffers (uidraw: " + in.code +
-	             "); the game goes on, but many unit flags on screen may crash it.";
 	{
 		char id[1024];
 		ProxyBuildIdText(SelfModule(), id, sizeof(id));
@@ -531,22 +791,83 @@ void WriteUiDrawReport()
 		wchar_t opt[1024];
 		if (Vp64Opt::DefaultPath(opt, sizeof(opt) / sizeof(opt[0])) != Vp64Opt::kPathNone) in.copiesW.push_back(opt);
 	}
-	{
-		char line[400];
-		ProxyUiDraw::StatusLine(line, sizeof(line));
-		in.session.push_back(line);
-		in.session.push_back(runDir.empty() ? "run folder: not found (the log tail may be missing)"
-		                                    : "run folder: " + runDir);
-	}
+	in.session.push_back(runDir.empty() ? "run folder: not found (the log tail may be missing)" : "run folder: " + runDir);
 	if (!cfgIniW.empty())
 	{
 		if (!ProxyReport::ActivatedMods(cfgIniW, &in.mods, &in.modsWhy)) in.mods.clear();
 	}
 	else
 		in.modsWhy = "the Documents folder could not be found";
+}
+
+// The D119 report of the non-fatal stage "uidraw" and the helper's popup (a stock-session popup: the game goes on).
+void WriteUiDrawReport()
+{
+	const ProxyLogic::Settings& s = ProxyIniSettings();
+	ProxyReport::Input in;
+	in.stage = "uidraw";
+	in.code = g_uidrawCode;
+	in.details.push_back(g_uidrawDetail);
+	// ticket 0487, D118
+	in.details.push_back("non-fatal: the game goes on with the EXE's stock 1 MB / 4,096-command UI "
+	                     "draw buffers; more than about 450 unit flags in view can crash it");
+	in.summary = "The patch could not enlarge the game's interface drawing buffers (uidraw: " + in.code +
+	             "); the game goes on, but many unit flags on screen may crash it.";
+	if (ProxyRtInt::ServerAnswers()) in.stoppedPart = "the larger drawing buffers for the game's interface";   // ticket 5869
+	{
+		char line[400];
+		ProxyUiDraw::StatusLine(line, sizeof(line));
+		in.session.push_back(line);
+	}
+	ReportFiles(in);
 	// Ticket 5414: the shared tail (proxy_report.h ReportNonFatal); the lines are the inline form's, no flush (as before).
 	const ProxyReport::NonFatalSink sink = {"uidraw", "FAILED: ", LogLine, NULL, NULL};
 	ProxyReport::ReportNonFatal(in, s.proxyDir, s.iniFound ? s.iniPath : std::string(), sink);
+}
+
+// Ticket 5731: the server refused the switch to ServerUnits = 1: its reason, the report without a popup (the options menu names
+// it), then ProxyLive::Refuse. On a thread of its own: files are written (0487's rule).
+DWORD WINAPI UnitsRefusedThread(LPVOID serverPid)
+{
+	const ProxyLogic::Settings& s = ProxyIniSettings();
+	std::wstring cfgIniW;
+	const std::string runDir = FindRunFolder(s, ProxySession::ConfigIniPath(&cfgIniW) ? U8::FromWide(cfgIniW) : std::string());
+	std::string text;
+	FILE* f = NULL;
+	if (!runDir.empty() && U8::OpenFile(&f, runDir + "\\live-refused.txt", "rb") == 0 && f)
+	{
+		char b[4096];
+		text.assign(b, fread(b, 1, sizeof(b), f));
+		fclose(f);
+	}
+	Vp64Opt::Id id = Vp64Opt::kServerUnits;
+	int value = 1;
+	std::string why, detail;
+	if (!ProxyLive::ParseRefused(text, (unsigned long)(ULONG_PTR)serverPid, &id, &value, &why, &detail))
+	{
+		why = "the server could not take the units over";
+		detail = "the server's live-refused.txt is missing, or another server wrote it";
+	}
+	ProxyReport::Input in;
+	in.stage = "live-refused";
+	in.code = Vp64Opt::Definition(id).key;
+	in.details.push_back(why);
+	in.details.push_back(detail);
+	in.details.push_back("non-fatal: the option was switched on in a running game, and the server refused it before it drew a unit; the "
+	                     "game goes on and draws its units, and the options file is set back to 0");
+	in.summary = "The patch could not switch on ServerUnits in the running game: " + why + "; the game goes on as before.";
+	ReportFiles(in);
+	std::wstring root, dir;
+	std::vector<std::string> lines;
+	std::string name;
+	if (!ProxyReport::Root(&root))
+		lines.push_back("report: FAILED: the Documents folder could not be found; no report");
+	else if (ProxyReport::Write(in, root, &dir, &lines))
+		name = U8::FromWide(dir.substr(dir.find_last_of(L"\\/") + 1));
+	for (size_t i = 0; i < lines.size(); ++i) ProxyRtInt::Log("live-refused: %s", lines[i].c_str());
+	ProxyLive::Refuse(id, value, why, name);
+	ProxyRtInt::LogFlush();
+	return 0;
 }
 
 void Init()
@@ -567,7 +888,11 @@ void Init()
 	ProxyUiDraw::Configure(1);
 	// Ticket 4773: the combat hold's drop runs in the frame hook, after ProxyUiDraw's when that is on. Always set (the
 	// drain is installed anyway for ProxyLiveReload below); it returns at its first test while no hold is held.
-	ProxyCombatHold::Init(ProxyUiDraw::Enabled() ? ProxyUiDraw::OnFrame : NULL);
+	// Ticket 5791: the draw lists the EXE leaves behind at a mod change are freed, between the two.
+	ProxyDrawLists::Init(ProxyUiDraw::Enabled() ? ProxyUiDraw::OnFrame : NULL);
+	// Ticket 5872: one look at the EXE's two buffer pools in each game, after it.
+	ProxyPoolGuard::Init(ProxyDrawLists::FrameHook);
+	ProxyCombatHold::Init(ProxyPoolGuard::FrameHook);
 	// Ticket 4723 (MC #8210): the sound executor after the hold's drop, one chain in the plain slot (combat-choreography.md
 	// 3.5.8 point 1); off until route S arms it, it returns at its first test.
 	ProxySoundExec::Init(ProxyCombatHold::FrameHook);
@@ -578,6 +903,8 @@ void Init()
 	ProxyRouteS::Init(ProxyEffectPlayer::FrameHook);
 	// Ticket 0727: the minimap's unexplored cells after route S's state (FixMinimapUnexplored; off: one test a frame).
 	ProxyMinimapFog::Init(ProxyRouteS::FrameHook);
+	// Ticket 5729: the minimap's listener in every session (one call per broadcast: at a load and on a UI request), so that
+	// ServerMinimap can be switched on after the load's broadcast.
 	// Ticket 5200 (epic 0377, R2): the composite's test switch minimap_probe; 0 (the product) = nothing of the probe here.
 	g_mmProbe = ReadMinimapProbe();
 	if (g_mmProbe)
@@ -585,9 +912,9 @@ void Init()
 		ProxyRtInt::Log("LOUD: TEST ONLY: minimap_probe=%d (shell_composite.ini or VPSHELL_MINIMAP_PROBE, ticket 5200): the "
 		                "bridge's MinimapTextureBroadcastEvent listener writes the handle and size into the main section for "
 		                "the composite's probe", g_mmProbe);
-		UiBridge::SetMinimapHook(MinimapHook);
-		UiBridge::ConfigureMinimap(true);
 	}
+	UiBridge::SetMinimapHook(MinimapHook);
+	UiBridge::ConfigureMinimap(true);
 	// Ticket 5203: one frame hook in every case (0727's chain first; the minimap part is one flag test until the probe or
 	// RequestMinimap turns it on).
 	UiBridge::SetFrameHook(MinimapFrameHook);
@@ -737,6 +1064,7 @@ volatile long g_on = 0;
 void OnStateRegistered(lua_State* L)
 {
 	Init();
+	ProxyNameTrim::Install(L, LogLine);   // ticket 5860: names over 127 bytes are cut before the EXE's sends copy them
 	uint32_t chan = 0;
 	if (ProxyRtInt::ThreadChannel(chan) && chan == vpipc::kChannelUi)
 		InterlockedExchange(&g_uiThread, (LONG)GetCurrentThreadId());
@@ -744,6 +1072,8 @@ void OnStateRegistered(lua_State* L)
 	Arm();
 	UiBridge::OnStateRegistered(L);   // the test table only (ui_bridge=1 ui_bridge_test=1)
 }
+
+void WatchUnitsRefused() { InterlockedExchange(&g_refusedWatch, 1); }
 
 void RequestUnitPositions()
 {
@@ -757,6 +1087,7 @@ void RequestUnitPositions()
 void RequestArrows()
 {
 	Init();
+	OverlayAtBoot(UiBridge::kOvlArc);   // ticket 5729 (nothing for a switch in the running game)
 	if (UiBridge::ArrowsOn()) return;
 	ProxyRtInt::Log("ui bridge: the arc option asks for the arrows' end points (ticket 0199)");
 	UiBridge::ConfigureArrows(true);
@@ -766,6 +1097,7 @@ void RequestArrows()
 void RequestPath()
 {
 	Init();
+	OverlayAtBoot(UiBridge::kOvlPath);   // ticket 5729 (nothing for a switch in the running game)
 	if (UiBridge::PathOn()) return;
 	ProxyRtInt::Log("ui bridge: the path option asks for the move-order path's nodes and the EXE's tests (ticket 0300)");
 	UiBridge::SetPathTests(PathTests);
@@ -783,6 +1115,25 @@ void RequestMinimap()
 	UiBridge::SetMinimapHook(MinimapHook);
 	if (!UiBridge::MinimapOn()) UiBridge::ConfigureMinimap(true);
 	Arm();   // when the ui thread is known already; else at the next registration
+}
+
+// Ticket 5729 (proxy_ui_bridge_rt.h).
+int OverlayLive(int which, bool on, char* text, size_t cap)
+{
+	if (which < kOverlayMinimap || which > kOverlayPath) return 0;
+	volatile LONG* const p = which == kOverlayMinimap ? &g_mmWant
+	                       : &g_ovlWant[which == kOverlayArc ? UiBridge::kOvlArc : UiBridge::kOvlPath];
+	InterlockedExchange(p, on ? 1 : 0);
+	_snprintf_s(text, cap, _TRUNCATE, "to the game's main thread, which logs the applied line at its next frame in a game");
+	return 2;
+}
+
+// Ticket 5834 (proxy_ui_bridge_rt.h). An overlay that is not stepped (inactive) has its option off.
+bool OverlayNotInEffect(int which)
+{
+	if (which != kOverlayArc && which != kOverlayPath) return false;
+	const OverlayGlue& g = g_ovl[which == kOverlayArc ? UiBridge::kOvlArc : UiBridge::kOvlPath];
+	return g.active && g.owner.NotInEffect();
 }
 
 void OnLuaEntrySlow(lua_State* L)
@@ -816,6 +1167,27 @@ void OnUpdate()
 			                st.wentLive, st.boxGen, st.boxChanges, st.pulses, st.pulseWaits, st.rePulses, st.liveLosses,
 			                st.picLags, ProxyMinimapFog::Test::ReaderNotMap(), g_mmMapW, g_mmMapH, g_mmWrites,
 			                g_mmHaveBroadcast ? g_mmLast.gen : 0, ProxyShellMinimap::BitNow());
+		}
+		else   // ticket 5729: what the minimap's listener costs with the option off (D255)
+		{
+			static uint32_t s_kept = 0;
+			if (g_mmKept != s_kept)
+				ProxyRtInt::Log("minimap: the game draws its own; %u announcements of its texture kept for a switch in the running "
+				                "game", g_mmKept);
+			s_kept = g_mmKept;
+		}
+		for (int o = 0; o < UiBridge::kOvlCount; ++o)   // ticket 5729: the listeners left after a switch back to the game (D255)
+		{
+			static uint32_t s_events[UiBridge::kOvlCount] = {0, 0};
+			const UiBridge::OverlaySeen os = UiBridge::GetOverlaySeen((UiBridge::Overlay)o);
+			if (os.notPosted && os.events != s_events[o])
+				ProxyRtInt::Log("%s: drawn by the %s; %u events seen, %u of them kept from the server (%u path updates not read)",
+				                o == UiBridge::kOvlArc ? "arc" : "path markers", g_ovl[o].owner.Server() ? "server" : "game", os.events,
+				                os.notPosted, os.skipped);
+			if (g_ovl[o].startBack && os.events != s_events[o])   // ticket 5732
+				ProxyRtInt::Log("%s: the server was not able to draw them at the start: handed back to the game %u time(s)",
+				                o == UiBridge::kOvlArc ? "arc" : "path markers", g_ovl[o].startBack);
+			s_events[o] = os.events;
 		}
 		if (ProxyMinimapFog::Test::Noted() > 0)   // ticket 0727: once a plot was set back to unexplored
 		{

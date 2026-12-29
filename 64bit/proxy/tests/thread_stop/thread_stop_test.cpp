@@ -9,7 +9,10 @@
 //   2 tight   : no wait at all between ticks, only StopAsked: the shortest path from the stop to Leave (the race)
 //   3 returns : the old form's negative control: ends by returning from its procedure, never by Leave
 //
-// Host usage: thread_stop_host.exe <case> <dll path>; prints "case <name>: ..." lines and "thread_stop_host: PASS" or
+// Ticket 5951: Start returns only when the thread runs (cases begun, unload, late). TS_OLD_HEADER: the header before it, for
+// the red run.
+//
+// Host usage: thread_stop_host.exe <case> <dll path> [unloads]; prints "case <name>: ..." lines and "thread_stop_host: PASS" or
 // "thread_stop_host: FAIL <why>"; exit code 0 = pass.
 #include <windows.h>
 #include <stdio.h>
@@ -38,6 +41,9 @@ static Shared* OpenShared()
 #include "proxy_thread_stop.h"
 
 static ProxyThreadStop::Worker g_w;
+static ProxyThreadStop::Worker g_second;  // the case late
+// The proxy has thread variables too: ntdll copies this block in its start of every thread, before the procedure.
+static __declspec(thread) char t_block[256 * 1024] = {1};
 static HANDLE g_never;
 static int g_kind;
 static bool g_stopAtDetach;
@@ -50,8 +56,15 @@ static void LineToShared(const char* line)
 	strncpy_s(g_sh->line, sizeof(g_sh->line), line, _TRUNCATE);
 }
 
+static DWORD WINAPI SecondWorker(LPVOID)
+{
+	ProxyThreadStop::WaitStopOr(g_second, NULL, INFINITE);
+	ProxyThreadStop::Leave(g_second);
+}
+
 static DWORD WINAPI Worker(LPVOID)
 {
+	InterlockedExchangeAdd(&g_sh->ticks, t_block[0] - 1);  // uses the block
 	for (;;)
 	{
 		if (g_kind != 1 && ProxyThreadStop::StopAsked(g_w)) break;
@@ -69,6 +82,35 @@ extern "C" __declspec(dllexport) int Start(int kind, int stopAtDetach)
 	g_stopAtDetach = stopAtDetach != 0;
 	g_never = CreateEventW(NULL, TRUE, FALSE, NULL);
 	return ProxyThreadStop::Start(g_w, Worker, NULL) ? 1 : 0;
+}
+
+extern "C" __declspec(dllexport) int Begun()
+{
+	return g_w.started;
+}
+
+extern "C" __declspec(dllexport) int StartSecond()
+{
+	return ProxyThreadStop::Start(g_second, SecondWorker, NULL) ? 1 : 0;
+}
+
+extern "C" __declspec(dllexport) int StopSecond()
+{
+	return (int)ProxyThreadStop::Stop(g_second, false, 1000, "second worker", LineToShared, NULL);
+}
+
+// The line about a late thread, as proxy_rt.cpp asks for it: 1 when there was one, naming the first worker's thread.
+extern "C" __declspec(dllexport) int LateLine()
+{
+#ifdef TS_OLD_HEADER
+	return 0;
+#else
+	char line[400], tid[40];
+	if (!ProxyThreadStop::LateLine(line, sizeof(line))) return 0;
+	LineToShared(line);
+	_snprintf_s(tid, sizeof(tid), _TRUNCATE, "thread %lu ", (unsigned long)g_w.tid);
+	return strstr(line, tid) != NULL ? 1 : 2;
+#endif
 }
 
 extern "C" __declspec(dllexport) int StopOrderly(DWORD timeoutMs, DWORD* ms)
@@ -116,6 +158,48 @@ static void Check(const char* name, bool ok, const char* detail)
 
 typedef int (*StartFn)(int, int);
 typedef int (*StopFn)(DWORD, DWORD*);
+typedef int (*PlainFn)();
+
+static double NowMs()
+{
+	LARGE_INTEGER f, c;
+	QueryPerformanceFrequency(&f);
+	QueryPerformanceCounter(&c);
+	return 1000.0 * (double)c.QuadPart / (double)f.QuadPart;
+}
+
+// Another thread holds the loader lock for ms: no new thread reaches its procedure meanwhile.
+static HANDLE g_held;
+static DWORD WINAPI HoldLoader(LPVOID ms)
+{
+	typedef LONG(NTAPI * LockFn)(ULONG, ULONG*, ULONG_PTR*);
+	typedef LONG(NTAPI * UnlockFn)(ULONG, ULONG_PTR);
+	const HMODULE nt = GetModuleHandleA("ntdll.dll");
+	const LockFn lock = reinterpret_cast<LockFn>(GetProcAddress(nt, "LdrLockLoaderLock"));
+	const UnlockFn unlock = reinterpret_cast<UnlockFn>(GetProcAddress(nt, "LdrUnlockLoaderLock"));
+	ULONG_PTR cookie = 0;
+	if (lock && unlock && lock(0, NULL, &cookie) == 0)
+	{
+		SetEvent(g_held);
+		Sleep((DWORD)(ULONG_PTR)ms);
+		unlock(0, cookie);
+	}
+	return 0;
+}
+
+static HANDLE Hold(DWORD ms)
+{
+	if (!g_held) g_held = CreateEventA(NULL, FALSE, FALSE, NULL);
+	HANDLE t = CreateThread(NULL, 0, HoldLoader, (LPVOID)(ULONG_PTR)ms, 0, NULL);
+	if (WaitForSingleObject(g_held, 5000) != WAIT_OBJECT_0) printf("FAIL: the loader lock was not taken\n"), ++g_fails;
+	return t;
+}
+
+static int ByValue(const void* a, const void* b)
+{
+	const double x = *(const double*)a, y = *(const double*)b;
+	return x < y ? -1 : x > y;
+}
 
 static bool Mapped(HMODULE h)
 {
@@ -268,6 +352,97 @@ int main(int argc, char** argv)
 		_snprintf_s(d, sizeof(d), _TRUNCATE, "result %ld after %ld ms", g_sh->detachResult, g_sh->detachMs);
 		Check("returns (negative): no leaving flag, the handle not signalled under the loader lock: kParked, not kLeft",
 		      g_sh->detachResult == kParked, d);
+	}
+	else if (!strcmp(c, "begun"))
+	{
+		// Ticket 5951: the loader lock is held for 30 ms while Start is called: Start returns when the thread runs, not before.
+		int begun = 0, left = 0;
+		for (int i = 0; i < 10; ++i)
+		{
+			Reset();
+			HMODULE h = LoadLibraryA(g_dll);
+			if (!h) break;
+			const StartFn start = reinterpret_cast<StartFn>(GetProcAddress(h, "Start"));
+			const PlainFn is = reinterpret_cast<PlainFn>(GetProcAddress(h, "Begun"));
+			const HANDLE t = Hold(30);
+			start(0, 1);
+			begun += is();
+			WaitForSingleObject(t, 5000);
+			CloseHandle(t);
+			WaitTicks(1);
+			FreeLibrary(h);
+			left += g_sh->detachResult == kLeft;
+		}
+		_snprintf_s(d, sizeof(d), _TRUNCATE, "%d of 10 threads ran when Start returned, %d left in order", begun, left);
+		Check("begun: Start returns when the thread is in its procedure, though the loader lock was held", begun == 10 && left == 10, d);
+	}
+	else if (!strcmp(c, "unload"))
+	{
+		// Ticket 5951: freed at once after Start. Before the ticket: threads suspended in ntdll's start of a thread, and now
+		// and then a FreeLibrary that never returns (the caller's time limit finds it).
+		const int n = argc > 3 && atoi(argv[3]) > 0 ? atoi(argv[3]) : 300;
+		double* us = (double*)calloc(n, sizeof(double));
+		int notStarted = 0, other = 0;
+		double longest = 0;
+		for (int i = 0; i < n; ++i)
+		{
+			Reset();
+			HMODULE h = LoadLibraryA(g_dll);
+			if (!h)
+			{
+				++other;
+				break;
+			}
+			const StartFn start = reinterpret_cast<StartFn>(GetProcAddress(h, "Start"));
+			double t0 = NowMs();
+			start(i % 2 ? 2 : 0, 1);
+			us[i] = 1000 * (NowMs() - t0);
+			t0 = NowMs();
+			FreeLibrary(h);
+			if (NowMs() - t0 > longest) longest = NowMs() - t0;
+			if (g_sh->detachResult == kNotStarted) ++notStarted;
+			else if (g_sh->detachResult != kLeft && g_sh->detachResult != kJoined) ++other;
+			else if (g_sh->lines) ++other;
+			if (Mapped(h)) ++other;
+			if (i % 100 == 99) printf("  %d unloads, %d threads never started\n", i + 1, notStarted), fflush(stdout);
+		}
+		Sleep(300);
+		qsort(us, n, sizeof(double), ByValue);
+		printf("  Start took: median %.0f us, 99th percentile %.0f us, longest %.0f us\n", us[n / 2], us[n * 99 / 100], us[n - 1]);
+		_snprintf_s(d, sizeof(d), _TRUNCATE, "%d unloads, %d threads never started, %d other; longest FreeLibrary %.1f ms", n,
+		            notStarted, other, longest);
+		Check("unload: freed at once after Start: every thread had begun and left in order", !notStarted && !other, d);
+	}
+	else if (!strcmp(c, "late"))
+	{
+		// Ticket 5951: the thread cannot begin for 1.6 s: Start waits 1 s, no later Start waits, and one line tells it, once.
+		Reset();
+		HMODULE h = LoadLibraryA(g_dll);
+		if (!h) return 1;
+		const StartFn start = reinterpret_cast<StartFn>(GetProcAddress(h, "Start"));
+		const PlainFn second = reinterpret_cast<PlainFn>(GetProcAddress(h, "StartSecond"));
+		const PlainFn stopSecond = reinterpret_cast<PlainFn>(GetProcAddress(h, "StopSecond"));
+		const PlainFn lateLine = reinterpret_cast<PlainFn>(GetProcAddress(h, "LateLine"));
+		const int before = lateLine();
+		const HANDLE t = Hold(1600);
+		double t0 = NowMs();
+		const int a = start(0, 1);
+		const double first = NowMs() - t0;
+		t0 = NowMs();
+		const int b = second();
+		const double then = NowMs() - t0;
+		const int said = lateLine(), again = lateLine();
+		_snprintf_s(d, sizeof(d), _TRUNCATE, "the first %.0f ms, the second %.0f ms", first, then);
+		Check("late: Start gives up after 1 s; the next Start waits no more", a && b && first >= 900 && first < 1500 && then < 100, d);
+		_snprintf_s(d, sizeof(d), _TRUNCATE, "before %d, then %d and %d: %s", before, said, again, g_sh->line);
+		Check("late: one line, once, naming the thread", before == 0 && said == 1 && again == 0 && g_sh->lines == 1, d);
+		WaitForSingleObject(t, 5000);
+		WaitTicks(3);
+		const int s2 = stopSecond();
+		FreeLibrary(h);
+		_snprintf_s(d, sizeof(d), _TRUNCATE, "ticks %ld, the second's stop %d, the detach %ld", g_sh->ticks, s2, g_sh->detachResult);
+		Check("late: both threads work once the lock is free, and stop in order", g_sh->ticks >= 3 && s2 == kJoined &&
+		      g_sh->detachResult == kLeft && !Mapped(h), d);
 	}
 	else
 	{

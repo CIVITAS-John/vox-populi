@@ -987,7 +987,7 @@ with its bounding box and bits.
 | Bit | Written by | Meaning |
 |---|---|---|
 | 0x01 | river mesh 0x6D51D0 (with 0x08); farm manager curves 0x543D10 -> 0x86F690 | river and farm-curve footprint |
-| 0x02 | per-element footprints of a visualiser: 0x85E7F0 -> 0x700030 sets, 0x85E900 -> 0x45B2A0 clears; 0x748DC0 (model parts of vertex type 3, clears), 0x65A150 / 0x69F250 (set), 0x680F80 (clear), 0x5EC600, 0x449C30 (squares of +- 0xA0B0B4, set) | object footprints; the model's `tree cut` meshes are the likely source [I] |
+| 0x02 | per-element footprints of a visualiser: 0x85E7F0 -> 0x700030 sets, 0x85E900 -> 0x45B2A0 clears; 0x748DC0 (model parts of vertex type 3, clears), 0x65A150 / 0x69F250 (set), 0x680F80 (clear), 0x5EC600, 0x449C30 (squares of +- 0xA0B0B4, set) | object footprints; the model's `tree cut` meshes are the likely source [I]; for wonders (`0x65A150`) confirmed [L] 2026-12-21: the server's raster of each wonder file's `LandmarkShader_Stencil` triangles lies under bit 0x02 on 100 % of its cells (wonder-placement.md 7.10.13, ticket 5887) |
 | 0x04 | 0x402C40 / 0x678EB0 -> 0x617E20 (set and clear) | not identified |
 | 0x08 | **only the river mesh build 0x6D51D0** (0x68FCB0 with bits 9) | river footprint |
 | 0x10 | farm manager 0x543D10 -> 0x46BFE0 (an outline pushed out from the curve) | farm-curve margin [I] |

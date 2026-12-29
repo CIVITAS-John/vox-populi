@@ -3,6 +3,7 @@
 import json
 import struct
 import sys
+from types import SimpleNamespace
 import zipfile
 
 import pytest
@@ -129,6 +130,10 @@ def test_bundle_ships_one_desktop_build(tmp_path, monkeypatch, cache_hit):
                     image(desktop / 'proxy/bin' / name, 0x14c)
         elif vd.VP / 'shell/build.cmd' in cmd:
             image(vd.Path(kwargs['env']['C5_SHELL_BUILD']) / 'bin' / vd.COMPOSITE, 0x14c)
+        elif cmd[0] == 'git':
+            # pack.py reads the in-game options screen from the bundled commit.
+            answer = {'rev-parse': b'a' * 40, 'cat-file': b'screen\n', 'status': b''}[cmd[3]]
+            return SimpleNamespace(returncode=0, stdout=answer)
         else:
             pytest.fail(f'Unexpected build command: {cmd}')
 
@@ -167,6 +172,8 @@ def test_bundle_ships_one_desktop_build(tmp_path, monkeypatch, cache_hit):
     assert vd.sha(patch / vd.COMPOSITE) == vd.sha(desktop / 'bin' / vd.COMPOSITE)
     for name in [vd.SERVER, *libraries]:
         assert vd.sha(live / name) == data['files'][name] == vd.sha(desktop / 'bin' / name)
+    for name in ['VP64OptionsMenu.lua', 'VP64OptionsMenu.xml']:
+        assert vd.sha(live / name) == data['files'][name]
     core = data['x64_dll']
     assert vd.sha(live / core['file']) == core['sha256'] == vd.sha(desktop / 'bin' / vd.DLL)
     assert vd.sha(live / data['purity']['file']) == data['purity']['sha256']

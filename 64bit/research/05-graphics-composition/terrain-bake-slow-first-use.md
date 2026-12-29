@@ -367,7 +367,9 @@ parses it and creates the texture and its two views with the same code as the dr
 free-threaded device. On a device created `D3D11_CREATE_DEVICE_SINGLETHREADED` it keeps the parsed file and the texture is
 created at `adopt()`, on the caller's thread. The draw adopts what the loader finished, waits for a name in flight
 (`waits`, `waitMs`), and reads a name itself only when it was never requested or failed on the loader (`syncLoads`; the
-failure then shows as before 0642: NotFound, `missingTextures`). `stopLoader` drops queued names (a later draw reads
+failure then shows as before 0642: NotFound, `missingTextures`). *(2026-12-20, ticket 5858: in the product no draw reaches that
+any more for one bad file: `DecalPass::loadFailed` tells the residency source, which leaves the decals of such a name out of
+the set; terrain-decals.md 12.4.1.)* `stopLoader` drops queued names (a later draw reads
 them); `init` and the destructor stop it. The server's device is created without SINGLETHREADED
 (`srv_render_host.cpp` 908-909).
 

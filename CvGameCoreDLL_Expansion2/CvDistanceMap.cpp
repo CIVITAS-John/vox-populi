@@ -61,6 +61,12 @@ void CvDistanceMap::Reset(int nPlots, unsigned short iDefaultDistance)
 	m_vData = std::vector< SContent >(nPlots, SContent(iDefaultDistance));
 }
 
+void CvDistanceMap::ResetPlot(int iPlotIndex, unsigned short iDefaultDistance)
+{
+	if ((size_t)iPlotIndex < m_vData.size())
+		m_vData[iPlotIndex] = SContent(iDefaultDistance);
+}
+
 //	-----------------------------------------------------------------------------------------------
 int CvDistanceMap::GetClosestFeatureDistance(const CvPlot& plot)
 {
@@ -267,6 +273,42 @@ void CvDistanceMapByPlots::Update()
 	}
 
 	m_bDirty = false;
+}
+
+/// The same as a full update, for one plot only. The owner of the plot decides between cities at the same distance (see SCityTiebreak).
+/// Without this the map depends on when it was last updated, so a game which was loaded or joined has another one than the game which went on.
+void CvDistanceMapByPlots::UpdatePlot(int iPlotIndex)
+{
+	// A full update is due anyway
+	CvPlot* pPlot = GC.getMap().plotByIndex(iPlotIndex);
+	if (IsDirty() || pPlot == NULL)
+		return;
+
+	allPlayers.ResetPlot(iPlotIndex, SHRT_MAX);
+	allMajorPlayers.ResetPlot(iPlotIndex, SHRT_MAX);
+
+	for (int i = 0; i < MAX_PLAYERS; i++) //include the barbarians!
+	{
+		CvPlayer& thisPlayer = GET_PLAYER((PlayerTypes)i);
+		if (!thisPlayer.isAlive())
+			continue;
+
+		if (i < MAX_MAJOR_CIVS)
+			majorPlayers[i].ResetPlot(iPlotIndex, SHRT_MAX);
+
+		int iCityIndex = 0;
+		for (CvCity* pLoopCity = thisPlayer.firstCity(&iCityIndex); pLoopCity != NULL; pLoopCity = thisPlayer.nextCity(&iCityIndex))
+		{
+			int iDistance = plotDistance(pLoopCity->getX(), pLoopCity->getY(), pPlot->getX(), pPlot->getY());
+
+			allPlayers.UpdateDistanceIfLower(iPlotIndex, i, pLoopCity->GetID(), iDistance, SCityTiebreak());
+			if (thisPlayer.isMajorCiv())
+			{
+				majorPlayers[i].UpdateDistanceIfLower(iPlotIndex, i, pLoopCity->GetID(), iDistance, SCityTiebreak());
+				allMajorPlayers.UpdateDistanceIfLower(iPlotIndex, i, pLoopCity->GetID(), iDistance, SCityTiebreak());
+			}
+		}
+	}
 }
 
 void CvDistanceMap::Dump(const char* filename)

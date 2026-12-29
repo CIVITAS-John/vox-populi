@@ -6,6 +6,7 @@ import shutil
 import time
 from pathlib import Path
 
+from fightlog import DISARMED_LINE, LET_GO_LINE, LET_GO_RE, fight_faults, fight_lines  # noqa: F401  (5795, 5800)
 from take_release import REPO, STOP_LINE_RE, StageResult, not_built_yet, sha256_file
 
 LOCK_KEY_RE = re.compile(r'^([a-z][a-z0-9-]*)\s*=\s?(.*)$')

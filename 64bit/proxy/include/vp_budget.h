@@ -74,8 +74,8 @@ inline int ClassOfRuntime(uint32_t method)
 #define VPB_IS(x) (method == (uint32_t)(vpw::x))
 	if (type == vpw::kRtTypeProxyToServer)
 	{
-		if (VPB_IS(kRt_LuaCall) || VPB_IS(kRt_LuaIndex) || VPB_IS(kRt_LuaRelease) || VPB_IS(kRt_LuaRegister) ||
-		    VPB_IS(kRt_LuaDescribeType))
+		if (VPB_IS(kRt_LuaCall) || VPB_IS(kRt_LuaCallLean) || VPB_IS(kRt_LuaIndex) || VPB_IS(kRt_LuaRelease) ||
+		    VPB_IS(kRt_LuaRegister) || VPB_IS(kRt_LuaDescribeType))  // kRt_LuaCallLean: ticket 5605
 			return kInLua;
 		if (VPB_IS(kRt_LockSync) || VPB_IS(kRt_CoreLockYield) || VPB_IS(kRt_CoreLockResume)) return kInLock;
 		return kInOther;

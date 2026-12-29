@@ -138,6 +138,11 @@ Seen again on the huge save in this ticket's L1 [L]: bridge decks over the river
 track's curve rather than under it [L, by eye; not measured]. So `FixRoadBridges` adds nothing stock lacks with the
 technology; what is open for X4 is whether the generator's own bridges must follow its own curves.
 
+*The whole chain from the technology to the drawn deck, with every condition that can drop one, is in **X4d** (ticket 5762, fork
+#112, 2026-12-18): the active player's own team must have the technology **and the EXE must have been told**, which it is not after a change of
+seat; the EXE lays the decks of one plot per frame, and
+`FixRoadBridges` was never built (its place is taken by `RoadLayout`, 0808).*
+
 *Answered live by ticket 0806 (2026-11-26, a beta 4 report "bridges are displaced and don't connect to roads";
 city-renderer.md 13.11) [L]:* with `RoadLayout = 1` they must: the server's routes replace the EXE's route decals, but
 each bridge stays the EXE's CPU-built mesh bent along the EXE's curve of that session, so on the huge save (c5h-new-a,
@@ -1700,7 +1705,9 @@ MC on the ticket's thread (#29705, v3 of 5192).
 
 - **The mark [C, this branch]:** `PlotIn::city` is now a hub mark with three values (`roads.h` `kHubNone` 0, `kHubCity` 1,
   `kHubFort` 2). Both hub values take the whole hub rule of the generator: the rank's hub bit (bit 50 since 5173: every
-  route plot next to the hub keeps its spoke in its triangle cluster), no through piece (`throughPair`), no junction
+  route plot next to the hub keeps its spoke in its triangle cluster; *corrected 2026-12-19, ticket 5852, X3.28: since then
+  two levels, a city's edges above a fort's, so a plot next to a fort and to a city beside that fort keeps the city's spoke
+  and loses the fort's; with one bit the straight run decided there and the city's spoke could be dropped*), no through piece (`throughPair`), no junction
   treatment under RoadLayout 2, no leaf curve, not counted as a dead end. Only a city (1) also:
   - ends a city connection (`connectionEdges`, ticket 5169): the DLL's connection set holds no city plot, while a fort on a
     connection is in the set with its own connection band; under the connection looks 1-6 a spoke from a connection plot
@@ -1819,7 +1826,8 @@ attachment other than VP64's own zips needs the owner's yes; MC-B #31777); repro
   candidates in throughPair's own order) or it ends on a city. Decided from both plots, so both halves of an edge agree. A
   hairpin's turn, a connection's branch (its next plot has two candidates) and a connection's end stay along; a rung
   between two plots that both run on along their rows is drawn plain. Every connection plot keeps its own pair, so a
-  connection is drawn as a whole. `throughPair` is now `bestPairIn` over the along edges (two or more) or over all edges,
+  connection is drawn as a whole. (Since ticket 5840, 2026-12-19, X3.27: a piece no shortest way between two cities takes is
+  no candidate; until then one lying straight ahead of a connection was drawn in the look.) `throughPair` is now `bestPairIn` over the along edges (two or more) or over all edges,
   the same choice as its old loop. `ClearanceMemo`'s key adds the plot's along mask (it reads the neighbours' edges now).
 - A through-line drawn with two lanes (styles Straight and Line): its spurs do not merge and stop in its near lane
   (`nearLaneEnd`): cut where the centre line first comes within kLaneCentre x the through's drawn half width of the
@@ -1833,7 +1841,11 @@ attachment other than VP64's own zips needs the owner's yes; MC-B #31777); repro
   junction maps and 0.50 degree on the random maps (lineJitter 3), main and branch alike; X4b.3's table already had 0 lane
   jumps without RoadClearance. Its 17 / 47 older jumps are on plain plots (at most 0.8 samples); their cause is still [I].
   A guard case keeps two-lane seams within 1 degree.
-- **The road up to the river (part 3, done 2026-12-06 after 5241's merge; was "open, waits for 5241" until then).** The
+- **The road up to the river (part 3, done 2026-12-06 after 5241's merge; was "open, waits for 5241" until then).**
+  **Corrected 2026-12-18 (ticket 5763, X3.26): this rule never acted in a game.** `RoadMapFromTable` marked a river edge
+  only between two route plots, and the rule needs one towards a plot without a route; only its unit tests, which set the
+  bits by hand, passed. Since 5763 the producer marks every river edge of a route plot, and the rule is wider. (Until then
+  this entry read as working.) The
   DLL's connection search also goes by river (X3.13: `bUseRivers`), and only route plots are drawn, so such a connection's
   last route plot is a dead end next to the river and its road stopped at that plot's centre. Under a connection look
   (`connectionLookSplits`), a connection plot that is not a hub, has one drawn edge, no other route neighbour (a run the
@@ -1996,6 +2008,655 @@ python -I render/build.py --asan --build-dir <dir> --test -R c5r_extras_roads
 - **Not verified:** no live run and no picture (a connection look on a recorded bundle does not exist; looks 0 are
   byte-equal, so no rule A); the reporter's screenshot not read; whether the city's blocks hide the two-lane spokes'
   meeting at the centre [I: they meet where the blocks stand, as stock's plain spokes do].
+
+### X3.24 Two lanes into a one-lane road, and a connection's turn inside a fort (ticket 5698, fork #103, impl-5698, account A, 2026-12-17)
+
+**The report.** Fork #103 (2026-12-17 12:06 EST, a trusted reporter, VP 5.5.1 with EUI, 0.1b9, `RoadLayout = 1` (Tidy)
+with the two-lane connection look; a screenshot, no save): (1) "the 2-lane to 1-lane connection does not yet merge and
+just ends", while over bridges the lanes merge correctly (5241's close at a river bank, X4c); (2) "the sudden turn inside
+the fort is not correctly joined (looks a bit like #54, but there isn't RoadClearance enabled)". The screenshot was not
+opened (D323: a player's attachment needs the owner's yes); worked from the words.
+
+**Causes [C, code at main 782e615ff].**
+- (1) A connection piece drawn with two lanes (looks 4-6) runs in its look up to the edge's middle wherever the edge is
+  along its connection or the piece's other end is (`pieceBand`, 5169), and `strip` draws both lanes to the end with the
+  end cut square. Where the neighbour draws its half of that edge as one strip, the two lanes stop square on the seam
+  beside the one strip: a plain road the connection goes on as, above all a connection's plots on land nobody owns or
+  another player's land (the DLL hands them the plain route state, X3.16; with `RoadConnectionAnyOwner = 0`, the default),
+  a city spoke whose kind has no look on (X3.23), a pillaged route, the other kind's connection with its look off. Only a
+  river bank end (`Piece::bank`, 5241) closed the lanes into one track.
+- (2) A fort or citadel on a route is a hub (5192, X3.21): its edges rank first (every route neighbour keeps its spoke) and
+  it has no through piece (`throughPair` returns none for any hub mark), so each edge is a straight spoke ending square at
+  its centre. A fort on a connection is in the DLL's set (its own connection band). Where the connection turns by 120
+  degrees through the fort (its two edges next to each other) the two neighbours are neighbours too; the hub rank keeps
+  both of the fort's edges and the ring rule drops the corner's own edge, so the connection must turn inside the fort:
+  two square spoke ends at one point (four lane ends with two lanes; at 60 degrees too, less), the notch on the outside
+  of the turn. Why the player sees a "sudden turn inside the fort" that a road plot would not show: a road plot at the
+  same corner keeps the corner edge by the straight-run rank instead and has a fillet anyway [I: from the rank's order,
+  section 4a of docs/extras/roads.md; not counted on a map].
+
+**The fix [C, code; unit tests below] (`render/src/extras/roads.cpp`; RoadLayout 1/2 only).**
+- (1) `laneSeams` (called by `layOut` for each piece, with its `pieceBand`): a piece drawn with two lanes whose end lies on
+  the middle of a drawn edge (as `halfEdge` ends it) where the neighbour's half is one strip (`edgeBand` of the neighbour
+  for the opposite edge has no lanes) gets `Piece::narrow` for that end and `narrowHalf` = the neighbour's drawn half
+  width. `strip` closes the lanes towards such an end exactly as towards a bank (lane centres' share of kLaneCentre by the
+  same smoothstep, one track over the last kLaneMergeHold = 2, open after kLaneMergeLength = 12 more), and the track's
+  half width goes from kLaneHalf x the drawn half width to the neighbour's (kept within kLaneHalf .. 1 x the drawn half
+  width), so the one track at the seam is exactly as wide as the one-lane road it runs into. Seams where both halves have
+  lanes, pieces without lanes and bank ends: unchanged (the per-point half width is kLaneHalf x the half width there, bit
+  for bit as before).
+- (2) `throughPair`: a fort or citadel (hub mark 2) whose own band is a connection drawn in a look of its own
+  (`connectionLookSplits`: RoadConnectionLook / RailConnectionLook not 0 for its kind) is drawn as any road plot: one
+  through piece from edge to edge with the turn rounded (filletRadius, legs shortened to 85 % of the shorter), its other
+  edges spurs (a plain road off it ends in a two-lane through's near lane, 5244). The network (the hub rank), the
+  connection rules (a fort's every connection edge is along) and the clearance rule are unchanged; no junction treatment
+  (as 5192). A plain fort, and every fort at looks 0, stays a hub with its spokes: 5192's case (1) (fort = city at the
+  defaults, byte for byte) stands. Not changed: a plain road's 120-degree turn inside a plain fort keeps its two spokes
+  (one strip of 2.27; the notch is about 3.9 iso samples wide) [I: whether it shows inside the fort's walls not looked at].
+
+**Tests [C, run 2026-12-17 16:17-16:31 EST by impl-5698b, account B, desk SLOT 70 of #46202; results below the
+list].** `render/tests/extras/roads_test.cpp`, the 5698 block at the end:
+- `two_lane_connection_narrows_into_a_one_lane_road`: five merge maps (a connection going on straight as a plain road;
+  turning into a plain road; ending at a plain crossing road; one connection plot between plain roads; a connection into a
+  city of the other kind with that kind's look off), road and railroad, tidy and all, lineJitter 0 and 3, looks 0-6: at
+  looks 4-6 every seam of a two-lane piece with a one-strip half has an end row on the centre line and as wide as the
+  neighbour's strip, every two-lane seam keeps the gap, the pieces longer than 40 are two lanes in the middle; looks 0-3
+  keep the full drawn width at the end; 0 overshoots. Against main's roads.cpp it must fail (the end row there is the two
+  lanes: 0.2 to 1 x the half width).
+- `two_lane_merges_on_random_maps`: 5244's 8 random maps (cities among them), tidy and all, jitter 0 and 3, looks 4/4,
+  6/6, 6/0, 0/5.
+- `connection_turns_inside_a_fort_joined`: a connection through a fort at (6,4) turning by 120 (out north-west), 60 or 0
+  degrees, with and without a plain road off the fort, road and railroad, tidy and all, jitter 0 and 3, looks 0-6: at
+  looks 1-6 one fort piece ends on both of the connection's edges, in the connection band, turning at most 20 degrees per
+  step of its line, 5244's spur rule holds, no lanes narrowed; at looks 0 byte for byte the layout with a city's mark; the
+  same roads all plain through a fort byte for byte a city's. Against main it must fail (no fort piece joins two edges).
+- **Two shared classifiers changed (MC #46138 widened the touches):** `inConnectionLook` in roads_test.cpp (5169's, used
+  by 5244's and 5354's cases) and `PieceSpread` in `server/tests/extras/test_extras.cpp` (TestConnectionBranch and
+  TestConnectionRungs) read a two-lane piece as plain when any vertex lies near its centre line, so a narrowed end read
+  plain. `PieceSpread` skips the vertices within kLaneMergeHold + kLaneMergeLength + 0.5 of either end of a piece longer
+  than twice that plus 5 (TestConnectionBranch's "off" case is fork #103's shape: (3,4) and (6,4) end the connection at
+  unowned plots). `inConnectionLook` **(corrected 2026-12-17 16:2x, impl-5698b; it first had the same rule as
+  PieceSpread)** skips the vertices within that distance of a CLOSED end only (an end where a vertex within one sample of
+  it lies nearer the line than the classifier's own limit, 0.5 x (kLaneCentre - kLaneHalf) x the drawn half width), on
+  any piece where a vertex is left, else it reads the whole piece as before. Why: with the first rule, 5244's
+  `connection_rungs_drawn_plain` failed on the branch (map P of railroads, all, looks 4-6: the halves (3,4) edge 1,
+  (4,4) edge 2, (10,4) edge 1, (11,4) edge 2 "drawn 0"): there the railroad connection turns sharply into a city whose
+  band is a road (the test's map), the fix closes the two lanes into the road's one track (as intended), and those
+  turn pieces are shorter than 34, so the narrowed end was read. Reading a subset of the vertices can only raise the
+  smallest distance, so a piece in the look stays in it, and a one-strip piece (both ends "closed") keeps its centre row
+  in the middle or is read whole.
+
+**Results [C, 2026-12-17, workstation, Release, branch task-5698 at 619de7163 with main 1c8f27efd merged].**
+- `server/evidence/5698/failfirst.sh`: the base 782e615ff's roads.cpp with the branch's tests: 57 passed, the three 5698
+  cases FAILED (537 failed checks: end rows "0.64 .. 3.19 across, want one track of 2.27" at look 4, 1.12 .. 5.58 at look
+  6; "fort turns joined: 0"); the branch: **60 run, 0 failed**; "seams checked: 912, narrowed into one strip: 144",
+  random maps "18812 seams checked, 1680 narrowed into one strip", "fort turns joined: 288". roads.cpp put back by
+  SHA-256 (23e1e5f4...).
+- **No older test's count moves:** main's own roads_test.cpp with the base roads.cpp (07270e186's test file, built into
+  its own tree) printed every line of the 57 older cases exactly as the branch's run does (diff of the two outputs: only
+  the 5698 block); `run_extras_test.py` on the branch and on main's test_extras.cpp with the base roads.cpp: the same
+  lines, test_extras 418 passed, test_roads_producer 738 passed. 5169's, 5192's, 5244's and 5354's cases are unchanged
+  in the file (only the shared helper above changed).
+- Count tool on `F:/c5-64bit-work/4940/huge/plots.bin` against 782e615ff: every look without lanes SAME (default,
+  all-default, all-cross, all-ring, all-rosette, all-default-j3, tidy-road3, tidy-both3, all-both3); two-lane ends at
+  one-strip seams open -> merged: tidy-both4 22, tidy-both6 22, tidy-road6 40, tidy-rail6 30, all-both4 12, all-both6
+  12 (open 0 left); forts on connections in the table: 0. `build_count5698: OK`.
+- ASan (desk SLOT 71, 16:31-16:58): `c5r_extras_roads` under MSVC ASan passed, 0 ASan reports, 1,229 s, peak commit
+  401 MB; `run_extras_test.py --asan` OK. TRAP [L]: the full `--asan` render tree on main 1c8f27efd stops at
+  `render/src/bakeresidency/residency.cpp(424)` C4456 under cl /WX (5612's nested `k`; clang-cl does not warn): build
+  with `CL=-wd4456` (runbook 1.6 has the same flag for 5677's test). Renamed in 5643's efa3892ca (2026-12-18): not needed once that is merged.
+- Builds (desk SLOT 72, 16:58-17:01): `VP64Server.exe` of beta 9's repository cut 33d1bd37b with the branch's
+  `render/src/extras` diff, against a copy of the x64 source at cd49e5a20 (the cut's own lock, fingerprint `965bd0ba...`
+  matches) and `F:/c5-64bit-work/keep/pin-cd49e5a20-release-pgo`, `--no-proxy`: `build_server: OK in 99 s`, SHA-256
+  `f5a5aee3ebc98a6d...`; the branch's shell build: `BUILD OK`.
+
+**Live look [L, 2026-12-17 17:02-17:29 EST, desk SLOT 73, impl-5698b].** c5h-551-a (VP 5.5.1 in the mods form, cp, vp,
+eui; EXE build 26577625, stamp 0x6AF3837D; C:; hidden, D63), the 0.1b9 installer (`8d452f03...`) laid over VP 5.5.1's own
+release DLL (`68737006...`, put in by `provision.py set-dll` and back to the copy's -ia DLL `5b131612...` at the end),
+`EnableVisualAdditions = 1`, `RoadLayout = 1` (Tidy), `RoadConnectionLook = RailConnectionLook = 6` (two lanes at 1.75x),
+`RoadClearance` and `RoadConnectionAnyOwner` 0 (the defaults; the reporter had clearance off). Asset set: the copy's own
+install (no Vibrant Textures choice made; both arms the same). A new Tiny Continents game (1 AI), the scene built by
+Lua (`server/evidence/5698/site5698.lua`, a test game): capital (9,22), a road east three plots to a fort at (12,22),
+a 60-degree turn there, on north-east to a second city at (14,27); one turn forced so the DLL fills the connection set
+(`IsCityConnection` true on every road plot but the cities); (13,25) and the plots next to it nobody's (handed over plain,
+X3.16), so the two-lane connection meets one-strip road halves at two seams. Saved as a test copy, then the same save
+in both arms:
+- **0.1b9 as shipped** (its own `VP64Server.exe` `b293b7df...`): the fort's two edges end as two-lane spokes square at
+  its centre, four loose lane ends inside the walls (the "sudden turn not joined", case 2); at both seams the two lanes
+  stop square beside the one-strip road (case 1). Visual Checks vc-20261217-172351-workstation-2d4e (fort),
+  vc-20261217-172421-workstation-1825 (seams).
+- **The branch's server** (swapped in by hash): one rounded two-lane piece turns through the fort; at both seams the
+  two lanes close into one track as wide as the plain road. vc-20261217-172716-workstation-8d69 (fort),
+  vc-20261217-172739-workstation-4786 (seams). Pictures DIAGNOSTIC (a scene built by Lua; the full shipped system
+  otherwise, with one binary swapped).
+- Both arms show a grey checker patch in the bottom-right corner of the seam picture (sea at the map's edge, the same
+  in both; not from the roads) [I: a not yet baked or unrevealed tile; not looked into].
+- Back by SHA-256: VP64Server.exe, VP64Options.ini, the CP DLL (= rest), 40 autosaves (snapshot equal); the two scene
+  saves moved out into the run folder; remover exit 0 (differences only under Logs and cache); `verify --quick` ok (its
+  two warnings, the user VP64 folder of 2026-12-10 and a stats.db journal of 2026-12-09, were there before); claim
+  released, `leftovers` clean. Run folder (outside git): `C:/c5-64bit-work/5698/run/inst-c5h-551-a/` (shots, logs of
+  each arm, lua.txt).
+- TRAPS met [L]: (1) `cli.py launch` from a worktree needs `C5_HARNESS_BIN` (the main checkout's
+  `tools/harness/native/bin`); (2) the 0.1b9 installer refuses the copy's -ia DLL ("not one of a Vox Populi release",
+  exit 7): lay VP's own DLL first (5523's form); (3) revealing plots with `ChangeVisibilityCount` met the AI and its
+  greeting held CvGame::update (the Lua channel silent): arm `tools/harness/diplo.py arm --instance` after every load,
+  and Goodbye on EUI's leader screen is a posted click at (0.945, 0.954); (4) the connection set is filled only at a
+  turn's start, and `turns.py end` stayed on ENDTURN_BLOCKING_PRODUCTION after the cities' orders were pushed by Lua:
+  `Game.DoControl(GameInfoTypes.CONTROL_FORCEENDTURN)` on the main thread ended it.
+- Count tool: `server/evidence/5698/build_count5698.py` (count5698.cpp: whole-output hashes per look against a base
+  revision, and the two-lane ends at one-strip seams still open or merged) on the huge tables; the looks without lanes
+  must be SAME where the table has no fort on a connection (the 5.4.8 huge bundle's marks are 0/1).
+
+**Commands (each step through the quiet lock's gate):** `bash <copy of server/evidence/5698/b5698.sh> ff|asan|prep|rel`
+(ff: failfirst.sh, run_extras_test.py, the count tool; asan: `render/build.py --asan -R c5r_extras_roads` and
+`run_extras_test.py --asan`; prep: beta 9's cut 33d1bd37b with the branch's `render/src/extras` diff and a copy of the
+x64 source at cd49e5a20; rel: that tree's server.exe against `F:/c5-64bit-work/keep/pin-cd49e5a20-release-pgo`, the
+cut's own lock, `--no-proxy`, then the shell build). TRAP [L]: `git diff <base> HEAD -- render/src` on a branch with
+main merged also carries main's newer render changes (here 5677's terrain files) into a release tree: limit the diff to
+the files of the fix. A comparison build of main's test file: swap the file in the worktree, build into its own tree,
+`git checkout HEAD --` it back (`git archive` of `render/` alone fails at the EXE header: the catalogue is outside it).
+The live look: `server/evidence/5698/live5698.sh <instance> <dir of the built VP64Server.exe>` over `drv5698.sh`.
+- **Not verified:** the reporter's own map (no save; the screenshot not opened, D323); a 120-degree turn through a fort
+  live (the unit case covers it; the game's connection path does not make that shape by itself); a citadel live.
+
+### X3.25 Tidy never ends a city connection mid-way: two equally long ways round (ticket 5759, fork #103, impl-5759, account B, 2026-12-18)
+
+**The report.** Fork #103 (2026-12-18, the trusted reporter of X3.24, 0.1b9h1, `RoadLayout = 1`): a city connection stops at
+a tile; "the two tiles are equidistant, and both get city-connection status, but only 1 route is drawn due to Tidy"; "when
+the connection is completed to the east it corrects". Two pictures, not opened (D323); worked from the words.
+
+**Cause [C, code at main b400ad413; unit test].** `render/src/extras/roads.cpp`, `buildNetwork`: an edge of a triangle
+cluster is refused when the face it closes holds no plot without a route (lines 754-768, `faceIsEmpty`), so a region of
+route plots is always a tree; the rank (lines 626-659) reads the city mark, the straight run, road or railroad, the
+triangles and a hash, never the connection band. Four plots A, X1, X2, B with X1 and X2 next to each other and both next to
+A and B hold a ring of four edges round nothing: three are drawn, and X1 or X2 keeps one edge. Which one falls to the hash
+(both edges have no straight run behind them, one triangle each).
+- Both tiles are in the set because the DLL marks one shortest path per PAIR of cities (`CvCityConnections::UpdateRouteInfo`,
+  `GetPath` for every i < j, `m_plotsWithConnectionToCapital`) [C, read in the x64 source at 1ce8dcba5]: two pairs, or the
+  two directions of search, may take different ones of two equally long ways.
+- Not the drawing: with the edge in the network, pieces, seams and looks of 5169-5698 are right without a change.
+- "Completed to the east it corrects" [C for the generator's side]: a road led on from the tile where it ended lengthens the
+  straight run through X1-X2, so the tree becomes A, X1, X2, B in one line with the branch leaving from it, and no plot
+  ends. This holds for the rhombus only (two tiles); with two rows of three or more the other row's end stays open. So
+  the reported case is most likely the rhombus [I: the pictures were not opened].
+
+**The fix [C, code].** After the ring rule, in Tidy only: `connectionEnd` names for a connection plot (bands 3 and 4, not a
+city) with fewer than two drawn edges to plots carrying a connection (connection plots and hubs) the left-out edge to draw
+again, when two such neighbours are not neighbours of each other (a shortest path can only run through a plot between two
+such plots), or when the plot has one drawn edge in all (then also over a plain route plot not next to the drawn one: a
+connection plot on unowned land arrives plain, X3.16). Choice: farthest direction from the drawn edge, a connection plot
+before a plain one, one that ends too, the rank. Then neighbouring connection plots whose drawn groups (edges between
+carrying plots) differ are joined by the best left-out edge. `Network::reopened` counts them; `rejected` goes down by as
+many. The rule only adds edges, and only at such plots. Considered and not taken: ranking connection edges higher (moves
+other pictures, and a tree still has an end in the rhombus); breaking the tie so that one line runs A, X1, X2, B (a zigzag
+for a connection that has two straight ways; the reporter asks for Tidy to be overridden here).
+- **Limits [C].** A connection plot with a row of the same connection beside it that goes on over a plain (unowned) plot
+  gets one link to that row: the map cannot tell the unowned stretch from a plain side road; `RoadConnectionAnyOwner = 1`
+  marks such plots and the link goes away. A connection that goes on by river from a plot inside a cluster gets its
+  left-out edge too (since ticket 5763, X3.26, only at looks 0 and in Spline: under a look its road goes to the river).
+- One older assertion moved: `city_neighbours_join_the_city` (5173) asked for an equal network when every plot of a disc
+  round a city is marked as a connection; such a disc is full of connection plots that end beside another. It now asks that
+  no edge is gone and that the new ones are `reopened`.
+
+**Tests (`render/tests/extras/roads_test.cpp`, the 5759 block).**
+- `connection_by_two_equal_ways_never_ends_midway`: two ways of 1 to 4 steps (1 = the rhombus), six directions, road and
+  railroad, four kinds of ends (cities beyond both ends, a city at B, a city at A, plain unowned plots from B on): on the
+  network of before exactly one plot ends mid-way; now none, the whole ring drawn, one edge added, no rung; layouts clean at
+  looks 0, 1, 6; 5169's piece rule at looks 1-6; all connections unchanged.
+- `connection_completed_at_the_end_is_as_before`: the second picture: no end before or after, the networks equal, X1-X2 drawn.
+- `tidy_never_breaks_a_connection_on_random_maps`: 120 random maps with one shortest path per pair of cities marked, ties
+  broken differently per pair, and 48 with a third or all of the plots marked: every path plot has two drawn edges of the
+  connection, every step of a path is joined, no edge of before is gone, every new edge mends an end or a split.
+
+**Results [C, 2026-12-18 11:32-12:07 EST, workstation, desk GAP #47853, Release, branch task-5759 on main b400ad413].**
+- `server/evidence/5759/failfirst.sh`: main's roads.cpp with the branch's tests: 63 run, 6,087 failed checks, two cases
+  FAIL (the two ways: "the connection ends mid-way at (13,13) (edges 0x02)", 0 edges drawn again; the random maps: 2,095
+  mid-way ends, 524 split pairs); `connection_completed_at_the_end_is_as_before` passes there, as the report says. The
+  branch: **63 run, 0 failed**; 220 left-out edges drawn again for the two ways; random maps: 168, of them 123 changed and
+  45 equal, 2,095 ends and 524 split pairs -> 0, 1,621 edges (759 on the 120 maps of shortest paths), 38,983 path plots.
+- All 60 older cases pass (5698's three unchanged in the file); only the random-map cases that mark plots as connections
+  without a path print other counts (river ends 1,804 -> 1,982, spurs 4,808 -> 5,196, seams 18,812 -> 20,036).
+- `run_extras_test.py`: test_extras 418 passed, test_roads_producer 738 passed (as X3.24's).
+- **On a real map** (`build_count5759.py`, the 5.4.8 huge save's table, 784 route plots, 335 of them connections): **23
+  connection plots ended mid-way before, 0 now**; 4 split pairs -> 0; 19 edges drawn again, each at such an end, none gone;
+  Tidy 1,036 -> 1,059 decals; every look of all connections the same bytes. The dense and tiny tables (no connection plot):
+  every look the same bytes.
+- ASan (`b5759.sh asan`): `c5r_extras_roads` passed in 1,420 s (was 1,229 in X3.24), no ASan report; `run_extras_test.py --asan` OK.
+  TRAP [L]: 5698's `pieceSpread` hides a local (`roads_test.cpp` 2572, C4456), so `render/build.py --asan` (cl, /WX) stops on
+  main too; the script builds with `CL=-wd4456`. (Renamed 2026-12-18 by ticket 5763; no flag is needed since.)
+
+**Commands.** `bash <copy of server/evidence/5759/b5759.sh> plain|asan` from the worktree root inside a desk GAP (plain about
+4 min cold, asan about 28 min, 24 of them one single-threaded test program).
+
+**Not verified.** The reporter's own map (the pictures not opened, D323; no save) and the look in the game: no launch was
+made for this ticket. The reporter's second picture could show one line through all four tiles (what the generator draws
+there) while the fix draws both ways round; whether that is the look they expect is theirs to say. `docs/OPTIONS.md`'s row
+for `RoadLayout = 1` still says "no ring of road unless it goes around something" (outside the ticket's touches).
+
+### X3.26 A connection that goes on by river: two road ends side by side at one river (ticket 5763, fork #103, impl-5763, account B, 2026-12-18)
+
+**The report.** Fork #103 (2026-12-18, the trusted reporter of X3.24 and X3.25, 0.1b9h1, `RoadLayout = 1`): (1) roads still
+stop short next to rivers and lakes; (2) a triangle of connections near a city does not join; (3) connection links below
+another city run into nothing. The pictures were opened (D431) and read plot by plot; none is in the repository.
+
+**What the pictures hold [I, read off two screenshots], rebuilt as plot tables [C].**
+- (1) A road leaves a city; its second plot K has two neighbours E1 and E2 on the connection, next to each other, both at
+  the same river. Both ended in a hook. The lake in the picture has no part in it.
+- (2) and (3) are one picture. The edges it shows between 25 named plots come out of 0.1b9h1's ring rule exactly, with the
+  roads outside the picture searched for (`connection_ends_between_three_cities_stay_mended` holds the table). 5759 mends
+  both: H-S1 and S1-T2 (the triangle), N-Z1 and L-C (the links) are drawn again, and no connection plot ends mid-way. Nothing was
+  changed for them here.
+
+**How a connection comes to a river [C, read in the x64 source at a2627c8ac].** `CvCityConnections.cpp` 586-606: one shortest
+land path per pair of cities, and only where there is none a second search with rivers; in it a route plot on a river steps
+to any other route plot on the same river two or more plots away (`CvAStar.cpp` 2243-2310,
+`AddCityConnectionRiverConnections`). So two plots at the river, equally near to the city, can both be in the set, for two
+pairs of cities. **The sea never does this**: no land plot enters the set because of a sea shore, and a harbour
+connection starts in the city. *(Corrected 2026-12-19 by ticket 5851, X3.29: a lake does. The DLL's river network takes
+every lake in as a node, so a route plot on a lake's shore steps on like one on a river, [C] and [L]. Replaced: "A lake
+or the sea never does this".)*
+
+**Cause [C, code at main e3c923344; unit tests].** Two faults, either one enough:
+1. `server/src/extras/srv_extra_roads.cpp`, `RoadMapFromTable`: the river bit was set only where both plots of the edge have
+   a route. The rule of 2026-12-06 (X3.22 part 3) needs a river edge towards a plot without one, so it never acted.
+2. `render/src/extras/roads.cpp`, `riverDeadEnd`: one other route neighbour, joined or not, kept the road at the plot's centre.
+   Since 5759 `connectionEnd` then joins E1 to E2: a closed triangle with nothing in it, and still no road to the river.
+
+**The fix [C, code].** The producer marks the bit on each route plot of a river edge, whatever lies across (its log line now
+counts the marked sides, "N river sides of route plots", an edge between two route plots twice; until then half the sides as
+"river edges between route plots"). `goesOnByRiver`
+names the plots: a connection plot, not a hub, none of whose neighbours on the connection is apart from another route
+neighbour (with no such neighbour: no two route neighbours apart), with a river on an edge to a plot without a route. A path
+over land runs through a plot between two neighbours that are apart, so such a plot is in the set because of the river.
+`riverDeadEnd` uses it and leads the road to the bank from a plot with one drawn edge (as before), from one with two beside each
+other (a spur) and from one with none (a short road); `connectionEnd` leaves such a plot alone for the kinds
+(`riverEndKinds`) drawn in a look in styles Line and Straight. `buildNetwork`'s new argument is 0 by default, so the network
+of every other caller is as it was (`roadgen_cli.cpp` builds its own network and does not pass it: at such plots it draws
+5759's link as well). `checkLines` no longer counts a road that stops at the bank as an abrupt end.
+
+**Where else a drawn connection can end, and whether that is right.**
+
+| End | Right as it is? |
+|---|---|
+| At a river, goes on by river | Now led to the bank under a look; at looks 0 the plain end stays (stock's picture) |
+| At a river whose only edge lies towards a route plot | Yes: 5759 draws that edge, a crossing, and its bridge comes with it |
+| At a lake | Occurs (corrected by 5851, X3.29): a lake is a node of the river network; now led to the shore under a look, as at a river |
+| At the sea | Does not occur: the game puts no land plot into a connection at a sea shore |
+| Harbour | Yes: the connection is in the city, its road ends there |
+| Plots not revealed | Yes: they have no band, the road ends at the last one seen |
+| Unowned or foreign plots | Arrive plain; 5759 goes on over them, `RoadConnectionAnyOwner = 1` draws them in the look |
+| Pillaged plot | Yes: a pillaged route breaks the path, the whole connection leaves the set |
+| Route under construction | Yes: no band before it is finished; a railroad being built over a road keeps the road |
+| Road changing to railroad | No end: both carry the connection, the edge is drawn |
+| Woodland that counts as road (Iroquois) | Known limit: the path runs on over plots without a route, nothing is drawn there; beside a river such an end is led to the bank too |
+
+**Tests.** `render/tests/extras/roads_test.cpp`, the 5763 block: `connection_by_river_with_another_route_beside_it_reaches_the_river`
+(shape 1 in six directions, both sides, road and railroad, five cases, looks 0, 1, 4, 6; looks 0 and Spline as before),
+`connections_by_river_on_random_maps` (240 maps with two rivers and the set filled as the DLL does, river steps included:
+every connection plot is drawn through, or its road reaches the bank; a road is led to the bank only where a path does step
+along the river), `connection_ends_between_three_cities_stay_mended`. `server/tests/extras/test_extras.cpp` `TestRiverEnds`:
+the same from the feed's records through `RoadMapFromTable` and `produce`; `TestRiverEdges` asks for the new marks.
+
+**Results [C, 2026-12-18 13:20-13:53 EST, workstation, desk GAP #47981, Release, branch task-5763 on main e3c923344].**
+- `server/evidence/5763/failfirst.sh`: main's generator with the branch's tests: 66 run, 445 failed checks, two cases FAIL
+  (shape 1: 0 roads where a river is marked beside another route reach it; the random maps); the three-city table passes
+  there, since 5759 is in. The branch: **66 run, 0 failed**; 288 of 288 roads reach the bank in shape 1's cases; random maps:
+  4,025 connection plots, 644 where a path steps along a river, 107 led to the bank (73 on main's generator with the bits
+  set by hand), 34 of them beside another route; no other connection plot ends mid-way.
+- `serverff5763.py`: the branch's test_extras with main's producer fails: no road reaches the river, 5244's lone end included
+  (32.00 iso samples from the edge's middle, the plot's centre). `run_extras_test.py` on the branch: test_extras 455
+  passed, test_roads_producer 738 passed.
+- **On real tables** (`build_count5763.py`, 48 layouts each: looks, all connections, Spline, the same roads with no
+  connection): the huge, dense and tiny tables and the huge save with the river edges as main's producer gives them: every
+  layout the same bytes. With every river edge (`rivers5763.py`: 247 edges with a route on one side, 144 between two route
+  plots): 5 of the 335 connection plots go on by river, (78,29), (28,30), (18,37), (50,38), (39,52); in the game none of
+  them reached it before, and main's generator alone would reach 3 of them with the bits set. 38 of 48 layouts the same bytes
+  (looks 0, Spline, plain roads all of them); the 10 others differ at (78,29) and (28,30) only; no edge of the network
+  changes.
+- ASan (`b5763.sh asan`, with no extra compiler flag since the rename in `pieceSpread`): `c5r_extras_roads` passed in
+  1,417 s, no ASan report; `run_extras_test.py --asan` OK (455 and 738 passed).
+
+**Commands.** `bash <copy of server/evidence/5763/b5763.sh> plain|asan` from the worktree root inside a desk GAP (plain
+5 min cold, asan 28 min, most of it one single-threaded test program).
+
+**Not verified.** No launch was made: the road at the bank and 5759's links are not seen in the game. The reporter's save is
+not at hand; that E1 and E2 lie on one river, and the roads outside the picture of the three cities, are read and searched,
+not known. `roadgen_cli.cpp` does not pass `riverKinds`, and its `rivers:`
+line still halves the sides (outside the ticket's touches).
+
+### X3.27 A piece of road between two connections that no connection takes (ticket 5840, fork #117, impl-5840, account B, 2026-12-19)
+
+**The report.** Fork #117 (2026-12-19, a trusted reporter; VP 5.5.1 with EUI, `RoadLayout = 2`, `RoadConnectionLook = 4`): a
+short road just east of the capital (Moscow), between the road from St. Petersburg and the road to Rostov, is drawn with two
+lanes although it joins no pair of cities; a like piece beside Rostov is drawn plain, rightly. Picture opened (D431).
+
+**What the DLL says [C, read from the reporter's save, 80 x 52, turn 156; source at the pin b44ba16e5].** Both ends of the
+piece are rightly marked; the flag is not at fault.
+- The set holds **plots, not steps**: `CvCityConnections::UpdateRouteInfo` takes one shortest land path (`GetPath`,
+  `PT_CITY_CONNECTION_LAND`, every step costs the same, roads and railroads alike) per pair of the player's cities connected to
+  the capital and adds its land plots without a city to `m_plotsWithConnectionToCapital`. `IsCityConnection(NO_PLAYER)` asks
+  the plot owner's set (`CvPlot.cpp` 5652-5662). An OLD mark does not stay: the set is cleared and filled anew on every
+  `Update` (the plots that left it are marked layout-dirty).
+- (43,11), north-east of Moscow (43,10), is in player 0's set for St. Petersburg (43,14) - (42,13) - (43,12) - (43,11) -
+  Moscow; (44,10), east of it, for Moscow - (44,10) - (45,10) - (46,10) - Rostov (47,10). St. Petersburg and Rostov are
+  joined by a road of their own in the east, 6 steps against 7 over the piece. So no pair's path takes (43,11)-(44,10).
+- Of the steps between two of the player's 33 marked plots exactly three lie on no shortest path: the reported one,
+  (46,10)-(46,11) beside Rostov and (42,12)-(43,12) on the road from St. Petersburg. The last two were drawn plain.
+
+**Cause [C, code and the failing-first cases].** `connectionEdges` (5169, 5244) has to guess from the plots which edges a
+connection runs along: an edge between two connection plots counts where it is one of the pair a plot's through-line follows,
+the two directions farthest apart. At (43,11) the piece lies straight ahead of the road from St. Petersburg (opposite
+directions), the connection itself turns into the city (two apart): the piece won, and (43,11) was drawn as if the connection
+ran on to (44,10). Beside Rostov both plots run straight on past the piece, so 5244's rung rule drew it plain.
+
+**The fix [C, code] (`render/src/extras/roads.cpp` `findAside`, `Network::aside`; no DLL change).** `buildNetwork` works the
+shortest ways between the revealed cities out again and names the drawn edges between two connection plots, or one and a city,
+that lie on none; `connectionCandidates` leaves them out, so they are drawn plain, as a branch is, and the through-line follows
+the connection. The server does not know a plot's owner there, nor which of several equal paths the DLL took, so a way counts
+between ANY two cities, over all routes not pillaged or over the connection plots and cities alone, and every equally short one.
+That keeps too many pieces in the look rather than too few. And a piece is only left out where both its plots are accounted
+for without it: a city, or two or more drawn steps of a shortest way to connection plots or cities.
+- **A city on a pillaged road is a city** (review of 2026-12-19). `FixPillageAtOnce` 0 holds the band a road had at the load
+  (`srv_extra_roads.cpp` `latchPillage`), also after a city is founded on it, and the DLL's path ends there all the same: such a
+  city ends and passes ways, and the spoke to it keeps the look. The pillaged test leaves out other plots only, a fort among
+  them. The first version (`df22cb1fa`, never merged) gave such a city no number in the search and read one place before a table:
+  a possible crash of the server.
+- The network, looks 0 and maps without a connection: byte for byte as before.
+- **Limits.** (1) A connection that goes on **by river** is not worked out (the route table has no river numbers): a step only
+  such a path takes, between two plots other connections account for, is drawn plain (9 of 72,234 steps on random maps, all on the 40 with rivers; whether one occurs on the saves below was not looked at). (2) A
+  piece on a shortest way between two cities of different players, which no connection takes, stays in the look. (3) The
+  route of a connection over plots not revealed, as (1).
+
+**Tests (`render/tests/extras/roads_test.cpp`, the 5840 block).** `spur_between_two_connections_is_drawn_plain` (the
+reporter's map round Moscow, 16 x 14 plots, tidy and all connections, looks 0, 1, 4, 6: the three pieces plain, both connections
+in the look over every half, the cities' spokes by 5354's check, looks 0 as without the rule);
+`spur_is_plain_only_where_no_connection_can_take_it` (the shape in six directions, both sides, road and railroad: plain; in
+the look where a city further on makes it the short way; as before where the first road ends unrevealed or comes over unowned
+land); `no_step_of_a_connection_is_drawn_plain_for_the_spur_rule` (120 random maps with the set filled as the DLL does, the
+rule checked against a second computation by path lengths);
+`connections_of_every_kind_stay_whole_under_the_spur_rule` (two equally long ways, a way through a third city, a road that
+ends at the coast, railroad over part of a way, two connections crossing on one plot, a marked way longer than a plain road:
+all whole, the same decals as without the rule); `spur_rule_does_not_depend_on_where_the_map_begins` (a wrapped map turned by
+1, 7 and 13 columns gives the same pieces; the same map twice the same bytes). These two guard the rule, they are not
+failing-first cases. `a_city_on_a_pillaged_road_is_a_city_for_the_spur_rule` (six directions, a pillaged city, a pillaged fort or
+both beside a connection) and `spur_rule_holds_on_maps_with_any_band_and_mark` (60 random maps, any band on cities, forts and
+other plots) fail on `df22cb1fa` under ASan with a heap-buffer-overflow in `findAside`.
+
+**Results [C, 2026-12-19 13:03-13:23 EST, workstation, desk GAP, Release, branch task-5840 on main bb69076dd].**
+- `server/evidence/5840/failfirst.sh`: main's roads.cpp with the branch's tests: 69 run, 2,209 failed checks, the three new
+  cases FAIL; on the reporter's map the only piece drawn wrongly there is the reported one (all connections, looks 1, 4 and
+  6; tidy does not draw it). The branch: **71 run, 0 failed** (13:29, with the two guards added after
+  the base run), every older case unchanged. Random maps (240 networks): 1,621 halves
+  of pieces no connection takes, 505 of them in the look before, 0 now; of 72,234 steps of connections none over land is left
+  out (9 on maps with rivers, limit 1).
+- `run_extras_test.py`: test_extras 455 passed, test_roads_producer 738 passed, as before.
+- **Four real maps** (`count_5840.py`, the branch against main, 48 layouts each; the bands as the feed gives them, the whole
+  map taken as revealed; "left out" = pieces on no shortest way, most of them already plain by 5244's rule):
+
+| Map | route / connection plots | pieces to connection plots or cities | left out, all connections | plots drawn otherwise (style Line: all / tidy) | steps of a player's own shortest paths left out |
+|---|---|---|---|---|---|
+| the reporter's, turn 156 | 251 / 100 | 143 | 6 | 2 / 2 | 0 |
+| `HI-KIT-MEDIEVAL-LARGE-55-T200` | 483 / 204 | 299 | 15 | 0 / 0 | 0 |
+| `HI-0771-LC21B55-T200` | 476 / 129 | 181 | 12 | 5 / 0 | 0 |
+| `VP55-HUGE_0350-B` | 894 / 377 | 576 | 47 | 28 / 0 | 0 |
+
+  The network never changes; looks 0 and the maps with no connection are the same bytes; every plot drawn otherwise lies at
+  such a piece or beside one.
+- **Cost** (`count_5840.py time`, median of 21, loaded workstation, one run, so the size only; the network is worked out when
+  the roads change, not per frame): `buildNetwork` main -> branch 0.08 -> 0.37 ms on the reporter's map, 0.46 -> 5.1 ms on
+  the huge one (894 route plots, 118 cities), 2.5 -> 127 ms on the huge one filled with roads (6,923 route plots). The layout after
+  it takes 16 to 83 ms on the real maps and over 1 s on the filled one.
+- ASan (13:32-14:18): `c5r_extras_roads` passed, 0 reports, 2,014 s (1,420 s in X3.25; the new cases add to it); `run_extras_test.py --asan` OK, 0 reports.
+- **After the review's mend (14:28-14:46, desk override #51687):** Release 73 run, 0 failed (the same numbers on the random maps); under ASan
+  (`asan_5840.py`, named cases only, a few minutes with the build) the two new cases end with the overflow on `df22cb1fa` and pass with
+  0 reports on the branch; the other four 5840 cases it was given pass too. Any band and mark: 906 halves left out, 283 spokes to a
+  city on a pillaged road, 68 edges to a pillaged fort. Not run again: the whole file under ASan, the real maps, the cost.
+  With `render/build.py --asan --target c5r_extras_roads --test` in a new build folder the targets `c5r_asan_canary` and
+  `c5r_test_launcher` must be built first, or the run ends with "ASan canary missing" or "Not Run".
+
+**Reading a save made with other mods [L, 2026-12-19].** The reporter's save does not load headless on our data (the game data
+hash differs, the DLL stops in the first player's cities; `save-mod-mismatch.md`). The map and the connection sets do not depend
+on the mods: `server/evidence/5840/readsave_5840.py` reads every plot (route, owner, pillaged, river edges, city) and every
+player's connection set from the unpacked body in about 15 s, checked on four saves of VP 5.5 and 5.5.1 (the plots end where
+the next section starts, each set's plots lie on one owner's routes). `paths_5840.py` names the steps on no shortest path.
+
+**Commands.**
+```
+python -I server/tools/civ5save.py unpack SAVE OUT ; python -I server/evidence/5840/readsave_5840.py OUT.body.bin --out plots.tsv
+python -I server/evidence/5840/paths_5840.py plots.tsv 0          # player 0; "count": the rule on the whole map
+python -I server/evidence/5840/asan_5840.py --out DIR [--rev REV] CASE ...   # named cases of roads_test.cpp under ASan
+bash <copy of server/evidence/5840/failfirst.sh> OUT              # through quietlock.py run, inside a desk GAP
+python -I server/evidence/5840/count_5840.py table plots.tsv T.bin ; ... count_5840.py [time] --base <rev> --out DIR --plots T.bin
+```
+
+**Not verified.** No launch was made: the fixed picture is not seen in the game. `probe_5840.lua` / `load_5840.sh` (the same
+facts through the DLL's own Lua) are ready for a save that loads; on this one the load stops before the probe.
+
+### X3.28 A road plot next to a city and to a fort beside the city: a city's edges rank above a fort's (ticket 5852, fork #103, impl-5852, account A, 2026-12-19)
+
+**The report.** Fork #103 (2026-12-19 16:36 EST, a trusted reporter, 0.1b9h2, `RoadLayout = 1` (Tidy), a two-lane
+connection look; one screenshot, no save; opened under D431, kept outside git in `C:/c5-64bit-work/5852/dl/`): Marseille on
+a coast; north-east of it a fort with two roads crossing in it; east of the city, on a cattle pasture, a road that comes
+out of the fort south-east and ends on the pasture's centre beside the city instead of running into it as a spoke (X3.19's
+rule, fork #44).
+
+**The case 5173's rule misses [C: the failing-first run below; the geometry read from the picture, I].** The pasture plot P
+is next to the city C (P = C + E) and to the fort F (F = C + NE), and F is next to C: C, P and F are one triangle of route
+plots, so the ring rule drops one of its three edges. Since 5192 (X3.21) a fort or citadel on a route is a hub, and
+`buildNetwork`'s rank had **one** hub bit (`city << 50`, set when either end is any hub): all three edges carried it, and
+the next field, the straight run, decided. The fort's crossing puts C-F (on along the crossing's south-west to north-east
+line) and F-P (on along its north-west to south-east line) on straight runs; C-P has none (the sea west of the city,
+nothing east of the pasture). So C-P was the edge dropped, and P kept only its edge into the fort: "P edges 0x04"
+(north-west only) on the hand map of the picture, as drawn in the game. The city's road plot south-east of C is next to P
+too; that triangle's link P-S gives way to the two city spokes as 5173 designed, so P had nothing else. Before 5192 the fort
+was a plain road plot and C-P won by the hub bit: the case is new with 5192 (2026-12-04).
+
+**The fix [C] (`render/src/extras/roads.cpp` `buildNetwork`; RoadLayout 1 only in effect).** The hub field of the key is two
+levels, bits 50-51: 2 when either end is a city (`kHubCity`), 1 when either end is a fort or citadel (`kHubFort`) and
+neither a city, 0 otherwise (the straight run is at most 2 x `kRunLook` = 8, bits 46-49, so nothing overlaps). In the
+triangle C-P (2) and C-F (2) stay and F-P (1) gives way: P is a spoke of the city, the fort keeps its spoke into the city
+and reaches P through it. This is the one place where a fort's route neighbour loses its edge to the fort (5192's "every
+route neighbour keeps its spoke" now holds except where a city is next to both; `roads.h`'s note on `kHub*` says so). A
+map with one hub kind only, or none, keeps the order of every candidate (cities: 2 for 1, forts: 1 as before), so its
+network, and every bundle recorded before (marks 0/1 only, or 0/2 only), is byte for byte the same. RoadLayout 2 keeps
+every candidate (no rank). RoadLayout 0: no producer, untouched. The other users of the key (`connectionEnd`'s tie-break,
+5759's mend between connection groups) compare keys only by order.
+
+**Tests [C, 2026-12-19, workstation, desk GAP under DESK OVERRIDE #51855].** `render/tests/extras/roads_test.cpp`
+`road_next_to_a_city_and_its_fort_joins_the_city`:
+- the picture's map (`marseilleMap`): C at (8,8), P on C's neighbour r, F on r + 1 (mirrored r + 5), the fort's crossing (3
+  plots on along C -> F and along P -> F), the city's road 4 plots in r + 5 (mirrored r + 1) to a second fort; all six
+  rotations, both mirrors, plain roads / the crossing's line and the city's road a city connection / railroads, and each
+  bare (only C, P, F): 72 cases. Each: P's spoke into C, F's spoke into C, F-P left out, exactly one fort edge given way, no
+  empty face, no group split (`cityFirstFailures`); all connections has the three edges; at looks 0 (the product style) and
+  4/4 P's piece ends on the middle of its edge to the city and the city's spoke runs from there to its centre (within 0.5).
+- a ring of six roads around a city with one of them a fort, all six places: city edges 0x3F, the fort only its spoke, the
+  two ring plots beside the fort without their edge to it (2 given way).
+- 24 random maps (six cities each) with a fort put on one road neighbour of each city (no two forts side by side): every
+  route plot next to a city (forts included) has its spoke, a fort's edge is missing only where a city is next to both
+  (37 such), no empty face, nothing split.
+- one hub kind only: 12 random maps, the network with every hub a city equals the one with every hub a fort.
+- **Failing-first** (`server/evidence/5852/failfirst.sh`: the case alone under MSVC ASan via `server/evidence/5840/asan_5840.py`,
+  main's roads.cpp of b772572df against the branch's): base **409 failed checks** (54 of the 72 picture cases with wrong
+  edges, among them every non-bare base orientation: "marseille r0 band 0: plot (9,8) next to the city (8,8) has no spoke
+  (edges 0x04)"; 16 of the 24 random maps; 14 fort edges given way instead of 37); the branch 1 run, 0 failed, no ASan
+  report.
+- The whole `roads_test.cpp` plain (`render/build.py --target c5r_extras_roads`, the exe run directly): **74 run, 0
+  failed** (5192's fort cases and 5840's mixed city and fort maps included). `server/tests/extras/run_extras_test.py` plain
+  and `--asan`: OK, 0 parts failed.
+- **Byte for byte on the huge table [C]** (`server/evidence/5173/build_sameout.py --base b772572df` on
+  `F:/c5-64bit-work/4940/huge/plots.bin`, 119 cities, no forts): all **12 cases SAME** as main (tidy with and without marks,
+  looks 4/4 and 6/6, all connections through, cross, ring, rosette), 0 plots whose decals differ. TRAP: the tool's own exit
+  is 1 on main too: its "tidy leaves no empty face" rule is 5173's, and since 5759's mends (X3.25) main's tidy cases there
+  have 25 (no marks) / 19 (marks) empty faces; read the SAME lines, not the exit. Second TRAP: `render/build.py --target T
+  --test` cannot run ctest (`c5r_test_launcher` is not built with `--target`); run the test exe. Record:
+  `server/evidence/5852/acceptance.txt`.
+
+**Commands.**
+```
+C5_JOB_OWNER=<you> python -I perf/quietlock/quietlock.py run --who <you> --what "5852 failfirst" -- bash server/evidence/5852/failfirst.sh OUTDIR
+bash <copy of server/evidence/5852/b5852.sh>    # the plain roads suite, run_extras_test.py plain and ASan, sameout on the huge table
+```
+
+**Not verified.** No game was run: the fixed picture is not seen in the game (no save of the turn). The rank is the
+offline generator's, on the same code path as the product's producer (X3.8); no other file changed.
+
+### X3.29 Lakes in city connections: a lake is a node of the river network (ticket 5851, fork #103, impl-5851, account A, 2026-12-19)
+
+**The report.** The 0.1b9h2 notes said "Roads do not run to lakes: the game does not connect cities across a lake" (from
+X3.26's table). The owner (2026-12-19 about 15:55 EST, a screenshot of a Babylon game at turn 1: Akkad and Dur-Kurigalzu on one
+lake) said "This is incorrect". Hokath on fork #103 (15:55): lakes act as nodes of the river network, as if a river ran round
+the whole shore. **Hokath is right.**
+
+**The rule [C, the DLL at export/x64-51ff1e4 (0.1b9h2), the pin b44ba16e5 and upstream Release-5.5.1: the functions below are
+the same text in all three].**
+- `CvMap::CalculateRivers` (CvMap.cpp, run by `recalculateAreas` at every map load, only with `BALANCE_RIVER_CITY_CONNECTIONS`,
+  which Vox Populi turns on: `CustomModOptionChanges.sql`; the owner's `custommods.log` reads `= 1`): for each lake plot whose
+  NE side has no id yet, a new river; `CreateRiverFrom` gives the side its id, then the next sides clockwise and
+  anticlockwise. On a lake plot it goes to **every side** (`bIsLake`); on a land plot only along sides that are a river side or a
+  lake side (`IsLakeSide`: the neighbour `isLake()`). Each side also passes to the plot across it. So every side of a lake's
+  plots, and the shore side of each land plot next to it, get one id. A river reaches that id where it ends in the lake on a
+  land plot's side next to the lake side. Lake plots with no land neighbour are skipped. They are inside the lake, and the shore
+  ring stays joined round them.
+- A lake is `CvLandmass::isLake`: a body of water plots joined over hex edges (`calculateLandmasses`, `LandmassValid`: the same
+  `isWater()`) of fewer than `MIN_WATER_SIZE_FOR_OCEAN` plots. That is 10 in the game's GlobalDefines.xml; VP 5.5.1's SQL only
+  reads it. A land plot next to a lake is fresh water (`updateWaterFlags`).
+- `AddCityConnectionRiverConnections` (CvAStar.cpp), for road searches only (`ROUTE_ROAD` / `ROUTE_ANY`, never railroads):
+  from a fresh-water plot with a route (a city counts; Iroquois woodland too), for each of its six sides' river ids, every
+  plot of that river two or more plots away. A lake plot itself is never a step: it has no route (`CityConnectionLandValid`).
+  Searches that use it: each city's direct connections (`PT_CITY_CONNECTION_LAND` with `bUseRivers` true), the capital's
+  reach (`PT_CITY_CONNECTION_MIXED`, always with rivers) and the plot set per pair (rivers only where no land path).
+- **So two route plots (cities included) on the shore of one lake, two or more plots apart, are joined across the lake**,
+  and so are route plots on the lake and on any river that runs into it. The sea is never a node: a harbour connection is
+  another rule.
+
+**Live [L, 2026-12-19 18:08-18:20 EST, laptop tb1-551, VP 5.5.1 with the instance's -ia DLL `Release-5.5.1-0-g7b6fd9864+ia0766`
+(VP's 5.5.1 source with the harness's Lua channel), no VP64, TB_GRANT #51900, job `20261219-180755-ec0c`, the test save
+REL55-TINY_0008, copy restored and verified by hash].** `server/evidence/5851/setup_tiny.lua` put two cities on the shore of
+the one-plot lake at plot 577 (Samoa (17,9), Tonga (16,11), two apart, neither on a river) and one inland city with no fresh
+water (Nuku Hiva (4,3)). `query.lua`: Samoa - Tonga `IsPlotConnectedToPlot` land only **false**, land and rivers **true**,
+`City:IsConnectedTo` **true**. Every pair with Nuku Hiva is false both ways. `road_on_shore.lua`: a road on the shore plot
+(18,10), next to Samoa and two from Tonga, with no river: land false, land and rivers **true**. Lua note:
+`Player:IsPlotConnectedToPlot(a, b, harbours, x)` passes its 5th argument into the C++ function's `bUseRivers` place (the
+binding names it bAssumeOpenBorders), so `(a, b, false, true)` asks with rivers.
+
+**The owner's turn-1 save [C from the save's bytes, the rule above; not loaded live].** A copy
+(`C:/c5-64bit-work/5850/owner-files/Nebuchadnezzar II_0001 BC-3960.Civ5Save`, SHA-256 6201c985...) read by
+`server/evidence/5851/lakes_5851.py` (readsave_5840's plot reader): Boreal, 66 x 42, wrap. Lakes (first plot: plots): (39,29):
+3, (42,32): 2 and seven others. The player's cities: Babylon (45,32, capital), Akkad (41,32) and Dur-Kurigalzu (39,28). The
+names come from the screenshot, where north is up: y + 1. One route plot outside cities: the hill (44,32) between Akkad and
+Babylon. Akkad lies on both lakes ((40,31) of the 3-plot lake, (42,32) of the 2-plot one); Dur-Kurigalzu lies on the 3-plot
+lake; the hill (44,32) lies on the 2-plot lake ((43,32)). Babylon lies on no lake. So at turn 1, with one road:
+Babylon - (44,32) over land, (44,32) - Akkad across the 2-plot lake (3 apart), Akkad - Dur-Kurigalzu across the 3-plot lake.
+**All three cities are connected, and the connection's only land plot outside the cities is (44,32).** The plot sets are
+searched with rivers only where no land path exists, and here none does, so (44,32) is in the set. Its road came from
+Babylon and stopped at the hill's centre under 0.1b9h2. That is the picture the owner reported.
+- TRAP [L]: the owner's save does not load on the laptop's tb1-551 (the stock 5.5.1 -ia game, without the owner's five
+  other mods: Squads for VP, InGame Editor+, Quick Turns, Route Planner, VernsTweaks). In job `20261219-175605-df1a` the EXE showed a
+  fatal box about 100 s into the load (unhandled C++ exception 0xe06d7363, `KERNELBASE.dll`, `CivilizationV_DX11.exe+0x42b4e5` in
+  the stack, minidump `CvMiniDump_20261219_180025_5.5.1-0-g7b6fd9864+ia0766_Release.dmp` on the copy, not kept). Its root
+  cause is not taken here. A save made with other mods does not load on our data (as X3.27's reporter's save): read the
+  bytes instead. Closed with `server/evidence/0738/fatal0738.py` (job `-180205-7258`), restored by
+  `live_session.py --phase restore` (job `-180455-a821`, provision verify rc 0).
+
+**The fix [C, code].** `PlotIn::lake` (roads.h): bit d where the neighbour in direction d is a lake. The producer sets it
+(`MarkLakeShores` in `srv_extra_roads.cpp`, the last step of `RoadMapFromTable`) because the feed has no lake bit. It finds
+the bodies of plot type 3 over hex edges with wrap, fog not read, and calls a body of fewer than `kMinWaterSizeForOcean` (10)
+plots a lake. It marks route plots only, and a table with no route plot is skipped. In the generator `waterwayOn` = `riverOn`
+or `lakeOn`, used where a connection goes on by river: `goesOnByRiver`, `riverDeadEnd`'s choice of edge, and `checkLines`'
+two bank tests. River crossings (`riverCuts`), bridges and the rest read `riverOn` alone, so a lake never cuts a road or
+moves a bridge. The memo key takes the lake bits only where there are some. The span text gets a fifth field
+(`i:band:city:river:lake`, only where there is a lake mark), and the producer's same-input compare reads it. **At looks 0
+nothing changes**: `riverDeadEnd` acts only under a connection look.
+
+**Tests [C, 2026-12-19 18:03-18:11 EST, workstation, DESK OVERRIDE #51901, branch task-5851-lake-connections].**
+- `render/tests/extras/roads_test.cpp`, the 5851 block. `connection_along_a_lake_reaches_the_shore`: a road from a city, two
+  plots, its end at a lake in six directions, road and railroad, looks 0/1/4/6. Case 0: one end. Case 1: two ends side by side
+  at the lake. Case 2: the sea, no marks, the layout byte for byte as without them. Looks 0 give the network and layout of the
+  map without lake marks. The test also runs checkLines and the splines. `lake_marks_are_checked` covers a seventh edge.
+  `server/evidence/5851/failfirst.sh` (asan_5840.py, the named cases under MSVC ASan): main 194881605's roads.cpp with the
+  branch's header and test **fails** (rc 1; the ends stay 27 iso samples from the shore); the branch **passes** (rc 0,
+  72 ends reach the shore).
+- `server/tests/extras/test_extras.cpp` `TestLakeShores`: TestRiverEnds' shapes with a 5-plot lake, or the sea (50 plots),
+  west of both ends, fog on a lake plot or not, through `RoadMapFromTable` and `produce`. Lake: marks and road at the shore
+  under looks 1/4/6. Sea: no mark, no road to the shore. Looks 0: none. Also the span text both ways and its refusals.
+- `server/evidence/5851/b5851.sh`: `c5r_extras_roads` 76 run, 0 failed; `run_extras_test.py` OK plain and under ASan.
+
+**Not verified.** The fixed picture in a game: no VP64 launch was made. A lake of a mod that changes
+`MIN_WATER_SIZE_FOR_OCEAN` would be misjudged [I]. The 5.5.1 -ia DLL's fatal box on the owner's save has no root cause yet.
+The owner's map's connection set is read from the rule, not from the save's set (readsave_5840 finds sets of 4 or more
+plots only).
+
+**Commands.**
+```
+python -I server/tools/civ5save.py unpack SAVE OUT ; python -I server/evidence/5851/lakes_5851.py OUT.body.bin [detail OUT.body.bin X,Y ...]
+C5_JOB_OWNER=<you> python -I perf/quietlock/quietlock.py run --who <you> --what "5851 failfirst" -- bash server/evidence/5851/failfirst.sh OUT
+bash <copy of server/evidence/5851/b5851.sh>        # inside a desk GAP
+python tools/testbed/live.py --host H lua JOB "$(grep -v '^--' server/evidence/5851/query.lua)" --state InGame   # setup_tiny.lua, road_on_shore.lua the same
+```
+
+### X3.30 Look 7: two lanes as wide as look 5's with look 4's gap (ticket 5853, fork #119, impl-5853, account A, 2026-12-19)
+
+The request (Hokath, fork #119, VP 5.5.1 with EUI): look 4 (two lanes at 1x) too thin, 6 (1.75x) takes too much of the
+tile, 5 (1.5x) reads best but its gap is about as wide as a lane; lanes as wide as 5's with a gap like 4's, roads and
+railroads. Built as a new value 7 of `RoadConnectionLook` and `RailConnectionLook`; 0..6 and the default 0 unchanged.
+
+**The geometry [C, render/src/extras/roads.cpp `strip`].** 0807's lanes are fixed shares of the drawn half width `w`
+(`drawnHalfWidth` = the band's half width `h` x `connectionWidth`): each lane's half width `kLaneHalf` 0.4 w, its centre
+`kLaneCentre` 0.6 w from the centre line, so the outer edge is at w and the gap is 2 x 0.2 w. Lane width and gap are
+therefore tied to one number per look, and no width of 0807's gives 5's lanes with 4's gap. In units of h:
+
+| look | w | lane width | gap | outer edge | road (h 3.19) lane / gap / edge | railroad (h 4.30) lane / gap / edge |
+|---|---|---|---|---|---|---|
+| 4 | 1.0 h | 0.8 h | 0.4 h | 1.0 h | 2.55 / 1.28 / 3.19 | 3.44 / 1.72 / 4.30 |
+| 5 | 1.5 h | 1.2 h | 0.6 h | 1.5 h | 3.83 / 1.91 / 4.79 | 5.16 / 2.58 / 6.45 |
+| 7 | 1.4 h | 1.2 h | 0.4 h | 1.4 h | 3.83 / 1.28 / 4.47 | 5.16 / 1.72 / 6.02 |
+| 6 | 1.75 h | 1.4 h | 0.7 h | 1.75 h | 4.47 / 2.23 / 5.58 | 6.02 / 3.01 / 7.53 |
+
+(iso samples, half widths h from `kLooks`, the huge bundle's median of stock's curves, X3.1.) Look 7 is exactly the ask
+(lane 0.6 h half width as 5's, gap half 0.2 h as 4's) and lies inside look 6's footprint, so both lanes stay on the tile.
+
+**What changed.** `LayoutOptions::connectionLaneHalf[2]` and `connectionLaneCentre[2]` (per kind, shares of w; defaults
+`kLaneHalf` / `kLaneCentre`, so every look 0..6 is the same arithmetic on the same floats: byte for byte main's output),
+read through `drawnLaneHalf` / `drawnLaneCentre` by `strip` (the lanes) and by 5244's near-lane end (`laneOff`); in the
+clearance memo's key; `layOut` refuses a shape with half <= 0, half > centre or centre + half > 1.0001 (`BadLayout`).
+`srvextras::ConnectionLookOf` (five-value form; the three-value form kept) maps 7 to width 1.4, half 3/7, centre 4/7; the
+ranges 0..7 in the options table (ids 44-45: help line, installer radio, the in-game screen's text come from it),
+`ValidRoadLayoutChoice`, server.cfg's `render_roadlayout_connection` (refuses 8) and `CheckBundle` (refuses 8). The river
+crossing's merge (5241) and the one-strip seam (5698) close the lanes to one track of the lane's half width (0.6 h at 7,
+under the scaled deck's 1.85 x 1.4 = 2.59). `c5r_roadgen --conn-road-look N / --conn-rail-look N` takes a whole value.
+
+**Results.** [L, workstation, 2026-12-19 20:01-20:3x EST, branch task-5853-connection-look-7 against main 87a36e790]
+- `build_same5853.py` on the huge (784 route plots, 335 connection plots), dense, tiny and huge-with-rivers tables: every one
+  of 46 layouts of the values 0..6 (each kind alone, both, the kinds apart, tidy and all connections, junctions, jitter)
+  the same bytes as main on all four tables. Look 7 on huge: as many decals as look 5 in every layout (tidy 1059, all 1608),
+  another output than 4 and 5; the shapes printed: road w 4.466, lane 3.828, gap 1.276; railroad w 6.020, lane 5.160, gap
+  1.720 (= 5's lanes, 4's gaps).
+- `run_extras_test.py`: test_extras 667, test_roads_producer 738, test_map_margin_5850 64 passed (the server's look table
+  with 7, 8 refused, the producer's branch and rung rules at look 7). test_options x86 and x64 1922 passed each (7 read, 8
+  refused). The installer's schema test 41 OK (radio 0..7). bundle_format_test 1344 passed (render_roadlayout_connection
+  77 and 70 taken, 80, 08, 90 refused).
+- `c5r_extras_roads` (render/build.py --test): the new case `connection_lanes_narrow_gap_5853` (look 7's lane width within
+  0.08 of 5's, its gap within 0.06 of 4's, outer edge 1.4 h, explicit defaults equal to look 5 byte for byte, five bad
+  shapes refused) and look 7 added to 5244's spur ends (240 spurs), 5236's two-lane seams, the random junction maps, 5241's
+  river crossings (72 maps), 5698's narrowing (1216 seams, 192 narrowed) and the random merges (30516 seams): all 77 cases
+  passed (87 s) once the river test's map count was raised from 60 to 72 (its first run failed on that count alone).
+- Pictures [L offline, DIAGNOSTIC]: `previews5853.py` on 0807's huge bundle (5.4.8, C5H-0301-HUGE_0350_20261119-140930),
+  sheets of stock, 4, 5 and 7 at railroad plot (104,25) and road plot (46,28), Visual Checks vc-20261219-202957-workstation-9bc6
+  and vc-20261219-203425-workstation-497e, files `F:/c5-64bit-work/5853/previews/huge_rail_104_25.png`, `huge_road_46_28.png`.
+  7 reads as 5's lanes pulled together: the double track and the two-lane road no wider than 5 and a narrow gap like 4's.
+- `c5r_roadgen` failed (exit 1, "19 empty faces") on the huge table under Tidy since ticket 5759, whose reopened edges
+  may close a face (`countEmptyFaces`: at most `Network::reopened`); 0807's `previews.py` would have failed the same way.
+  It now fails only above the reopened count (5853, `roadgen_cli.cpp`).
+
+**Not verified.** No live game run with look 7 (the offline harness draws with the product's generator and the player's
+assets, but not through the compositor); the owner's and Hokath's pick of a default is not made (D170: 0 stays).
+
+**Commands.**
+```
+bash <copy of server/evidence/5853/b5853.sh> tests|retest|pictures   # inside a desk GAP; work C:/c5-64bit-work/5853
+python -I server/evidence/5853/build_same5853.py --base <rev> --out DIR --plots PLOTS.bin ...   # main against the branch
+```
 
 ## X4b FixRoadClearance (ticket 4936)
 
@@ -2492,6 +3153,260 @@ with it), or a second bridge per lane (the EXE builds one mesh per crossing, so 
 placed by the server on the other lane's line).
 Either keeps two lanes over the water; the merge keeps one track over it, as a real double track narrows onto a
 single-track bridge.
+
+## X4d Why there can be no bridge on a river: the EXE must have been told (ticket 5762, fork #112, impl-5762, account B, 2026-12-18)
+
+The report: "on the latest 0.1b9h1 I am not seeing bridges across rivers" (VP 5.5.1 with EUI; no save, no options file yet).
+**The picture** (looked at 2026-12-18 12:2x under D431, not committed): Rome, size 18, with railroads and stations, fields and
+a river loop south of it. At four crossings or more our road ends on both banks, its two lanes closed into one track at
+the water, and there is no deck on any of them. So the team has Engineering, and *"the technology is missing", this
+section's first answer of 12:10, is wrong for this report (corrected the same day)*.
+
+**What the picture rules out.** The two lanes close into one at a river only on an edge that our layout draws
+(`riverCuts`) [C, 0.1b9h1's roads.cpp], so `placeBridge` could only have moved a deck there, never dropped it: row 9 below (Tidy
+leaves an edge out and its deck with it) explains none of these crossings. impl-5763 found the same on its own. The decks
+were missing before our road code. Not the era either: the same reporter's #57 picture shows the older, arched decks in
+the Industrial era on 0.1b8h1, and a #103 picture a grey industrial one on 0.1b9 [L, by eye].
+
+**Cause [L for the fault, I that the reporter's game met it this way]: the EXE is not told when the active player changes.** The DLL
+reports bridge building only when the active team learns it or enters the Modern era (rows 1 to 3), the EXE asks only when a view
+is made (row 4), and `CvGame::setActivePlayer` (CvGame.cpp 6445) sends nothing about it. So the decks stay away, with the technology
+known, until the game is loaded again. The first way below is proved live, the other two are read from the code [C]:
+- **observer mode left as another civilization** (`CONTROL_TOGGLE_OBSERVER_MODE`: the seat goes to the civilization whose turn it is; live
+  in `observer-switch-minimap.md` and ticket 0716), when the first seat's team had no Engineering at the last load;
+- **the AI takeover key** (`CONTROL_TOGGLE_AI_TAKEOVER`): the player gets the same civilization back, but while the AI plays the
+  observer's team is the active one, so Engineering (or the Modern era's style) reached in that time is never reported;
+- **hot seat**, for a player whose team has it when the first one's had not.
+Told correctly: a new game in a later era and every load (the EXE asks, and the call waits for our side's answer); every way of
+gaining the technology while active (research, trade, spies, free ones, team merge: all through `CvTeam::setHasTech`) [C].
+A hint, no proof: on one morning the reporter showed Istanbul, Marrakech, Persepolis and Rome with full growth and
+production figures, which EUI's banners give only for the own cities, in debug mode or to an observer [C,
+CityBannerManager.lua 974-987].
+
+**Live proof:** `server/evidence/5762/live5762.sh`, its predictions written before the launch. Run
+2026-12-18 13:00-13:18 EST [L]: 0.1b9h1 from its installer, VP 5.5.1 as mods, `RoadLayout` 1, looks 5/5, a T350 save, each
+state three crossings of 8 s. "Handed over": the most EXE-built draws in one frame (decks and city walls); "met": decks at our placer.
+
+| state | active team has it | handed over | met | moved | dropped | pictures |
+|---|---|---|---|---|---|---|
+| a: save loaded, Egypt | yes | 29 | 21,581 | 12,472 | 9,109 | decks |
+| b0: its copy without Engineering, loaded | no | 6 | **0** | 0 | 0 | none |
+| **b1: the same process, observer, then seated as America** (37 crossings) | **yes** | 6 | **0** | 0 | 0 | **none: lanes closed on both banks, water between** |
+| b2: the same process, America loses and learns Engineering again | yes | 30 | 21,654 | 13,176 | 8,478 | decks, the first within 10 s |
+| c: the seat of b1 saved and loaded in a new process | yes | 27 | 19,888 | 12,266 | 7,622 | a deck at each crossing looked at |
+
+b1 and c show the same civilization, turn and camera: only the load lies between them, and b1 is the look of the reporter's
+picture. b2 shows that the DLL's message alone brings the decks, without a load. The server's log prints its bridges part
+only once a first deck was met; b0 and b1 have no such part, which the counter first read as "not judged" and now as 0.
+The 6 draws left in b0 and b1 are taken to be walls [I], so the model layer loses no deck. Dropped decks: row 9.
+**Not shown:** that the reporter changed seats; AI takeover and hot seat; a game without the patch, where the same must
+happen, since only the EXE and the DLL make it [I].
+
+**For a player without the fix:** save and load; the decks come back. *(This paragraph said "the fix, not written here" until part two, below.)*
+
+### X4d.1 The fix in the server (ticket 5762 part two, impl-5762, 2026-12-18)
+
+`RemoteEngineUtility::PublishActivePlayer` (`server/src/remote/srv_remote_objects.cpp`) forwards the call and then, through
+`SrvRemote::ForwardActivePlayer` (`srv_active_team.h`), asks the DLL's own interfaces for the new active team; if it has bridge
+building it forwards `GameplayBridgeChanged(true, style)`, the style by the DLL's own expression (`LAST_BRIDGE_ART_ERA`). One line in
+server.log. It is to be taken out when the DLL sends it itself (ticket 5766, `CvGame::setActivePlayer`).
+
+- **When it is called [C, DLL cd49e5a20]:** the DLL has one caller, `CvGame::setActivePlayer`, only on a real change and only with
+  graphics initialized; the new player and its team are stored before. So never at the first call of a new game or at a load, and not each
+  turn of an autoplay: observer mode on and off, the AI takeover key on and off, the next-player key, Lua's
+  `Game.ChangeActivePlayer`, and each hand-over of a hot seat. Nothing is sent for -1, no team, no game, a team
+  without the technology, or when the game names another player than the call.
+- **The game's lock:** `GetGame()` takes the game-core lock until `Destroy`. The query runs inside `setActivePlayer`, which reads the same
+  values without it, so the query runs with the thread's lock switch off (as `Canon` in the same file), waits for nobody,
+  and has destroyed both objects before the second call crosses. Getters only: no state, no random number, nothing a multiplayer
+  game could differ by.
+- **Order [C]:** both calls cross synchronously (policy `sync`), and the EXE's two entry points (0x4E1FF0, 0x62DED0) append to one message queue,
+  worked off in the order of the calls.
+- **Plots that become visible only afterwards [C, decompile of build 4390913, behaviour only]:** the message goes out before the DLL's fog
+  update. Not a loss: the message sets the flag and queues the plots that have a route then; a route the EXE learns later makes
+  it build that plot's route curve (0x583CE0), and that queues the plot and its six neighbours while the flag is set (0x5AA910).
+- **Cost:** the EXE ignores a repeat with the same flag and style (0x5FD600) [C], so a hot seat pays once; when two
+  players stand on different sides of the Modern era, each hand-over changes the style and lays all decks again, one plot per frame.
+- **Since 2026-12-19 the DLL has its own message (X4d.3, waiting for the next pin batch); this forward stays beside it.**
+- **Not covered, as in stock:** "no bridge building" is never sent (the DLL never does), so after a change to a team without the technology
+  decks that were laid stay until the next load.
+- **Test:** `server/tests/remote/run_active_team_test.py` (stand-in DLL objects, a recording EXE side, a second thread holding a real
+  critical section); the behaviour before the ticket is built beside it and must fail in the named cases. GAP of 2026-12-18 13:53 EST:
+  126 checks passed, 0 failed; the old behaviour 117 passed, 9 failed, in the six named cases only. The remote feed tests:
+  422 passed, 0 failed. Server built from 0.1b9h1's cut 8bc96ff34 plus the change (cherry-pick without a conflict) and from main.
+
+**Live proof of the fix [L], 2026-12-18 13:57-14:17 EST:** `live5762.sh`, predictions committed before the launch; 0.1b9h1 from its
+installer, VP 5.5.1 as mods, VP64Server.exe 4f6c5ac5... (the cut plus the fix) over the installed one by hash, everything back by hash
+(final check exit 0). Three crossings of 8 s per state (`n`: one); "line" = the new line in server.log in that process.
+
+| state | line | handed over | met | moved | dropped | pictures |
+|---|---|---|---|---|---|---|
+| b0: Egypt without Engineering, loaded | 0 | 6 | **0** | 0 | 0 | no deck |
+| **b1: the same process, observer, then America** (before the fix: 6 / 0) | 1, style 1 | 28 | **18,972** | 11,703 | 7,269 | decks at every crossing looked at, as in c |
+| **n: new process, Egypt straight to America** (next-player key) | 1, style 1 | 6 | **1,700** | 1,700 | 0 | the crossing is hidden by a city |
+| **t: new process, AI takeover key twice, Egypt learns Engineering meanwhile** | 1, style 1, at the return | 23 | **14,225** | 6,857 | 7,368 | decks |
+| c: b1's seat saved and loaded | 0 | 31 | 18,899 | 11,668 | 7,231 | decks |
+
+b1 and c lay decks on the same 18 moved and 10 dropped crossings (count of render.log's lines). **The fog order, live:** Egypt had not
+revealed the route of one of America's 37 crossings, (114,14)-(114,15), and the message went out before the DLL's fog update; its deck was
+laid and placed 37 s after the message (render.log of `n`: edge plot 1906 dir 1, moved 3.2). One crossing, by the log, not by
+eye: Philadelphia covers it. **Not shown:** hot seat, a game without the patch, and that the reporter changed seats.
+
+### X4d.2 What else a seat change leaves stale (by reading, 2026-12-18; none of it fixed here)
+
+After `PublishActivePlayer` the DLL sends the fog of every plot, marks every plot's layout dirty, refreshes units with visibility rules and the
+trade routes, and sets the interface's dirty bits (`CvGame.cpp` 6492-6520). Against the pictures b1-3 (after the change) and c-3 (same
+seat, turn and camera, loaded):
+
+| fact of the active team | after a seat change | why |
+|---|---|---|
+| bridge building and its style | **stale until a load** (X4d.1) | sent only when the active team learns it |
+| **resource icons over the map** | **stale: all gone until a load** for a civilization not seated before; for the old one, those found since are missing [C; L in b1-3] | the game's own `ResourceIconManager.lua`: at the change it drops every icon and rebuilds from a table per player that (except in hot seat) was filled only while that player was seated; the EXE raises "icon created" only when a plot's resource changes. Not an observer setting, not our code; the key that shows resources only hides and shows the same list |
+| resource models | resent, with a fault: raw stone and ore lie on two improvements (fort, manufactory) in b1-3 and not in c-3 [L by eye]; the EXE gets "resource appeared" on a plot whose improvement did not change [I] | the plot message carries the new team's resource; the EXE acts on differences |
+| improvements, routes, ruins | correct: the new team's revealed ones are resent for every plot [C] | layout dirty |
+| farm buildings, field patterns, animals' places | not a fact of the team: random per load [I] | the same in any two loads |
+| fog, units hidden by visibility rules, trade routes, yield icons | correct [C] | resent, or the interface file rebuilds itself |
+| city banners, unit flags, world anchors | rebuilt by their own handlers of the change [C] | `GameplaySetActivePlayer` |
+| minimap edges | stale texels, stock (`observer-switch-minimap.md`) [L] | the EXE's minimap |
+| national borders | not resent (the line is commented out, `CvGame.cpp` 6515), but sent by plot, not by team; same in b1-3 and c-3 [L by eye] | - |
+| era, technology, war, first contact messages | sent for every team when they happen, so nothing is missed [C] | not tied to the active team |
+| **EUI's grid of unit types** (lower left) | **stale: the old seat's units and numbers**, 16 types against 21 [L in b1-3, C] | EUI's `UnitPanel.lua`: its handler rebuilds the unit and city ribbons, the grid only when its hide option changes |
+
+The second live run (X4d.1) shows both interface lists stale again: b1 without resource icons and with Egypt's unit grid (the same numbers
+as b0), c with both right; after the AI takeover (t) the old seat's icons are there [L]. They are ticket 5767 (MC, 2026-12-18).
+**2026-12-19 (ticket 5767):** both are fixed for VP 5.5.1 by own fixes of VP's Lua files, checked live, waiting for the owner's yes before the
+merge: `../03-dll-engine-boundary/upstream-lua-fixes.md` section 23. The raw stone
+on an improvement: no ticket until a player reports it.
+
+### X4d.3 The DLL sends it itself (ticket 5766, impl-5766, account B, 2026-12-18 and 19)
+
+`CvGame::setActivePlayer` sends `GameplayBridgeChanged(true, style)` right behind `PublishActivePlayer`, when the active **team** is another one
+and has bridge building; style by the era test of `CvTeam::changeBridgeBuildingCount`. Seven added lines, the same patch on both lines: x64
+`fae2d37c5` on pin f3ecf56a4, i0 `35060782c` on pin 3892d6efc; not pushed (the next pin batch), saved in `server/evidence/5766/`. The DLL had
+three calls, all in `CvTeam.cpp` (3826, 3830 at the technology, 9193 at the Modern era), none with "false" [C]. Upstream's function is the same
+at Release-5.5 and at master 1301e9ec5, so the fault is upstream's too [C].
+
+**Builds and headless checks (2026-12-19 01:21-01:34 EST, [L]; server 01a5ccaf of the 0.1b9h1 take, VP 5.5.1; `server/evidence/5766/acceptance.txt`).** The
+check on stand-ins: both commits 22 of 22, both parents fail exactly the 17 checks that need the message. Nine seat changes in a one-turn headless
+Tiny game (`seat5766.lua`): `GameplayBridgeChanged` **0 times with the pin's DLL, 3 times with the commit** (to a team with the technology twice, back from
+the observer as that team once), `PublishActivePlayer` 9 in both. D24 Tiny (x64 cc8bb6f2 against x86 9817c25f) PASS; the direct 100-turn x64 play equals the
+pin's: 36,853 rows of 16 tables identical, final summary equal.
+
+**Live (2026-12-19 04:08-04:34 EST, [L]): 0.1b9h1 for VP 5.5.1 with only its x64 DLL changed (cd49e5a20 plus the commit, fast build eb593481) and its own
+server 01a5ccaf, which has no forward** (so the DLL also differs from the shipped one by the build: fast, not release-pgo), one hidden test copy, 5762's save B (Egypt without Engineering, turn 350). 5762's first run had the same save, steps
+and server without the commit: no deck in b1.
+
+| state | handed over by the EXE | met by our placer | picture |
+|---|---|---|---|
+| b0 Egypt, without the technology | 6 (walls) | 0 | no deck |
+| **b1 the same process: observer, then America** | 27 | **21,337** | decks |
+| **t new process: AI takeover key twice, Egypt gets Engineering meanwhile** | 25 | **15,911** | decks |
+| **n new process: next-player key, to America** | 6 | **1,876** | the crossing is hidden by a city, as in X4d.1 |
+| c b1's seat saved and loaded (control: the EXE asks by itself) | 29 | 20,110 | decks |
+| h b1's process, back to Egypt | 25 | 17,377 | **proves nothing**, see the limit |
+
+The forward's log line never came (0 in every state). b1 and c show the same decks in the same style wherever a technology popup (b1) leaves the view free. America was
+already in era 5 at turn 350 (state n), so b1's decks are not the message of a new era.
+
+- **Hot seat [C]:** each hand-over that changes the team sends one message; the EXE drops a repeat with the same flag and style (X4d.1, Cost).
+- **Observer [C]:** the observer's team has no technology, so going there sends nothing; coming back is a change of team, so the message goes
+  out, also when the AI learned the technology meanwhile.
+- **During a load [C]:** the save reader calls `setActivePlayer` too (`CvGame.cpp` ~11227). The send sits inside the function's test for
+  `GC.IsGraphicsInitialized()`, behind `PublishActivePlayer`, which goes to the same EXE queue: there is no moment at which it is
+  sent and the old message was not. Before that the EXE needs none: it asks when the view is made (step 4 below).
+- **The limit: a change to a team WITHOUT the technology sends nothing,** as in stock. The bridges that are laid stay, and crossings whose routes the EXE
+  learns from then on get one too, until a load, which shows none. Sending "false" would not mend it [C, decompile of build 4390913,
+  behaviour only; no caller has ever sent it, so nothing is proved live]: the EXE's handler (0x5FD600) stores the new flag and style and offers
+  every route plot to the deck queue, but the queue (0x5AA910) takes nothing while the flag is off, and laid decks are released only when a
+  queued plot is worked off (0x5AB0C0) or its route goes. So "false" only stops new decks. Taking them away needs a load or code in the EXE.
+  **Not shown live:** state h of the run was meant for it, but Egypt had learned Engineering by itself before the look (`bridge=true`, turn 352), so its decks are right ones.
+- **Beside the server's forward (X4d.1):** both send the same values one after the other; the second is a repeat, which the EXE drops. With an older DLL
+  and no forward the fault is back (no bridges until a load), nothing worse. So the forward stays while any server is built for a pin without the commit (MC, 2026-12-18), as
+  `deps/vp-5.4.8/dll.lock` (40f92d7b6), which does not get it; the removal waits on branch `task-5766-forward`.
+
+**What else is sent when the active team learns or changes something, and not at a seat change** (by reading the DLL [C]; effects [I]; not
+changed, beside X4d.2's table):
+
+| call | sent when | at a seat change |
+|---|---|---|
+| `Soundtrack_DIRTY_BIT` | the active team enters an era (`CvTeam.cpp` 9198), the end of the game | not set: the music may stay the old seat's era or civilization until the next change |
+| `Score_DIRTY_BIT` | war, peace, open borders, pacts and other states of the active team (`CvTeam.cpp`, eight places) | not set: the score list may keep the old seat's marks until the next change |
+| `MiscButtons_DIRTY_BIT`, `SelectionButtons_DIRTY_BIT` | the active team gets a technology (7621) | not set; the selection is cleared, so no buttons are shown |
+| `GameplayNaturalWonderRevealed` | a wonder is revealed to the active team | not sent: the new seat's known wonders came without it |
+| `GameplayGoldenAgeStarted` / `Ended` | any player's golden age, without naming the player (`CvPlayer.cpp` 25534, 25645) | not sent |
+| the plots' layout at an era change (9162-9177) | the active team's revealed improvements | not needed: the fog update marks every plot (X4d.2) |
+| `CvPreGame::setActivePlayer` called by the EXE (`ICvPreGame1`) | setting up a game | passes by `CvGame::setActivePlayer`: no message at all, the view is not made yet |
+
+**The chain, from the DLL to the drawn deck** (DLL lines: pin cd49e5a20, the DLL of 0.1b9 and 0.1b9h1; EXE: decompile of
+build 4390913, behaviour only).
+
+| step | where | when it stops the deck | in a normal game |
+|---|---|---|---|
+| 1 the technology | `CvTeam.cpp` processTech -> `changeBridgeBuildingCount` (~3812-3832) [C] | the team has no technology with `BridgeBuilding`; in VP 5.5.1 only `TECH_ENGINEERING` (Classical) has it [C, the game's database] | **every game until Engineering** |
+| 2 whose technology | the same function: the EXE is told only when the team is the **active** one; not the plot's owner, not the road's builder, nobody else's [C] | a foreign civilization's bridges show only once *you* have the technology; a foreign road crosses a river without one | often, early on |
+| 3 learned in play | `GameplayBridgeChanged(true, style)`, forwarded by our proxy; the EXE queues every route plot again (0x5FD600) [C] | no: decks also appear at crossings built before | - |
+| 4 a loaded save | the EXE asks the active team's `IsBridgeBuilding` once, when the view loads (0x42FCC0) [C] | the active team lacks the technology; no active team (-1) | as step 1 |
+| 5 observer, hot seat | only steps 3 and 4 send it; nothing sends it again when the active player changes [C] | the first view's team decides, also for a civilization taken over later: **the cause above** | after observer mode, AI takeover, hot seat; **sent by the server since X4d.1** |
+| 6 the style | `LAST_BRIDGE_ART_ERA` = 5 (Modern): the ANC pieces before it, the IND pieces from it on [C] | no: both are the same material and texture, so our code treats both alike | - |
+| 7 the crossing | the EXE (0x5AB0C0): a river on the edge, both plots with a route the active team has revealed, neither under construction, and a route curve of each plot running through that edge [C] | the two plots' random curves do not meet there, or the deck's curve cannot be laid: single crossings without a deck, different after each load (seen by 0806 in stock) [L] | now and then, one crossing |
+| 8 the pace | the EXE lays the decks of **one plot per frame** [C] | after a load, or after learning the technology, the decks come one after the other: 800 route plots at 30 frames/s are about 27 s [I, not timed] | the first seconds |
+| 9 the server's picture | `srv_model_layer_c5r.cpp` `placeBridges` (1128-1263): `RoadLayout` 0 has no placer, every deck as the EXE lays it. 1 and 2: moved onto our road, or **dropped when our layout draws no road across that edge** (`roads.cpp` `placeBridge`) [C] | only where there is no road of ours either | Tidy leaves out 52 of the 144 crossings of a late, dense network (below) |
+| 10 the road's end | 5241: our road stops on both banks of every river, deck or not (`riverCuts`) [C] | no, but **without the technology a road now visibly ends on both banks with a gap** (stock's ends short of the river as well, `landmark-renderer.md` 8.3) | every game until Engineering |
+
+- **No ownership rule** anywhere: own, foreign and unowned roads alike, as long as the active team has revealed the route.
+- **`FixRoadBridges` was never built:** it is a reserved id (19, `options/include/vp64_options.h:99`); ticket 0808 put its
+  job into `RoadLayout`. So there are no two ways of it to test.
+- **Which release:** `0.1b9 -> 0.1b9h1` changes the farm fields' coast, the unit filter, the crash report and the installer; nothing in
+  `roads.cpp`, `srv_extra_roads.cpp` or the model layer, and the DLL is the same [C, git diff]. The same reporter wrote on
+  #103 about 0.1b9 that the two lanes are "correctly merging over bridges", so decks were drawn for them one day earlier
+  with the same road code.
+
+**Offline: is a deck drawn wherever the EXE lays one?** `server/evidence/5762/decks5762.cpp` puts a deck on every river
+crossing of the huge late game, in six poses (up to 7.8 off the middle and 33 degrees off the line, the spread the live
+log of 5530 shows), and has the product's own `placeBridge` place it under all 49 pairs of `RoadConnectionLook` and
+`RailConnectionLook` (0-6 each). The decks are three that the EXE built, from a recorded bundle. HIDDEN: dropped though a road of
+ours ends at that edge. SHORT: moved, but not reaching both road ends.
+
+Result [C, 2026-12-18 12:09, workstation, decks5762.py run, exit 0; 144 crossings x 3 decks x 6 poses x 49 looks = 127,008 per row]:
+
+| RoadLayout | crossings | our road crosses | decks moved onto it | decks dropped | HIDDEN | SHORT | left at the EXE's place |
+|---|---|---|---|---|---|---|---|
+| 0 stock | 144 | - | every deck as the EXE lays it (no placer; not a run of this tool) | - | - | - | - |
+| 1 tidy | 144 | 92 | 81,144 (all of the 92) | 45,864 (all of the other 52) | **0** | **0** | 0 |
+| 2 all, junctions through / cross / ring / rosette | 144 | 144 | 127,008 each | 0 | **0** | **0** | 0 |
+| 2 all, jitter 7, through / cross | 144 | 144 | 127,008 each | 0 | **0** | **0** | 0 |
+
+The road ends lie at most 81 % of half a deck's length from its centre. The negative (`--break`: the placer is given the
+network without one joined crossing, the road stays) counts 882 hidden decks in every row and exits 1. The result does not
+change with the connection look. The first run of the tool failed (every deck SHORT): its own edge middles lacked the iso
+factor in y; corrected, with a check that every joined crossing has a road end on both sides.
+
+**Live, with the technology known (ticket 5530's logs, 0.1b8h1, T350, `decks5762.py live`) [L]:** `RoadLayout` 1: decks with a
+log line on 19 crossings, 11 moved, 8 dropped because our layout draws no road there; with looks 5/5: 32 crossings, 17 moved, 15
+dropped; never both for one crossing, none kept, over 92,330 and 49,960 deck draws. Every moved deck looked at was there
+(10 crossings by eye). `RoadLayout` 0: no placer, no line, the EXE's decks as they are.
+
+**What our code cannot do [C]:** it moves the EXE's decks and makes none. Where the EXE lays none (step 7) and our layout
+joins the two plots, our road ends on both banks without a deck although the technology is there. It is one crossing at a
+time, not "no bridges", and it goes away or moves with the next load. Closing it needs a deck of the server's own (a
+copy of another crossing's buffer); not proposed as a ticket of its own unless a player shows one.
+
+**Ticket 5759 (Tidy, branch `task-5759` at 1898b42fe, read only):** it draws some left-out edges again where a city
+connection would end mid-way, in `buildNetwork`; `placeBridge` and the road strips read the same network, so a deck on
+such an edge changes from dropped to moved. It can only add decks, and it needs no change for bridges.
+
+**Corrections to older text:** `landmark-renderer.md` 8 left open which pieces are used when, and how a long deck is made:
+the ANC pieces are used before the Modern era, the IND pieces from it on, the middle piece is repeated to the crossing's
+length and the deck is bent along the route's curve [C, 2026-12-18].
+
+**Commands.**
+```
+python -I perf/quietlock/quietlock.py run --who <t> --what "5762 decks" -- python -I server/evidence/5762/decks5762.py run --out <dir> --plots F:/c5-64bit-work/5241/stock/huge_rivers.bin --bundle F:/c5-64bit-work/0673/rec0709/keep0
+python -I server/evidence/5762/decks5762.py live <render.log>...     # counts only, no build
+START5762=<SLOT START id> bash server/evidence/5762/live5762.sh      # the live proof of the fix, about 22 min, with a SLOT
+python -I server/tests/remote/run_active_team_test.py --out <dir> --src <DLL source tree>     # X4d.1's unit test, with a GAP
+python -I server/evidence/5762/count5762.py window <render.log> <byte offset> <tag>   # one state's counts
+```
 
 ## X9 ExperimentSharperTerrain, step 1: the one-hour offline test (ticket 4937, 2026-11-20)
 

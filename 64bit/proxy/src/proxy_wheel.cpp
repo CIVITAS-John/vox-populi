@@ -71,6 +71,13 @@ DWORD g_mainTid = 0;
 
 bool g_bTried = false;
 bool g_bInstalled = false;
+// Ticket 5670 (a live change): the thread that booted the proxy (the main loop's, also when the boot left the fix off),
+// whether the boot left it off by the options file, the slot's state and the thunk's two flags.
+DWORD g_bootTid = 0;
+bool g_bOffByOption = false;
+bool g_bSlotOurs = false;            // the slot holds the thunk (written, not given back)
+volatile LONG g_liveOff = 0;         // 1: the thunk passes every call on unchanged (switched off live)
+volatile LONG g_dropDue = 0;         // 1: the thunk drops its remainder and pending notches at its next main-loop call
 const char* g_szStatus = "not installed (no boot yet)";
 char g_szStatusBuf[300] = {0};
 char g_szReason[200] = {0};
@@ -134,11 +141,12 @@ void MaybeLog(DWORD now)
 // ================================================================================================ the thunk
 BOOL WINAPI PeekThunk(MSG* m, HWND w, UINT lo, UINT hi, UINT flags)
 {
-	if (m == NULL || (flags & PM_REMOVE) == 0 || w != NULL || lo != 0 || hi != 0 || GetCurrentThreadId() != g_mainTid)
+	if (g_liveOff || m == NULL || (flags & PM_REMOVE) == 0 || w != NULL || lo != 0 || hi != 0 || GetCurrentThreadId() != g_mainTid)
 	{
 		InterlockedIncrement(&g_forwarded);
 		return g_prevPeek(m, w, lo, hi, flags);
 	}
+	if (g_dropDue && InterlockedExchange(&g_dropDue, 0)) DropAll();  // ticket 5670: switched on again live
 	const DWORD now = g_api.tick();
 	if (Holding())
 	{
@@ -330,6 +338,7 @@ const char* InstallOn(DWORD base, DWORD mainTid, const Api& api)
 	}
 	g_pSlot = slot;
 	g_bInstalled = true;
+	g_bSlotOurs = true;
 	_snprintf_s(g_szStatusBuf, sizeof(g_szStatusBuf), _TRUNCATE, "active (slot 0x%08lX, main loop thread %lu)",
 	            static_cast<unsigned long>(reinterpret_cast<DWORD>(slot)), static_cast<unsigned long>(mainTid));
 	g_szStatus = g_szStatusBuf;
@@ -350,9 +359,11 @@ bool Unload()
 
 void Install(bool on, const char* offWhy)
 {
+	g_bootTid = GetCurrentThreadId();  // ticket 5670: the main loop's thread, for a live switch-on
 	if (!on)
 	{
 		g_bTried = true;
+		g_bOffByOption = true;
 		g_szStatus = "off by the options file: every wheel message one step, as stock";
 		ProxyRtInt::Log("wheel: off (%s): every wheel message stays one step, as stock (ticket 0755)",
 		                offWhy ? offWhy : "FixSmoothWheel not in effect");
@@ -360,6 +371,83 @@ void Install(bool on, const char* offWhy)
 	}
 	Api api = {NULL, NULL, NULL};
 	InstallOn(reinterpret_cast<DWORD>(GetModuleHandleA(NULL)), GetCurrentThreadId(), api);
+}
+
+bool RefusedAtStart() { return g_bTried && !g_bInstalled && !g_bOffByOption; }   // ticket 5936
+
+// Ticket 5670: [Extras] FixSmoothWheel changed live (the apply step's thread; the slot is one aligned interlocked write,
+// the thunk's own state is the main thread's and is dropped there through g_dropDue).
+int SetLive(bool on, char* text, size_t cap)
+{
+	if (!on)
+	{
+		if (!g_bInstalled)
+		{
+			_snprintf_s(text, cap, _TRUNCATE, "the PeekMessageW import slot was never written (%s): the EXE's own calls, as "
+			            "stock", g_szStatus);
+			return 1;
+		}
+		InterlockedExchange(&g_liveOff, 1);
+		const bool back = g_bSlotOurs && RestoreSlot(g_pSlot, reinterpret_cast<DWORD>(g_prevPeek),
+		                                             reinterpret_cast<DWORD>(&PeekThunk));
+		if (back) g_bSlotOurs = false;
+		g_szStatus = "off by a live change: every wheel message one step, as stock";
+		_snprintf_s(text, cap, _TRUNCATE, "%s; every wheel message one step from the next, as stock",
+		            back ? "the PeekMessageW import slot given back to its previous value"
+		                 : "the import slot no longer holds the thunk (another module's hook on top): the thunk passes every "
+		                   "call on unchanged");
+		return 1;
+	}
+	if (g_bInstalled)
+	{
+		InterlockedExchange(&g_dropDue, 1);  // a remainder or notches from before the switch-off are not handed out
+		if (!g_bSlotOurs)
+		{
+			const DWORD cur = *g_pSlot;
+			if (cur != reinterpret_cast<DWORD>(g_prevPeek))
+			{
+				_snprintf_s(text, cap, _TRUNCATE, "the PeekMessageW import slot holds 0x%08lX, not the function it held before "
+				            "(0x%08lX): another module hooked it; not written", static_cast<unsigned long>(cur),
+				            static_cast<unsigned long>(reinterpret_cast<DWORD>(g_prevPeek)));
+				return 0;
+			}
+			InterlockedExchange(&g_liveOff, 0);
+			if (!WriteSlot(g_pSlot, reinterpret_cast<DWORD>(&PeekThunk)))
+			{
+				InterlockedExchange(&g_liveOff, 1);
+				_snprintf_s(text, cap, _TRUNCATE, "the PeekMessageW import slot could not be made writable");
+				return 0;
+			}
+			g_bSlotOurs = true;
+		}
+		InterlockedExchange(&g_liveOff, 0);
+		_snprintf_s(g_szStatusBuf, sizeof(g_szStatusBuf), _TRUNCATE, "active (slot 0x%08lX, main loop thread %lu; on again "
+		            "by a live change)", static_cast<unsigned long>(reinterpret_cast<DWORD>(g_pSlot)),
+		            static_cast<unsigned long>(g_mainTid));
+		g_szStatus = g_szStatusBuf;
+		_snprintf_s(text, cap, _TRUNCATE, "the PeekMessageW import slot points at the thunk again: wheel deltas summed into "
+		            "whole notches from the next message, from an empty remainder");
+		return 1;
+	}
+	if (!g_bOffByOption || !g_bootTid)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "the fix was refused at the start (%s): not tried again until the next start",
+		            g_szStatus);
+		return 0;
+	}
+	// Off at the boot by the options file: the install a start with the fix on makes (the same checks)
+	g_bTried = false;
+	g_bOffByOption = false;
+	InterlockedExchange(&g_liveOff, 0);
+	Api api = {NULL, NULL, NULL};
+	const char* problem = InstallOn(reinterpret_cast<DWORD>(GetModuleHandleA(NULL)), g_bootTid, api);
+	if (problem)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "%s", problem);
+		return 0;
+	}
+	_snprintf_s(text, cap, _TRUNCATE, "installed as at a start: %s", g_szStatus);
+	return 1;
 }
 
 bool OnUnload(char* line, size_t cap)
@@ -447,6 +535,9 @@ void Reset()
 	g_pSlot = NULL;
 	g_mainTid = 0;
 	g_bTried = g_bInstalled = false;
+	g_bootTid = 0;  // ticket 5670
+	g_bOffByOption = g_bSlotOurs = false;
+	g_liveOff = g_dropDue = 0;
 	g_szStatus = "not installed (no boot yet)";
 	ProxyWheel::Reset(g_sum);
 	g_pending = 0;

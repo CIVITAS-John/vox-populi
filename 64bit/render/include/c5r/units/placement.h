@@ -141,6 +141,8 @@ struct PlacementInput {
     bool hasRoot = false;             // true: rootX/Y (position source exe); false: the plot centre (source own)
     float rootX = 0, rootY = 0;
     int facing = 2;                   // DirectionTypes
+    bool hasYaw = false;              // 5591 (UnitInput::has_yaw): true: `yaw` (radians) in place of the facing's; not
+    float yaw = 0;                    // finite [BadLayout]
     uint32_t seed = 0;                // UnitInput::formation_seed (the EXE's art record index, unit-formations.md 12.1)
     int16_t damage = 0, maxHp = 100, alive = -1;
     float waterLevel = 0;             // UnitScene::water_level: the floor of every figure's height

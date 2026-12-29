@@ -367,6 +367,32 @@ def test_ring_stale_then_alive(uf):
     assert t["ignored_stale"] >= 3 and t["dropped"] == 4 * DROP_PER_FRAME, t
 
 
+# Ticket 5889 (5886's design A): the control tick keeps a latch older than 1 s while the server beats, reading the server's
+# liveness by the latch's own rule (one function) in the main header (v3) or the frame section's server block (ring); a
+# silent server is still cleared. More cases (units and models together): test_model_filter.py test_freeze_*.
+@pytest.mark.parametrize("handover", ["v3", "ring"])
+def test_freeze_keeps_the_latch_units(uf, handover):
+    ring = ("--ring", "ok") if handover == "ring" else ()
+    uf.run.set_ini(handover=handover)
+    uf.go("--frames", "12", "--word", "0:1", "--stall", "8:before", "--stall-ms", "3000", "--stall-beat", *ring)
+    check_cells(uf.frames(), lambda f: f >= 1)   # frame 8's draws, after the 3-s stall, dropped as every other frame's
+    t = uf.totals()
+    assert t["dropped"] == 11 * DROP_PER_FRAME and t["kept_by_tick"] == 1 and t["cleared_by_tick"] == 0, t
+    assert sum("the latch kept: the target, the hooks and the server unchanged" in ln for ln in uf.lines()) == 1
+    assert not [ln for ln in uf.lines() if "the latch is cleared" in ln]
+
+
+@pytest.mark.parametrize("handover", ["v3", "ring"])
+def test_freeze_clears_for_a_silent_server_units(uf, handover):
+    ring = ("--ring", "ok") if handover == "ring" else ()
+    uf.run.set_ini(handover=handover)
+    uf.go("--frames", "12", "--word", "0:1", "--stall", "8:before", "--stall-ms", "3000", *ring)
+    check_cells(uf.frames(), lambda f: f >= 1 and f != 8)   # the heartbeat aged through the stall: cleared, frame 8 passes
+    t = uf.totals()
+    assert t["dropped"] == 10 * DROP_PER_FRAME and t["cleared_by_tick"] == 1 and t["tick_clear"] == "server-stale", t
+    assert [ln for ln in uf.lines() if "the latch is cleared: the server is not live (stale)" in ln]
+
+
 def test_v3_reads_the_main_header_not_the_ring_block(uf):
     """Negative of the source choice: with handover=v3 a live ring block does not make the server live (the main header,
     magic 0 in the ring form, decides)."""

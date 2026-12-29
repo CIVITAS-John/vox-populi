@@ -93,7 +93,7 @@ class VerbOutput(unittest.TestCase):
         self.assertNotIn(3, ids)   # a reserved id (empty key); 14 is FixUnknownWonderBase since 0613
         self.assertNotIn(39, ids)   # ticket 0896 (D316): reserved, was 0784's HideTreadEffect
         self.assertTrue(all(len(r) == 10 for r in rows + text_rows))
-        self.assertEqual(ids[-28:], [33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61])   # 5512: WonderPlacement (61); 4989: AircraftDamageSmoke (60); 5297: FreeTerrainReserve (59); 5252: SaveStreamReadAhead (58); 5242: PlotYieldsOneCrossing (57); 5260: ProtonDescriptorHeapOff (56); 5213: ExperimentBriefMovement (55); 5175: FixFieldsOverRoads (54); 5159: FixHitlessCityStrike (53); 5146: RoadConnectionAnyOwner (52); 5203: ServerMinimap (51); 4988: AirAnimationMaxSeconds (50); 0959: MaxFrameRate (49); 0925: ModelCaptureStaging (48); 4987: AirRebaseFlight (47); 0891: FixPillageAtOnce (46); ticket 0745: KeyboardHookThread,
+        self.assertEqual(ids[-39:], [36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75])   # 6046: SyncCheck (75); 5645: the five keys of the multithreaded AI port (70-74); 5605: LeanLuaCrossing (69); 5701: TerrainFactor2Grid (68); 5874: FixMusicKeptSound (67); 5872: FixWallBuffers (66); 5549: LeaderWarThemeAtWar (65); 5822: LeaderScenesKept (64); 5780: PackTerrain (63); 5548: WarSongsOnly (62); 5512: WonderPlacement (61); 4989: AircraftDamageSmoke (60); 5297: FreeTerrainReserve (59); 5252: SaveStreamReadAhead (58); 5242: PlotYieldsOneCrossing (57); 5260: ProtonDescriptorHeapOff (56); 5213: ExperimentBriefMovement (55); 5175: FixFieldsOverRoads (54); 5159: FixHitlessCityStrike (53); 5146: RoadConnectionAnyOwner (52); 5203: ServerMinimap (51); 4988: AirAnimationMaxSeconds (50); 0959: MaxFrameRate (49); 0925: ModelCaptureStaging (48); 4987: AirRebaseFlight (47); 0891: FixPillageAtOnce (46); ticket 0745: KeyboardHookThread,
                                                                    # LeaderScenes, RenderFrameJobs; ticket 0755: FixSmoothWheel;
                                                                    # 0747: KeepRuns; 39 reserved since 0896 (D316); ticket 0789:
                                                                    # ModelStore; ticket 0787: DeferAIDiplomacy (41) and
@@ -128,7 +128,7 @@ class ThePage(unittest.TestCase):
         # [Renderer] three times in the file; [Shell] since ticket 0680's WindowTitlePrefix (main 964849f24; this pin was
         # not updated then and failed on main until ticket 4984, 2026-11-24); [Logs] since ticket 0747's KeepRuns;
         # [Compatibility] since ticket 5260's ProtonDescriptorHeapOff
-        self.assertEqual(order, ['Renderer', 'Performance', 'Proxy', 'Logs', 'Compatibility', 'Memory', 'Shell', 'Extras'])   # 5297: [Memory]
+        self.assertEqual(order, ['Renderer', 'Performance', 'Proxy', 'Logs', 'Compatibility', 'Memory', 'Multiplayer', 'Shell', 'Extras'])   # 5297: [Memory]; 6046: [Multiplayer]
 
     def test_tree(self):
         p = page('i3', {('renderer', 'serverunits'): 1, ('performance', 'hiddenembarks'): 1})
@@ -142,6 +142,17 @@ class ThePage(unittest.TestCase):
         self.assertIn('  AiUpdateTickMs = 0 (radio 0, 1..100, -1)', s)
         self.assertIn('  HiddenEmbarks = 1 (checkbox)', s)                  # the release's set over the default
         self.assertIn('  PlotYieldsOneCrossing = 0 (checkbox)', s)          # ticket 5242: off until the owner's word (D255)
+        self.assertIn('  LeanLuaCrossing = 0 (checkbox)', s)                # ticket 5605: off until the series (MC #44183)
+        # ticket 5645 (D420, D255): five unticked boxes at the section's top level, each title saying experimental
+        for key in ('SaveWriteBlocks', 'BackgroundAutosave', 'AutosaveBufferReuse', 'EndTurnQuickTick', 'BakeFreshFirst'):
+            self.assertIn(f'  {key} = 0 (checkbox)', s)
+            _i, o = p.by_key(key)
+            self.assertEqual((o.section, o.default, o.start, o.parent), ('Performance', 0, 0, None))
+            self.assertTrue(o.title.endswith('(experimental)'), o.title)
+        # ticket 6046: the one row of [Multiplayer], an unticked box
+        self.assertEqual(s[s.index('[Multiplayer]') + 1], '  SyncCheck = 0 (checkbox)')
+        _i, o = p.by_key('SyncCheck')
+        self.assertEqual((o.section, o.default, o.start, o.parent), ('Multiplayer', 0, 0, None))
         self.assertIn('    ModelStore = 1 (checkbox)', s)                   # ticket 0789: on by default (D255), under
                                                                             # ServerRenderer (it needs the server's renderer)
         ex = s[s.index('[Extras]'):]
@@ -167,8 +178,8 @@ class ThePage(unittest.TestCase):
                           'RoadConnectionAnyOwner'])
         self.assertIn('    RoadConnectionAnyOwner = 0 (checkbox)', vis)
         self.assertIn('    RoadClearance = 0 (checkbox)', vis)
-        self.assertIn('    RoadConnectionLook = 0 (radio 0, 1, 2, 3, 4, 5, 6)', vis)
-        self.assertIn('    RailConnectionLook = 0 (radio 0, 1, 2, 3, 4, 5, 6)', vis)
+        self.assertIn('    RoadConnectionLook = 0 (radio 0, 1, 2, 3, 4, 5, 6, 7)', vis)
+        self.assertIn('    RailConnectionLook = 0 (radio 0, 1, 2, 3, 4, 5, 6, 7)', vis)
         self.assertIn('    RoadLayout = 0 (radio 0, 1, 2)', vis)
         # D250 (ticket 4984): ShipsMoored's three values, 1 = look (a) since D381 (ticket 5247; was look (d)), 2 = look (b),
         # under the visual switch
@@ -224,6 +235,11 @@ class ThePage(unittest.TestCase):
         _i, ft = p.by_key('FreeTerrainReserve')
         self.assertEqual((ft.section, ft.default, ft.start, ft.min, ft.max, ft.parent, ft.title),
                          ('Memory', 0, 0, 0, 1, None, 'Free unused terrain memory (more headroom)'))
+        # ticket 5822 (D255): the leaders' scenes the game keeps: automatic, all, or a number with its box
+        self.assertIn('  LeaderScenesKept = 0 (radio 0, -1, 1..42)', s[s.index('[Memory]'):])
+        _i, lk = p.by_key('LeaderScenesKept')
+        self.assertEqual((lk.section, lk.default, lk.start, lk.min, lk.max, lk.parent, lk.title),
+                         ('Memory', 0, 0, -1, 42, None, 'Leader scenes kept in memory'))
         _i, mf = p.by_key('MaxFrameRate')
         self.assertIsNone(mf.parent)
         self.assertEqual((mf.min, mf.max, mf.default, mf.title), (0, 1000, 0, 'Frame rate limit (pictures a second)'))
@@ -249,7 +265,7 @@ class ThePage(unittest.TestCase):
         s = osch.summary(p)
         ex = s[s.index('[Extras]'):]
         bug = ex[2:ex.index('  EnableVisualAdditions = 0 (checkbox)')]
-        self.assertEqual(bug[-4], '    FixSmoothWheel = 1 (checkbox)')   # ticket 0891's FixPillageAtOnce, 5159's FixHitlessCityStrike and 5175's FixFieldsOverRoads after it
+        self.assertEqual(bug[-6], '    FixSmoothWheel = 1 (checkbox)')   # ticket 0891's FixPillageAtOnce, 5159's FixHitlessCityStrike, 5175's FixFieldsOverRoads, 5872's FixWallBuffers and 5874's FixMusicKeptSound after it
         _i, o = p.by_key('FixSmoothWheel')
         self.assertEqual((o.section, o.min, o.max, o.default, o.start, o.category, o.parent, o.title),
                          ('Extras', 0, 1, 1, 1, osch.CAT_BUGFIX, 'EnableBugfixes', 'Trackpad and smooth wheel zoom per notch'))
@@ -262,7 +278,7 @@ class ThePage(unittest.TestCase):
         s = osch.summary(p)
         ex = s[s.index('[Extras]'):]
         bug = ex[2:ex.index('  EnableVisualAdditions = 0 (checkbox)')]
-        self.assertEqual(bug[-3], '    FixPillageAtOnce = 1 (checkbox)')   # ticket 5159's FixHitlessCityStrike and 5175's FixFieldsOverRoads after it
+        self.assertEqual(bug[-5], '    FixPillageAtOnce = 1 (checkbox)')   # ticket 5159's FixHitlessCityStrike, 5175's FixFieldsOverRoads, 5872's and 5874's rows after it
         _i, o = p.by_key('FixPillageAtOnce')
         self.assertEqual((o.section, o.min, o.max, o.default, o.start, o.category, o.parent, o.title),
                          ('Extras', 0, 1, 1, 1, osch.CAT_BUGFIX, 'EnableBugfixes', 'Pillaged farm fields at once'))
@@ -276,7 +292,7 @@ class ThePage(unittest.TestCase):
         s = osch.summary(p)
         ex = s[s.index('[Extras]'):]
         bug = ex[2:ex.index('  EnableVisualAdditions = 0 (checkbox)')]
-        self.assertEqual(bug[-2], '    FixHitlessCityStrike = 1 (checkbox)')
+        self.assertEqual(bug[-4], '    FixHitlessCityStrike = 1 (checkbox)')
         _i, o = p.by_key('FixHitlessCityStrike')
         self.assertEqual((o.section, o.min, o.max, o.default, o.start, o.category, o.parent, o.title),
                          ('Extras', 0, 1, 1, 1, osch.CAT_BUGFIX, 'EnableBugfixes', 'City attacks without a hit moment end'))
@@ -285,17 +301,55 @@ class ThePage(unittest.TestCase):
 
     def test_fields_over_roads_row(self):
         """Ticket 5175 (fork #45, D255, D169): [Extras] FixFieldsOverRoads, a bugfix checkbox under EnableBugfixes,
-        ticked (default 1), the last bugfix row."""
+        ticked (default 1); 5872's FixWallBuffers after it."""
         p = page('i3')
         s = osch.summary(p)
         ex = s[s.index('[Extras]'):]
         bug = ex[2:ex.index('  EnableVisualAdditions = 0 (checkbox)')]
-        self.assertEqual(bug[-1], '    FixFieldsOverRoads = 1 (checkbox)')
+        self.assertEqual(bug[-3], '    FixFieldsOverRoads = 1 (checkbox)')   # ticket 5872's FixWallBuffers and 5874's FixMusicKeptSound after it
         _i, o = p.by_key('FixFieldsOverRoads')
         self.assertEqual((o.section, o.min, o.max, o.default, o.start, o.category, o.parent, o.title),
                          ('Extras', 0, 1, 1, 1, osch.CAT_BUGFIX, 'EnableBugfixes', 'Roads over rice farm fields'))
         self.assertIn('rice', o.help)
         self.assertIn("  Opts.Add('Extras|FixFieldsOverRoads|1|0|1|B|1|0|", ''.join(osch.pascal(p)))
+
+    def test_wall_buffers_row(self):
+        """Ticket 5872 (K89, D255): [Extras] FixWallBuffers, a bugfix checkbox under EnableBugfixes, ticked (default 1
+        since ticket 5899, D432; 0 before); 5874's FixMusicKeptSound after it."""
+        p = page('i3')
+        s = osch.summary(p)
+        ex = s[s.index('[Extras]'):]
+        bug = ex[2:ex.index('  EnableVisualAdditions = 0 (checkbox)')]
+        self.assertEqual(bug[-2], '    FixWallBuffers = 1 (checkbox)')   # 0 until ticket 5899 (D432)
+        _i, o = p.by_key('FixWallBuffers')
+        self.assertEqual((o.section, o.min, o.max, o.default, o.start, o.category, o.parent, o.title),
+                         ('Extras', 0, 1, 1, 1, osch.CAT_BUGFIX, 'EnableBugfixes', "City walls' memory back after each game"))
+        self.assertIn('walls', o.help)
+        self.assertIn('1 = on (the default', o.help)
+        self.assertIn("  Opts.Add('Extras|FixWallBuffers|1|0|1|B|1|0|", ''.join(osch.pascal(p)))
+        # ticket 5899: a release's option set that says 0 starts the box unticked (the page's start follows the set; the
+        # player's own file is read over it by the installer at run time, patch64.iss OptLoad)
+        _i, o0 = page('i3', option_set={('extras', 'fixwallbuffers'): 0}).by_key('FixWallBuffers')
+        self.assertEqual((o0.default, o0.start), (1, 0))
+
+    def test_music_kept_sound_row(self):
+        """Ticket 5874 (D255): [Extras] FixMusicKeptSound, a bugfix checkbox under EnableBugfixes, ticked (default 1
+        since ticket 5905, D433; 0 before), the last bugfix row."""
+        p = page('i3')
+        s = osch.summary(p)
+        ex = s[s.index('[Extras]'):]
+        bug = ex[2:ex.index('  EnableVisualAdditions = 0 (checkbox)')]
+        self.assertEqual(bug[-1], '    FixMusicKeptSound = 1 (checkbox)')   # 0 until ticket 5905 (D433)
+        _i, o = p.by_key('FixMusicKeptSound')
+        self.assertEqual((o.section, o.min, o.max, o.default, o.start, o.category, o.parent, o.title),
+                         ('Extras', 0, 1, 1, 1, osch.CAT_BUGFIX, 'EnableBugfixes', 'Music without silences after a war screen'))
+        self.assertIn('leader', o.help)
+        self.assertIn('1 = on (the default', o.help)
+        self.assertIn("  Opts.Add('Extras|FixMusicKeptSound|1|0|1|B|1|0|", ''.join(osch.pascal(p)))
+        # ticket 5905: a release's option set that says 0 starts the box unticked (the page's start follows the set; the
+        # player's own file is read over it by the installer at run time, patch64.iss OptLoad)
+        _i, o0 = page('i3', option_set={('extras', 'fixmusickeptsound'): 0}).by_key('FixMusicKeptSound')
+        self.assertEqual((o0.default, o0.start), (1, 0))
 
     def test_hide_tread_effect_gone(self):
         """Ticket 0896 (D316, the owner 2026-11-28): [Renderer] HideTreadEffect (ticket 0784) is no option any more: the

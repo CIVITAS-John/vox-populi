@@ -804,7 +804,7 @@ Status EndpointImpl::attach_server_impl(const EpCfg& cfg, EndpointImpl** out, ui
     }
 
     ep->peerBeatCount_ = ld64(&h->client.heartbeatCount);
-    ep->peerBeatSeenQpc_ = qpc_now();
+    ep->peerBeat_.begin(qpc_now());
     ep->heartbeat();
     InterlockedExchange(&ep->closed_, 0);
     if (!ep->start_monitor()) {
@@ -1097,7 +1097,7 @@ void EndpointImpl::check_hung() {
     const uint64_t now = qpc_now();
     if (c != peerBeatCount_) {
         peerBeatCount_ = c;
-        peerBeatSeenQpc_ = now;
+        peerBeat_.begin(now);
         if (peerHung_) {
             InterlockedExchange(&peerHung_, 0);
             logf(LogLevel::Warn, "peer pid %u recovered (heartbeat resumed)", (unsigned)peerPid_);
@@ -1105,10 +1105,13 @@ void EndpointImpl::check_hung() {
         }
         return;
     }
-    if (!peerHung_ && (now - peerBeatSeenQpc_) * 1000u / qpc_frequency() > cfg_.wait.hungAfterMs) {
+    // In running time (ticket 5789). The first look after a standstill of this thread judges nothing: after a computer's
+    // sleep the peer may not have run yet. One that hangs at the waking is noticed by the next looks.
+    if (peerBeat_.step(now, qpc_frequency())) return;
+    const uint64_t silentMs = peerBeat_.counted * 1000u / qpc_frequency();
+    if (!peerHung_ && silentMs > cfg_.wait.hungAfterMs) {
         InterlockedExchange(&peerHung_, 1);
-        logf(LogLevel::Warn, "peer pid %u hung: no heartbeat for %u ms", (unsigned)peerPid_,
-             (unsigned)((now - peerBeatSeenQpc_) * 1000u / qpc_frequency()));
+        logf(LogLevel::Warn, "peer pid %u hung: no heartbeat for %u ms", (unsigned)peerPid_, (unsigned)silentMs);
         fire(PeerEvent::Hung, generation());
     }
 }
@@ -1264,7 +1267,7 @@ void EndpointImpl::client_try_accept() {
     peerPid_ = pendingPid_;
     InterlockedExchange(&peerHung_, 0);
     peerBeatCount_ = ld64(&peer_->heartbeatCount);
-    peerBeatSeenQpc_ = qpc_now();
+    peerBeat_.begin(qpc_now());
     if (!cas(&conn_->connState, kConnAttachRequested, kConnConnected)) {
         st(&conn_->generation, gen - 1);  // the server withdrew (its timeout) and released its claim
         acceptGen_ = 0;
@@ -1449,5 +1452,25 @@ uint32_t Endpoint::peer_pid() const { return impl_->peer_pid(); }
 // The buffer is rewritten (under a lock) only when a refusal or failure happens; a reader racing such a rewrite
 // may see a mix of the two texts.
 const char* Endpoint::last_error() const { return impl_->lastError_; }
+
+bool Endpoint::peer_state(PeerState* out) const {
+    const EndpointImpl* e = impl_;
+    memset(out, 0, sizeof(*out));
+    if (!e->peer_ || !e->base_ || !e->hdr_ || !e->peer_pid()) return false;
+    out->pid = e->peer_pid();
+    out->heartbeats = ld64(&e->peer_->heartbeatCount);
+    out->channels = e->channelCount_ < kMaxChannels ? e->channelCount_ : kMaxChannels;
+    const bool client = e->side_ == Side::Client;
+    for (uint32_t i = 0; i < out->channels; ++i) {
+        const ChannelBlock* b = reinterpret_cast<const ChannelBlock*>(e->base_ + e->hdr_->channels[i].offset);
+        const MsgLine& in = client ? b->s2c : b->c2s;
+        const MsgLine& mine = client ? b->c2s : b->s2c;
+        out->peer[i].kind = in.kind;
+        out->peer[i].method = in.method;
+        out->mine[i].kind = mine.kind;
+        out->mine[i].method = mine.method;
+    }
+    return true;
+}
 
 }  // namespace vpipc

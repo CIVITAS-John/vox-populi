@@ -291,4 +291,75 @@ private:
 	}
 };
 
+// ---- ticket 5604 (ipc-design-and-measurements.md 8.6): the post-load bake-ahead gives way to Lua calls ------------------
+// On few processors the post-load period's threads (the render thread's idle bakes and the prep-ahead worker) take time
+// from the two threads a Lua call into the DLL runs on (the EXE's and the server's service thread). So there is no background
+// bake and no prep request while Lua calls come in densely (LuaDense below); the fit's bound of one bake per
+// kBakeFitMaxDeferMs stays, so the bake-ahead never stops. (A lower priority of the prep worker did not help: 8.6.)
+const bool kLuaYieldDefault = true;
+const double kLuaDensePerMs = 4;      // dense: at least this many Lua calls a ms over a look of kLuaDenseLookMs or more (a
+                                      // loop runs 300-600 a ms on Windows; at the 90 us a call of fork #90 about 11)
+const double kLuaDenseLookMs = 1;     // the shortest span a rate is taken over
+const double kLuaDenseHoldMs = 3;     // dense for this long after the last dense look
+
+// Whether Lua calls come in densely, from a running count of them (32 bits on the server: it may wrap). Pure; the render
+// thread only.
+struct LuaDense
+{
+	bool have = false;
+	long refCount = 0;
+	double refMs = 0, denseMs = -1e18;
+
+	bool look(long count, double nowMs)
+	{
+		if(!have)   // the first look: no rate yet
+		{
+			have = true;
+			refCount = count;
+			refMs = nowMs;
+		}
+		else if(nowMs - refMs >= kLuaDenseLookMs)
+		{
+			if((double)(uint32_t)((uint32_t)count - (uint32_t)refCount) >= kLuaDensePerMs * (nowMs - refMs))
+				denseMs = nowMs;
+			refCount = count;
+			refMs = nowMs;
+		}
+		return nowMs - denseMs < kLuaDenseHoldMs;
+	}
+};
+
+// ---- ticket 5884 (auto-cycle-pan-cost.md 24.6, 25): 0712's near lane also after the post-load period -------------------
+// Which lanes of the prep-ahead worker ResidencySource::requestPrep asks. Lane 0 (kPrepLaneNear): the near pairs' next
+// up-res (Residency::nextBakes' near hints), only after a beforeDraw. Lane 1 (kPrepLaneAhead): the visible tiles beyond the
+// burst and the idle order. Lane 1 stays where it was before 5884 (prep ahead's own mode 1, or inside the period in its mode
+// 1): its six hints after every slice were 0712's laptop cost (terrain-bake-residency.md 9.4). Lane 0 is asked also outside
+// the period when nearAfterLoad is 1, so a near bake there takes its CPU products (layer list, slope classes, blend vertices
+// and indices, normals) from the worker; the bake itself stays in the frame that takes the pair (the picture is the same).
+// settle() (the offline players) is the caller's test: it asks nothing.
+//   nearAfterLoad: ResidencySourceConfig::prepNearAfterLoad, else C5_RENDER_PREP_NEAR_AFTER_LOAD (TEST ONLY), else
+//   kPrepNearAfterLoadDefault. No server.cfg or options key (MC #53619, D255).
+const int kPrepLaneNear = 1;
+const int kPrepLaneAhead = 2;
+// 0 by the laptop series' rule (SERIES-RULE.md 3.2 and 3.4; MC-B 2026-12-21): the lane took every hinted near bake, but only
+// about 46 % of the near bakes after the period were hinted on the huge pan, below the rule's 0.5 (auto-cycle-pan-cost.md 25.5).
+const int kPrepNearAfterLoadDefault = 0;
+
+inline int PrepLanes(int prepMode, bool periodActive, int periodMode, int nearAfterLoad, bool afterDraw)
+{
+	const bool period = periodActive && periodMode == 1;
+	int lanes = 0;
+	if(prepMode == 1 || period)
+		lanes |= kPrepLaneAhead;
+	if(afterDraw && (prepMode == 1 || period || nearAfterLoad == 1))
+		lanes |= kPrepLaneNear;
+	return lanes;
+}
+
+// Whether the pipeline is built with the prep worker: any lane can be asked.
+inline bool PrepWorkerWanted(int prepMode, int periodMode, int nearAfterLoad)
+{
+	return prepMode == 1 || periodMode == 1 || nearAfterLoad == 1;
+}
+
 }  // namespace srvrender

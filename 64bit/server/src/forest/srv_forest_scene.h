@@ -239,6 +239,9 @@ public:
 	// Epic 0465, ticket 4904: sample rectangles a live window wrote into the kept field since the last onField; the next
 	// same-load onField builds again only the built plots whose trees read them (srv_liveterrain_derived.h).
 	virtual void expectWindows(const std::vector<liveterrain::SampleBox>& boxes) { (void)boxes; }
+	// Ticket 5887: the cut tap's reader (null before the EXE's pid is known, and in other forests): the scene's census of the
+	// EXE's own bits under a moved wonder's stock spot reads it.
+	virtual const CutTapReader* cutTap() const { return nullptr; }
 };
 typedef std::unique_ptr<SceneForest> (*SceneForestFactory)(std::unique_ptr<FowPlotTable> table);
 inline SceneForestFactory& SceneForestFactorySlot()
@@ -281,6 +284,7 @@ public:
 	bool poll() override;
 	void setExePid(uint32_t pid) override { m_exePid = pid; }
 	const CutTapReader* cutReader() const { return m_cutReader.get(); }   // tests
+	const CutTapReader* cutTap() const override { return m_cutReader.get(); }   // ticket 5887
 	// Tests and hosts with their own name source: the ids, as if published and resolved (the published table is then not
 	// read until clearFeatureIds).
 	void setFeatureIds(int forest, int jungle);
@@ -359,6 +363,9 @@ public:
 	// whether a pass is under way (tests)
 	int64_t aheadMade = 0, aheadSeenKept = 0, aheadSeenChanged = 0, aheadPasses = 0, aheadPassChanged = 0;
 	bool aheadPending() const { return m_aheadDirty; }
+	// ticket 5837: the applies that found the plot table not of the field's map (a new load's table ahead of its field)
+	// and so held its records until a field that fits it
+	int64_t tablesHeld = 0;
 
 private:
 	void fail(const std::string& why);
@@ -366,6 +373,9 @@ private:
 	void readTable(const char* why);
 	void applyAll(const char* why);   // every record from m_rec (placement must be ready)
 	bool applyPlot(uint32_t idx);     // one plot's record from m_rec; true when it changed
+	// Ticket 5837: the table is of the field's map (heightfield::gridFitsMap: the DLL's plots plus the EXE's margin). A
+	// load's table comes seconds before its field; until that field its plots are not on the grid the scene has.
+	bool tableFitsField() const;
 	bool makeLayouts();
 	void dropAll();
 	bool ensureTarget(uint32_t w, uint32_t h, std::string& why);
@@ -411,6 +421,8 @@ private:
 	std::vector<SrvFeed::PlotRecord> m_rec;
 	uint32_t m_w = 0, m_h = 0, m_tableGen = 0;
 	bool m_haveTable = false;
+	uint32_t m_heldTableGen = 0, m_heldLoadSeq = 0;   // ticket 5837: the held table's note, once per table and field
+	bool m_heldSaid = false;
 	uint64_t m_lastDropped = 0;
 	double m_firstTableMs = -1;
 

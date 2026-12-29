@@ -339,9 +339,10 @@ enum { kPulseWaitFrames = 30 };
 // Ticket 5206 (a): the loaded map's plots from the camera block's grid constants (shell_shared.h VPShellCamera, written by
 // the composite into the same main section): samplesX = 64 W, samplesY = 64 (H + 4) (the grid has two margin rows north
 // and south, minimap-server.md 4.11), so W x H is the plot table's size, the size of the human's block at the load (87 x
-// 59, 66 x 42 live), never the grid's with its margins. False with 0 x 0 when the grid is not valid (no map) or not of
-// that form (not multiples of 64, more than 256 plots, fewer than 5 rows).
-bool MapSizeFromGrid(uint32_t gridValid, uint32_t samplesX, uint32_t samplesY, int* w, int* h);
+// 59, 66 x 42 live), never the grid's with its margins. Ticket 5922: on a map that does not wrap (wrapX, the EXE's 0xD90FBC,
+// not 1) samplesX = 64 (W + 4), 2 margin columns left and right (fog-of-war.md 15.2). False with 0 x 0 when the grid is not valid (no map) or not of
+// that form (not multiples of 64, more than 256 plots, fewer than 5 rows, no column but the margin's).
+bool MapSizeFromGrid(uint32_t gridValid, int32_t wrapX, uint32_t samplesX, uint32_t samplesY, int* w, int* h);
 class MinimapRoute
 {
 public:
@@ -359,6 +360,78 @@ private:
 	uint32_t m_boxValGen;   // ticket 5206 (b): the boxGen at which the box's four values last changed (a change of only the
 	                        // slot or "none" gives the server no new picture: its picture of the same values is current)
 	uint32_t m_lag;         // ticket 5206 (b): Steps in a row at which the server's newest picture was not of that box
+};
+
+// ---- ticket 5729: who draws the ranged-attack arc and the move path's markers (live-options.md 6.3) --------------------
+// Each overlay has ONE owner, the EXE or the server, kept here, in the EXE's process on its main thread. The owner is what
+// the EXE's view bit and the posting of the overlay's records follow, both changed in the same call of the frame hook. An
+// overlay is short-lived, so the owner changes only while it is hidden: then no frame shows it twice and none misses it,
+// whatever the frames in flight between the two processes hold.
+// What the listeners saw (they run in every mode once they are installed; main thread):
+enum Overlay { kOvlArc = 0, kOvlPath = 1, kOvlCount = 2 };
+struct OverlaySeen
+{
+	int shown;                     // 1 shown, 0 hidden (its hide event came last), -1 not known: no event yet, or a new
+	                               // InGame environment (a load) or a silent reinstall since the last one
+	uint32_t events;               // events of this overlay
+	uint32_t notPosted;            // of them, records the server did not get because the EXE draws
+	uint32_t skipped;              // of them, path updates that were not read at all (SetPathKeep(false))
+};
+OverlaySeen GetOverlaySeen(Overlay o);
+// on (the default): the overlay's records go to the post hook. Off: they are counted only. Each change first says "hidden"
+// to the server (a kind-2, or a kind-4 record with 0); a change to on then posts the newest path the listener kept (an
+// empty path when it kept none), because the UI raises the path once and shows it later. Main thread.
+void SetOverlayPosting(Overlay o, bool on);
+bool OverlayPosting(Overlay o);
+// With the path's posting off: keep the newest path for SetOverlayPosting (on; the listener reads it and asks the tests),
+// or return at once (off). Main thread.
+void SetPathKeep(bool on);
+
+struct OverlayOwnerIn
+{
+	bool option;                   // the option's newest value
+	bool ready;                    // the server's pass can draw it now (shell_shared.h VPShellOverlay, the server alive)
+	int shown;                     // OverlaySeen::shown
+	uint32_t events;               // OverlaySeen::events
+	uint32_t now;                  // a millisecond clock (it may wrap)
+};
+enum OverlayOwnerSay               // the one line a Step asks for (the glue words it)
+{
+	kOwnQuiet = 0,
+	kOwnToServer,                  // the server draws it from its next showing
+	kOwnToExe,                     // the EXE draws it from its next showing
+	kOwnHeld,                      // a change waits for the overlay to be hidden
+	kOwnHeldLong,                  // ... for more than kOwnHeldMs (once per wait)
+	kOwnNotReady,                  // LOUD: the option is on for kOwnNotReadyMs and the server's pass is not ready (once)
+	kOwnReadyLost,                 // LOUD: the server's pass was ready and is not for kOwnLostMs while it owns (once per loss)
+	kOwnStartNotReady              // LOUD: a start with the option on, and the pass was not ready for kOwnNotReadyMs of play: the
+	                               // game draws it from this frame (ticket 5732; once per start). Changed() is true with it
+};
+enum { kOwnQuietFrames = 5, kOwnHeldMs = 60000, kOwnNotReadyMs = 10000, kOwnLostMs = 2000,
+       kOwnStartFrames = 120 };   // ticket 5732: and as many frames, so that one long stall is not taken for the wait
+class OverlayOwner
+{
+public:
+	OverlayOwner();
+	// serverDraws: the owner from here on (a boot with the option on: the server, as the start set it up)
+	void Start(bool serverDraws);
+	// One Step per EXE frame. Returns what to say; Changed() is true when this Step changed the owner.
+	OverlayOwnerSay Step(const OverlayOwnerIn& in);
+	bool Server() const { return m_server; }
+	bool Changed() const { return m_changed; }
+	uint32_t Changes() const { return m_changes; }
+	// Ticket 5834, for the options menu: the option is on and the server cannot draw the overlay, as the last Step found it and
+	// kOwnNotReady, kOwnStartNotReady or kOwnReadyLost has said; false again with the first Step that finds the pass ready
+	// (the server then takes the overlay as after any switch on). The short waits before those lines are not it.
+	bool NotInEffect() const { return m_option && !m_ready && (m_lostSaid || (m_notReadySaid && !m_server)); }
+private:
+	bool m_server, m_changed, m_option, m_haveOption;
+	bool m_ready;                  // ticket 5834: OverlayOwnerIn::ready of the last Step
+	bool m_seenReady;              // the pass was ready since the option was switched on
+	bool m_lost, m_lostSaid, m_notReadySaid, m_holding, m_holdSaid, m_holdLongSaid;
+	uint32_t m_lostAt, m_optionAt, m_holdAt;
+	uint32_t m_events, m_quiet, m_changes;
+	uint32_t m_startWait;          // ticket 5732: frames of a start with the option on in which the pass was not ready yet
 };
 
 // Ticket 0487: a frame hook, called by the drain once per frame on the main thread after the queued raises (the

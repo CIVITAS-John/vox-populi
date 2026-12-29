@@ -350,7 +350,9 @@ moment): median 9, p95 78.
 
 - **Draw 399 [C, L].** VS `da2382af` / PS `8d853988`, 2,124 indices, R32 float position, normal and uv, three sets of
   (256 x 4 ramp, 4 x 4, 512 x 512) textures, blend ONE / SRC_ALPHA (premultiplied), depth on: vertical translucent
-  streaks over the selected unit's plot [I: a selection effect; not named in `material_table.txt`]. It covers 12,746
+  streaks over the selected unit's plot: the game's `FXM_God_Ray` (`assets/Effects/Level_Up/`), drawn by its MovementPath system
+  [C, ticket 5803, 2026-12-20: the draw's vertices and indices are the file's, byte for byte, and its 6 textures match; "a selection
+  effect, not named" stood here as inferred; `arrows-and-movement-path.md` 2.5]. It covers 12,746
   of the 22,309 unit pixels; without it the warrior group compares at median 7-28 against the previous frame.
 - **Negative result (cube textures).** The first replay drew the units black: terrainreplay creates every texture with
   ARR 6 as a 2D array, and the PS's TextureCube registers (t2-t4) read 0 from it. `tex` DIM 4 (now in terrainreplay) fixes it. Any

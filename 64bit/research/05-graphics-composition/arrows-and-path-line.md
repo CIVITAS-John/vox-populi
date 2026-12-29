@@ -667,7 +667,7 @@ design, not yet built or measured.
 | 2. The transport | proxy -> server | the ui channel's `kRt_UiRecord` as today; the server's `UiRecord` pushes `SrvFeed::kUiMirror` (flags = kind, a[0..3] kept) |
 | 3. The read | server, render thread | `Scene::arcFeed(batch)` in the host's loop after `forestFeed` (and in `sceneshot`'s replay loop at the same place): kind 1 = a pending spawn (the last one of the batch wins, as the EXE's one record), kind 2 = remove; only with `render_arc=1` |
 | 4. The record | `Scene::draw` | the pending spawn becomes `c5r::arc::spawnPoints(grid, x0, y0, x1, y1, planes of this frame's view 0 x projection)` then `Arrow::spawn`; `Arrow::update(dt)` with dt = the frame clock's difference (`SceneFrame::nowMs`, the recorded clock in the player), clamped to 0.25 s; while the arc grows the scene stays dirty, so frames are drawn |
-| 5. The draw | `Scene::draw` | `c5r::arc::Renderer::draw` into the scene's colour and depth **after the water and the ice and before the forest's stage and the units** (stock: pass B after Terrain, Waves 0x200000 and the 0x20 system, before Forest 0x80, City and Unit; `arrows-and-movement-path.md` 1.7), view-projection = view 0 x projection (one arc, the record's wrap choice, as stock) |
+| 5. The draw | `Scene::draw` | `c5r::arc::Renderer::draw` into the scene's colour and depth **after the water and the ice and before the forest's stage and the units** (stock: pass B after Terrain, Waves 0x200000 and the 0x20 system, before Forest 0x80, City and Unit; `arrows-and-movement-path.md` 1.7) *(corrected 2026-12-19, ticket 5804: since then after the units and their particles, before the cloud planes, in `Scene::drawEnd` / record-ahead list E; the call order of pass B is not the GPU order, which section 3's capture gives: the arc after the model draws; `live-options.md` 6.15)*, view-projection = view 0 x projection (one arc, the record's wrap choice, as stock) |
 | 6. The EXE's arc off | proxy, `proxy_shell.cpp` | the view rule's clear bits get **Arrows 0x400000** when this boot writes the arc's line into server.cfg; the system stays started (config.ini Arrows on, as A''), so the crash key of `NEVER_RESTORE` (bit set while the system is off) cannot occur; `NEVER_RESTORE` already keeps the bit from being set back |
 
 ### 13.2 The option [D]
@@ -764,7 +764,10 @@ move by themselves between stock's two on shots (dilated 16 px); item_strong = i
   the server's own trees and units against the EXE's), and unit figures that animate differently across launches.
 - **By eye** (side-by-side crops `C:/c5-64bit-work/0199/cmp/side_a1.png`, `side_a3.png`): the same red arc and white rim,
   rising from among the archer's figures (which hide its foot as in stock: the arc is drawn before the units, as stock's
-  pass B draws it before the Unit system) and coming down with its head over the target; across the seam (a3) the arc
+  pass B draws it before the Unit system; *corrected 2026-12-19, ticket 5804: the figures hide the foot because they are
+  nearer, in either order; drawn before them, the arc's depth pre-pass hid every tree, building and figure behind it, and
+  stock's capture (section 3) has the arc's draws after the model draws: the server now draws it after the units,
+  `live-options.md` 6.15*) and coming down with its head over the target; across the seam (a3) the arc
   reaches the target's wrap copy exactly where stock's does. One arc in every picture: the EXE's is not drawn (13.7).
 - Difference images: `F:/c5-64bit-work/0199/captures/tiny/diff/<cam>__joined__item_diff.png` (red = |joined - stock| x
   4, green = the item mask). Pictures and camera blocks: `F:/c5-64bit-work/0199/captures/tiny/{stock,joined}` (game data,

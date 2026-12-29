@@ -106,6 +106,14 @@ void layout()
 	TCHECK(at(rd, &rd.lostTotal) == 8);
 	TCHECK(at(rd, &rd.readerPid) == 32);
 	TCHECK(at(rd, &rd.generationSeen) == 36);
+	TCHECK(at(s, &s.fightTimeUs) == 88);    // 5798
+	TCHECK(at(s, &s.unseenFrameId) == 96);   // 5806
+	TCHECK(at(s, &s.standUs) == 104);         // 5819
+	TCHECK(at(s, &s.reserved[0]) == 112);
+	TCHECK(at(rd, &rd.givenUpCount) == 56);   // 5794
+	TCHECK(at(rd, &rd.givenUp[0]) == 64);
+	TCHECK(at(rd, &rd.givenUp[3]) == 88);
+	TCHECK(at(rd, &rd.reserved) == 96);
 	TCHECK(value(VPTRIG_RECORDS_OFFSET) == 524544u);
 	TCHECK(value(VPTRIG_SECTION_BYTES) == 1048832u);
 	printf("layout (%u-bit): record %u B, name %u B, server %u B, reader %u B, records at %u, section %u B\n",
@@ -319,6 +327,45 @@ void threads()
 	TCHECK(lostEvents > 0);   // the ring overran at least once (the reader's 30 ms pause), so R3's loss path ran
 }
 
+// Ticket 5794 (R10): a writer and a reader at once: every entry taken is a whole one (an id written), none older than one ring
+// before the last one taken, and taken + lost = written.
+void givenUpThreads()
+{
+	Section s;
+	const uint32_t total = 400000;
+	std::atomic<bool> done(false);
+	uint64_t taken = 0, lostAll = 0, bad = 0;
+	std::thread reader([&] {
+		uint32_t cursor = 0, last = 0;
+		for (;;)
+		{
+			const bool finished = done.load();
+			uint32_t got[VPTRIG_GIVEN_UP_RING], lost = 0;
+			const uint32_t before = cursor;
+			const uint32_t n = VPTrigTakeGivenUp(s.p(), 7, cursor, got, lost);
+			for (uint32_t k = 0; k < n; ++k)
+			{
+				// an entry being overwritten is read as the newer one, before its count: the next may then be older, by a ring at most
+				if (got[k] == 0 || got[k] > total || got[k] + VPTRIG_GIVEN_UP_RING < last) ++bad;
+				if (got[k] > last) last = got[k];
+			}
+			taken += n;
+			lostAll += lost;
+			if (finished && cursor == before) break;
+		}
+	});
+	for (uint32_t id = 1; id <= total; ++id)
+	{
+		VPTrigGiveUp(s.p(), 7, id);
+		if ((id & 0x3FF) == 0) std::this_thread::yield();
+	}
+	done.store(true);
+	reader.join();
+	printf("givenUpThreads: %u written, %llu taken, %llu lost, %llu bad\n", (unsigned)total, (unsigned long long)taken,
+	       (unsigned long long)lostAll, (unsigned long long)bad);
+	TCHECK(bad == 0 && taken > 0 && taken + lostAll == total);
+}
+
 }  // namespace
 
 int main()
@@ -328,6 +375,7 @@ int main()
 	frameRule();
 	overrunAndReserve();
 	threads();
+	givenUpThreads();
 	printf("test_trigger_record: %d checks, %d failed\n", g_checks, g_failures);
 	return g_failures ? 1 : 0;
 }

@@ -51,7 +51,9 @@ struct FogAttackNumbers
 // fog filter as before 5138
 // holdEnd (ticket 5137): UnitsCore::setFightEndsTeleportHold (the product's default on); false: main's rule (the combat leaves
 // the teleport hold at the stale EXE root)
-bool FogAttack(int exe, const char* name, FogAttackNumbers& n, bool keep = true, bool holdEnd = true)
+// ownTarget (ticket 5596): AnimRunner::setStrikerOwnTarget (CombatParams::striker_own_target, the default on); false:
+// main's striker rule
+bool FogAttack(int exe, const char* name, FogAttackNumbers& n, bool keep = true, bool holdEnd = true, bool ownTarget = true)
 {
 	n.name = name;
 	MotionRig r;
@@ -65,6 +67,7 @@ bool FogAttack(int exe, const char* name, FogAttackNumbers& n, bool keep = true,
 		return false;
 	}
 	r.core.setFightEndsTeleportHold(holdEnd);
+	r.runner.setStrikerOwnTarget(ownTarget);
 	r.af.setFightAfterWalk(true);   // the product's default (render_units_fight_after_walk 1)
 	r.runner.setUnplacedFromTable(true);   // the product's default (render_units_unplaced_from_table 1, 5079)
 	r.fog.assign(80, 0);
@@ -261,7 +264,12 @@ bool CaseFogAttackRootSLate() { return FogAttackCase5138(6, "fogattack_root_s_la
 bool CaseFogAttackRootSOff()
 {
 	FogAttackNumbers a, b;
-	if(!FogAttack(2, "fogattack_root_s_off", a, true, false) || !FogAttack(6, "fogattack_root_s_late_off", b, true, false))
+	// 5596 (W357c, 2026-12-15): both arms with main's striker rule as well (setStrikerOwnTarget(false)). With 5596's rule the
+	// strikers close to their own target's reach from the held root S, about 190 units out, and this fight (340 frames on
+	// main) reaches the 12 s limit (360 frames, AnimFailed); the arm stands for main's hold rule, which no player reaches
+	// (the hold end is the product's default), so it keeps main's numbers
+	if(!FogAttack(2, "fogattack_root_s_off", a, true, false, false) ||
+	   !FogAttack(6, "fogattack_root_s_late_off", b, true, false, false))
 		return false;
 	for(const FogAttackNumbers* n : {&a, &b})
 		EXPECT(n->started && n->ended && std::fabs(n->startM - 126.7f) < 0.1f && n->keptFrames == 0);
@@ -604,6 +612,12 @@ bool CaseFogWalkOutLate() { return FogWalkCase(40, "fogwalk_out_late"); }   // 4
 // fight ends at 232 / 269. Both sides stand on W here, so 5186's bearing is read from a 0.17-unit offset of the attacker's
 // figure centroid from the defender's centre (theta 39.3 degrees, phase 2 to 0.344 s, was the fixed 0.665 s); with the
 // switch off the build gives 238 / 273 again (server/evidence/0042/5497/). Every other number of this arm is unchanged.
+// Ticket 5964 (2026-12-23; CombatParams::wave_front_nearer, default on; 18.103): the fight ends at 212 / 249. Both sides stand on
+// W, so the front test decides who strikes; with that switch alone off the build gives 232 / 269 and every number above again.
+// In both rows all survivors are home at the End. The late row stays as it was. In the first the clock of that frame is 1e-14 s
+// before the End (5.8333333333333233 against 5.833333333333333; the late row's is after its own), so the figures do not count as
+// home yet (FightMotion::offsets, t <= end), and in the next frame this arm's root is on M: they run to meet it on its way
+// back instead of jumping 64 units, first drawn 63.6 from M, never farther than 21.2 from W.
 bool CaseFogWalkOutOff5151()
 {
 	FogWalkNumbers a, b;
@@ -615,11 +629,15 @@ bool CaseFogWalkOutOff5151()
 		EXPECT(n->ended && n->started && n->firstDrawn == 1 && n->drawn == 899 && n->frames == 900 && n->fightKept == 0);
 		EXPECT(approx(n->snap, 68.3f) && n->snapFrame == n->arrivalFrame && approx(n->arrivalStep, 68.3f));
 		EXPECT(approx(n->startM, 65.3f) && approx(n->startW, 2.2f));
-		EXPECT(approx(n->afterFirstM, 2.2f) && approx(n->afterMaxW, 62.7f) && approx(n->afterSnap, 3.2f) && approx(n->lastW, 2.2f));
+		EXPECT(approx(n->afterSnap, 3.2f) && approx(n->lastW, 2.2f));
 		EXPECT(n->keptArrivals == 0 && n->snappedNoPos == 0);
 	}
-	EXPECT(a.walkKept == 4 && a.arrivalFrame == 35 && a.fightStart == 36 && a.endFrame == 232);   // 238 before 5186 (5497)
-	EXPECT(b.walkKept == 39 && b.arrivalFrame == 70 && b.fightStart == 71 && b.endFrame == 269);  // 273 before 5186 (5497)
+	// a difference of 1e-14 s decides between these two (above): another compiler may take the other one, the numbers before 5964
+	EXPECT((approx(a.afterFirstM, 63.6f) && approx(a.afterMaxW, 21.2f) && approx(a.endStep, 1.7f)) ||
+	       (approx(a.afterFirstM, 2.2f) && approx(a.afterMaxW, 62.7f) && approx(a.endStep, 64.0f)));
+	EXPECT(approx(b.afterFirstM, 2.2f) && approx(b.afterMaxW, 62.7f) && approx(b.endStep, 64.0f));
+	EXPECT(a.walkKept == 4 && a.arrivalFrame == 35 && a.fightStart == 36 && a.endFrame == 212);   // 232 before 5964, 238 before 5186
+	EXPECT(b.walkKept == 39 && b.arrivalFrame == 70 && b.fightStart == 71 && b.endFrame == 249);  // 269 before 5964, 273 before 5186
 	return true;
 }
 // The off arm (the filter before 5138 = main): hidden until the walk's first EXE position, never kept

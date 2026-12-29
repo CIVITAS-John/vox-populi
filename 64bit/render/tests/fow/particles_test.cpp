@@ -22,6 +22,8 @@
 #include <thread>
 #include <vector>
 #include "c5r/gamefs/gamefiles.h"
+#include "c5r/water/water.h"
+#include "cloud_testutil.h"
 
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
@@ -572,6 +574,96 @@ void checkReferenceBundles()
     CHECK(checked > 0);
 }
 
+// 13. ticket 5930: the rectangle whose sprites are drawn (particleDrawRect). Inside the map it is the clamped footprint, bit
+// for bit; past the north and south edge it goes on; in x the clamp takes no particle away.
+water::Footprint clampedFootprint(const float vp[16], const CloudWorld& w)
+{
+    water::World ww;
+    ww.minX = w.minX; ww.minY = w.minY; ww.maxX = w.maxX; ww.maxY = w.maxY;
+    ww.width = w.maxX - w.minX; ww.height = w.maxY - w.minY;
+    ww.sx = w.sx; ww.sy = w.sy; ww.samplesX = w.samplesX; ww.samplesY = w.samplesY;
+    ww.valid = true;
+    water::Footprint f;
+    CHECK(water::viewFootprint(vp, ww, f).ok());
+    return f;
+}
+
+void checkDrawRect(const ParticleSettings& s)
+{
+    const CloudWorld w = cloudtest::tinyWorld();
+    // cam1 of 3951 moved by (dx, dy) world units: T(-dx, -dy) x VP
+    const auto camAt = [](float dx, float dy, float out[16]) {
+        cloudtest::cam1VP(out);
+        for (int c = 0; c < 4; ++c) out[12 + c] -= dx * out[c] + dy * out[4 + c];
+    };
+    float vp[16], lo[2], hi[2];
+    for (int k = 0; k < 2; ++k) {   // the two captured cameras look at the map's middle rows
+        if (k) cloudtest::cam2VP(vp);
+        else cloudtest::cam1VP(vp);
+        const water::Footprint f = clampedFootprint(vp, w);
+        CHECK(particleDrawRect(vp, w, lo, hi).ok());
+        std::printf("draw rect cam%d: x [%.1f, %.1f] y [%.1f, %.1f]\n", k + 1, lo[0], hi[0], lo[1], hi[1]);
+        CHECK(f.minY > w.minY && f.maxY < w.maxY);   // the clamp does not bite in y: the case is about the inside
+        CHECK(lo[0] == f.minX && lo[1] == f.minY && hi[0] == f.maxX && hi[1] == f.maxY);
+    }
+    ParticleSim sim;
+    CHECK(sim.reset(w.maxX - w.minX, w.maxY - w.minY, s, zeroFlow(), 3).ok());
+    float mid[4];   // cam1's own rectangle
+    camAt(0, 0, vp);
+    CHECK(particleDrawRect(vp, w, lo, hi).ok());
+    mid[0] = lo[0]; mid[1] = lo[1]; mid[2] = hi[0]; mid[3] = hi[1];
+    for (float dy : {-1300.0f, 1000.0f}) {
+        camAt(0, dy, vp);
+        const water::Footprint f = clampedFootprint(vp, w);
+        CHECK(particleDrawRect(vp, w, lo, hi).ok());
+        CHECK(std::fabs(lo[1] - (mid[1] + dy)) < 1.0f && std::fabs(hi[1] - (mid[3] + dy)) < 1.0f);   // moved, not cut
+        CHECK(dy < 0 ? lo[1] < w.minY : hi[1] > w.maxY);
+        // the sprites past the world box and the two cells the old rule added at the high end
+        const float a[2] = {f.minX, f.minY}, b[2] = {f.maxX, f.maxY};
+        std::vector<ParticleSprite> cut, all;
+        CHECK(sim.emit(vp, a, b, 8, 0.125f, 0.125f, cut).ok() && sim.emit(vp, lo, hi, 8, 0.125f, 0.125f, all).ok());
+        uint32_t beyond = 0, beyondCut = 0;
+        const auto past = [&](const ParticleSprite& q) {
+            const float cy = (q.v[0][1] + q.v[2][1]) * 0.5f;
+            return dy < 0 ? cy < w.minY - 64.0f : cy > w.maxY + 128.0f;
+        };
+        for (const ParticleSprite& q : all) beyond += past(q);
+        for (const ParticleSprite& q : cut) beyondCut += past(q);
+        std::printf("draw rect %s edge: y [%.1f, %.1f], world box [%.1f, %.1f]; %zu sprites, %u past the box (clamped: %zu, %u)\n",
+                    dy < 0 ? "south" : "north", lo[1], hi[1], w.minY, w.maxY, all.size(), beyond, cut.size(), beyondCut);
+        CHECK(beyond > 100 && beyondCut == 0);
+        CHECK(all.size() < kMaxParticleSprites);
+    }
+    // a view across the east and the west end: x clamped (as we do) or not (as stock reads it) gives the same sprites
+    for (float dx : {-600.0f, 3000.0f}) {
+        camAt(dx, 0, vp);
+        CloudWorld wide = w;
+        wide.minX = -1.0e6f;
+        wide.maxX = 1.0e6f;
+        CHECK(particleDrawRect(vp, w, lo, hi).ok());
+        const water::Footprint o = clampedFootprint(vp, wide);
+        CHECK(o.minX < w.minX || o.maxX > w.maxX);
+        const float a[2] = {o.minX, lo[1]}, b[2] = {o.maxX, hi[1]};
+        const std::vector<uint8_t> state = sim.saveState();
+        ParticleSim other;
+        CHECK(other.reset(w.maxX - w.minX, w.maxY - w.minY, s, zeroFlow(), 3).ok() && other.loadState(state.data(), state.size()).ok());
+        std::vector<ParticleSprite> x1, x2;
+        CHECK(sim.emit(vp, lo, hi, 8, 0.125f, 0.125f, x1).ok() && other.emit(vp, a, b, 8, 0.125f, 0.125f, x2).ok());
+        std::printf("draw rect x end: %zu sprites, without the clamp in x %zu\n", x1.size(), x2.size());
+        CHECK(!x1.empty() && x1.size() == x2.size() && std::memcmp(x1.data(), x2.data(), x1.size() * sizeof(ParticleSprite)) == 0);
+    }
+    // a view that reaches 1.25e9 units: bounded, and emit takes it
+    std::memcpy(vp, kTop, sizeof vp);
+    vp[5] = 8.0e-10f;
+    CHECK(particleDrawRect(vp, w, lo, hi).ok());
+    CHECK(lo[1] == -1.0e9f && hi[1] == 1.0e9f);
+    std::vector<ParticleSprite> all;
+    CHECK(sim.emit(vp, lo, hi, 8, 0.125f, 0.125f, all).ok() && !all.empty() && all.size() <= kMaxParticleSprites);
+    vp[5] = INFINITY;
+    CHECK(particleDrawRect(vp, w, lo, hi).code == Err::BadLayout);
+    CHECK(particleDrawRect(nullptr, w, lo, hi).code == Err::BadLayout);
+}
+
 } // namespace
 
 int main()
@@ -815,6 +907,7 @@ int main()
     // 11-12. ticket 0692: the cuts against the code before them
     checkReferenceSynthetic(s, W, H);
     checkReferenceBundles();
+    checkDrawRect(s);
     std::printf("%s (%d failures)\n", g_fail ? "FAILED" : "PASSED", g_fail);
     return g_fail ? 1 : 0;
 }

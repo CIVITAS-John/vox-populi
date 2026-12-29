@@ -209,6 +209,12 @@ def test_never_in_predefs_and_never_the_verify_defines():
     assert not any(x in d for d in given for x in ("_VERIFY", "_STATS", "_SPOIL"))
 
 
+def test_vd_left_out_packages_have_no_row():
+    """Vox Deorum: VD's tactical AI replaces these packages, so a merge must not bring their rows back."""
+    left_out = {"VP64SpeedP3.h", "VP64SpeedP4.h", "VP64SpeedDanger.h", "VP64SpeedTargets.h"}
+    assert not left_out & {header for header, _ in b.MARKER_DEFINES}
+
+
 @needs_speedkit
 def test_defineoff_builds_with_the_opt_out():
     tree = ast.parse((REPO / "perf" / "speedkit" / "defineoff.py").read_text(encoding="utf-8"))
@@ -233,3 +239,24 @@ def test_build_as_pin_runs_build_py_with_the_opt_out(monkeypatch, tmp_path):
     monkeypatch.setattr(bap, "make_resolver", lambda c, d: (lambda *a, **k: None))
     assert bap.main(["--commit", "a" * 40, "--describe", "pin", "--", "--src", str(tmp_path)]) == 0
     assert seen["env"] == "0"
+
+
+MTAI = [("VP64MtAi.h", "VP64_MT_AI_C1"), ("VP64MtAiC2.h", "VP64_MT_AI_C2"), ("VP64MtAiC3.h", "VP64_MT_AI_C3"),
+        ("VP64MtAiC4.h", "VP64_MT_AI_C4"), ("VP64MtAiC5.h", "VP64_MT_AI_C5"), ("VP64MtAiC6.h", "VP64_MT_AI_C6"),
+        ("VP64MtAiC7a.h", "VP64_MT_AI_C7A"), ("VP64MtAiC7b.h", "VP64_MT_AI_C7B"), ("VP64MtAiC8.h", "VP64_MT_AI_C8"),
+        ("VP64MtAiC10.h", "VP64_MT_AI_C10")]
+
+
+def test_the_multithreaded_ai_children_of_5628(tmp_path):
+    # ticket 5632 (MC #44622): one row per child of epic 5628 with DLL code, after the open list's row, each giving its
+    # own define only when its marker is in the source (5636's VP64MtAiC5.h / VP64_MT_AI_C5 kept as it chose them)
+    rows = list(b.MARKER_DEFINES)
+    at = [h for h, _ in rows].index("VP64SpeedOpenList.h")
+    assert rows[at + 1:at + 1 + len(MTAI)] == [(h, (d,)) for h, d in MTAI]
+    for i, (h, d) in enumerate(MTAI):
+        assert b.marker_defines(source(tmp_path / str(i), h)) == [d]
+    # a C2 tree carries C1's marker too: both defines, C1 first
+    assert b.marker_defines(source(tmp_path / "c2", "VP64MtAiC2.h", "VP64MtAi.h")) == ["VP64_MT_AI_C1", "VP64_MT_AI_C2"]
+    # the source of the current pin (no 5628 marker) keeps its line
+    pin = source(tmp_path / "pin", "VP64SpeedOpenList.h", "VP64SpeedP14.h")
+    assert not any("VP64_MT_AI" in a for a in b.cl_args(pin, "release", True, None, None))

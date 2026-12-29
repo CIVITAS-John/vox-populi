@@ -139,7 +139,7 @@ const char CURRENT_GAMECORE_VERSION[] = "Release-5.5-29-ge0be729c4 Dirty"; //aut
 
 The build script generates this **in Python** (`update_commit_id()`), by running
 `git status --untracked-files=no --porcelain`, `git rev-list --abbrev-commit -n 1 HEAD`
-and `git describe --tags --long HEAD`. It is a byte-identical port of
+and `git describe --tags --long --match 'Release-*' --match 'vd-x64-*' HEAD`. It is a byte-identical port of
 `update_commit_id.bat`, which stays in the repo because `VoxPopuli.vcxproj` runs
 it as its MSVC pre-build step. Two cmd output quirks are mirrored in
 `write_commit_id()`: the redirect writes a **CRLF** terminator, and `echo` keeps

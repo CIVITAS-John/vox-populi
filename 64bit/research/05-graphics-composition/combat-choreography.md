@@ -162,9 +162,10 @@ the combat text is tied to the combat event `[C]`.
 - **Wait.** The pump (0x785AF0, under a compare-exchange guard) first moves records from the write buffer to the
   dispatch buffer (0x4AC910). When the queue's ordering byte (+0x30) is set, a record is moved only if no earlier
   record blocks it (0x60EB10). 0x60EB10 checks it against every record still kept (held) in the dispatch buffer,
-  then against every record ahead of it in the write buffer, with the predicate 0x727A30. An earlier record blocks
-  a later one when the earlier one's flags (header word 12) have bit 0 set and either:
-  - the earlier record's flags have bit 1 set (a barrier: it blocks everything behind it); or
+  then against every record ahead of it in the write buffer, with the predicate 0x727A30. An earlier record whose
+  flags (header word 12) have bit 1 set is a barrier: it blocks everything behind it, whatever its bit 0 says
+  (corrected 2026-12-19 by ticket 5819 `[C]`, was "bit 0 set and bit 1 set"; the leader's screen record 0x97 has bit 1
+  alone, `../02-exe-internals/game-core-thread.md` 2). Else it blocks a later one when its bit 0 is set and either:
   - the later record's flags have bit 1 set; or
   - they share a key: header words 0 and 1 cross-compared, the three key pairs at words 2/4/6 cross-compared
     pairwise (0x684380 compares two words, the unit's owner and id `[I]`), or the pair at words 8/9; or
@@ -664,8 +665,9 @@ in 0316]`.
   then 0x5B2530, which hands each participant's figures back to its unit model). Then the base destructor 0x4067C0
   runs: it **drops the hold on the event** (looks up the id at sim + 0x34 and decrements the counter). The object
   is freed and taken off the list. So the hold ends in the frame the simulation ends, and the waiting records move
-  in the next pump. The clock is the frame time passed in, so the limits are wall time `[I: the caller's argument
-  was not traced to its source]`.
+  in the next pump. The clock is the frame time passed in, and that is the world timer's step, at most 0.2 s a frame
+  `[C]`: the limits are wall time only while frames are shorter than 0.2 s, and after a standstill the fight goes on where it
+  stood (*corrected 2026-12-18 by 5786, was: "the limits are wall time `[I]`"*; `../02-exe-internals/frame-time.md`).
 
 ## 5. The choreography
 
@@ -835,6 +837,8 @@ artillery unit ends in one or two volleys, while a core that strikes one figure 
 - **The EXE:** no 0x59/0x5A records, no simulation and no hold. The `SetDamage`, `DestroyedInCombat`, `Moved` and
   `Destroyed` records are dispatched in the next frame, and the unit models show them by themselves: the damage
   state, the death of the whole unit, the move.
+- **The strategic view turns Quick Combat on** `[C]` (5806, 2026-12-19): the EXE's view switch 0x5FBFF0 sets it on entering and puts the
+  old value back on leaving; a fight already running plays on unseen (`route-s-outer-bound.md` 14.1).
 - **Visualise without Quick Combat:** with Quick Combat off but the target plot not visible to the active player,
   the DLL still calls `GameplayUnitCombat` with `GetVisualizeCombat` false. The EXE posts both records, but the
   simulation refuses to start (section 4.1, the visualise byte), so nothing is held. 0316's third

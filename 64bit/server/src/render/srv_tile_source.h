@@ -33,6 +33,9 @@ struct ViewInfo
 	float camWorld[16] = {};          // VPShellCamera::camWorld (rows right, up, back, position)
 	float view[16] = {}, proj[16] = {};
 	uint32_t width = 0, height = 0;   // target size
+	// ticket 5831: the camera block's readQpc (the composite's read of this camera, on the server's QPC clock; 0 = unknown:
+	// the offline players, the tests' synthetic cameras, a held or settle view): the bake fit's gap sample
+	int64_t readQpc = 0;
 };
 
 class TileCacheSource

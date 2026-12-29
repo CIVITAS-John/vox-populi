@@ -2470,8 +2470,8 @@ static void TestFarmConfig()
 	printf("ok   ticket 4852: render_farmfields and its state in render_config (%u checks so far)\n", (unsigned)g_pass);
 }
 
-// Ticket 0807: render_roadlayout_connection ("RL": road look 0..6, railroad look 0..6; MC #19459) is taken only with
-// render_roadlayout 1 or 2; any other form or value, or the key without the layout, is refused.
+// Ticket 0807: render_roadlayout_connection ("RL": road look 0..6, railroad look 0..6; MC #19459; 0..7 since ticket 5853)
+// is taken only with render_roadlayout 1 or 2; any other form or value, or the key without the layout, is refused.
 static void TestRoadConnectionConfig()
 {
 	struct Bundle
@@ -2486,8 +2486,11 @@ static void TestRoadConnectionConfig()
 	    {"conn_absent_ok", "1", nullptr, Refusal::None},
 	    {"neg_conn_without_layout", nullptr, "10", Refusal::BadValue},
 	    {"neg_conn_layout_0", "0", "10", Refusal::BadValue},
-	    {"neg_conn_road", "1", "70", Refusal::BadValue},
-	    {"neg_conn_rail", "1", "07", Refusal::BadValue},
+	    {"conn_ok_7", "1", "77", Refusal::None},   // ticket 5853
+	    {"conn_ok_70", "2", "70", Refusal::None},
+	    {"neg_conn_road", "1", "80", Refusal::BadValue},
+	    {"neg_conn_rail", "1", "08", Refusal::BadValue},
+	    {"neg_conn_road_9", "1", "90", Refusal::BadValue},
 	    {"neg_conn_digit", "1", "0a", Refusal::BadValue},
 	    {"neg_conn_short", "1", "3", Refusal::BadValue},
 	    {"neg_conn_long", "1", "310", Refusal::BadValue},

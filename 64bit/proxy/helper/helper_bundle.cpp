@@ -2,6 +2,8 @@
 // in the installer's third-party notices) is compiled into the helper by proxy/build_proxy.py step 5b.
 #include "helper_bundle.h"
 
+#include "../src/clean_text.h"   // header only, by path (tickets 6029, 6042)
+
 #include "zlib.h"
 
 #include <stdio.h>
@@ -309,13 +311,23 @@ bool ReadCut(const std::wstring& path, size_t wholeMax, size_t head, size_t tail
 	HANDLE h = OpenShared(path, size, err);
 	if (h == INVALID_HANDLE_VALUE) return false;
 	bool ok;
-	if (*size <= (unsigned long long)wholeMax) ok = ReadAt(h, 0, (size_t)*size, out, err);
+	if (*size <= (unsigned long long)wholeMax)
+	{
+		ok = ReadAt(h, 0, (size_t)*size, out, err);
+		CleanText::ToUtf8Bytes(out, CleanText::Utf16Form(*out));
+	}
 	else
 	{
 		std::string hd, tl;
-		ok = ReadAt(h, 0, head, &hd, err) && ReadAt(h, *size - tail, tail, &tl, err);
+		ok = ReadAt(h, 0, head & ~(size_t)1, &hd, err);
+		const int form = CleanText::Utf16Form(hd);
+		const unsigned long long at = *size - tail;
+		ok = ok && ReadAt(h, form ? at & ~1ull : at, tail, &tl, err);
+		const size_t read = hd.size() + tl.size();
 		if (ok)
 		{
+			CleanText::ToUtf8Bytes(&hd, form);
+			CleanText::ToUtf8Bytes(&tl, form);
 			const size_t hn = hd.rfind('\n');
 			if (hn != std::string::npos) hd.erase(hn + 1);
 			const size_t tn = tl.find('\n');
@@ -323,7 +335,7 @@ bool ReadCut(const std::wstring& path, size_t wholeMax, size_t head, size_t tail
 			char mark[256];
 			_snprintf_s(mark, sizeof(mark), _TRUNCATE,
 			            "[... %s: %I64u bytes of this file left out here; the first %u KB and the last %u KB are kept ...]\r\n",
-			            label, (unsigned __int64)(*size - hd.size() - tl.size()), (unsigned)(head / 1024),
+			            label, (unsigned __int64)(*size - (form ? read : hd.size() + tl.size())), (unsigned)(head / 1024),
 			            (unsigned)(tail / 1024));
 			out->reserve(hd.size() + strlen(mark) + tl.size());
 			*out = hd;
@@ -335,6 +347,10 @@ bool ReadCut(const std::wstring& path, size_t wholeMax, size_t head, size_t tail
 	CloseHandle(h);
 	return ok;
 }
+
+// ---- personal data (ticket 6029): the rule and why it is so are in bug-report-bundle.md 5.2a ----
+std::string CleanPersonal(const std::string& s, bool networkLog) { return CleanText::CleanPersonal(s, networkLog); }
+bool NetworkLogName(const std::string& name) { return CleanText::NetworkLogName(name); }
 
 bool ReadWhole(const std::wstring& path, unsigned long long maxBytes, std::string* out, DWORD* err)
 {

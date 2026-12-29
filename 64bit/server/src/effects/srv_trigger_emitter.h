@@ -382,6 +382,15 @@ public:
 	bool requireRouteS() const { return m_requireRouteS; }
 	void pollRouteS();                         // once per frame (and before each record): the answer, the decision
 	bool takeLine(std::string& line);          // the next queued line, false when none
+	// Ticket 5794 (R10): the fights the shell let go since the last call, appended to ids (the section's generation only).
+	// More than the ring holds between two calls: the newest, and one LOUD line for takeLine (the lost ones play to their end).
+	void takeGivenUp(std::vector<uint32_t>& ids);
+	// Ticket 5798 (R11): once per drawn frame: the seconds the fight clock took of it, added to the section's fight time.
+	void fightTime(double step);
+	// Ticket 5819 (R13): milliseconds in which the fights stood behind a leader's screen, added to the section's.
+	void standTime(double ms);
+	// Ticket 5806 (R12): frame frameId was closed without a picture and its records are written. The caller's ids only grow.
+	void unseenFrame(int64_t frameId);
 	uint32_t routeSTaken() const { return m_taken; }   // VPTrigRouteSTaken
 	uint64_t routeSDropped() const { return m_routeSDropped; }
 
@@ -395,6 +404,9 @@ private:
 	uint32_t m_taken = 0;            // VPTRIG_TAKEN_UNDECIDED
 	uint32_t m_seenState = 0;        // the last answer state read (VPTRIG_ROUTES_*)
 	uint64_t m_routeSDropped = 0;
+	double m_fightUs = 0;            // ticket 5798: the fight time published, microseconds (R11)
+	double m_standUs = 0;            // ticket 5819: the standing time published (R13)
+	uint32_t m_givenUpSeen = 0;      // ticket 5794: the reader block's givenUpCount at the last read (R10)
 	std::vector<std::string> m_lines;
 };
 

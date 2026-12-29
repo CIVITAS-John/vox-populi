@@ -21,13 +21,17 @@
 #include "proxy_libref.h"  // ticket 5482: a registered library table crosses as kLLib
 #include "proxy_mapanswer.h"  // ticket 5488: the map's dimensions and structure answered here
 #include "proxy_luacrossing.h"  // ticket 5491: the reply buffer and the release queue of a Lua call
+#include "proxy_lualean.h"  // ticket 5605: the lean crossing's encoder (kRt_LuaCallLean)
 #include "proxy_purity.h"
+#include "proxy_setup_fp.h"  // ticket 5436
 #include "proxy_ui_bridge_rt.h"
 #include "proxy_session.h"  // ticket 0765: the Exe table's GetBuildName
 #include "proxy_uidraw.h"   // ticket 0765: the Exe table's UI draw-list answers
 #include "proxy_resync.h"   // ticket 5125: the Exe table's Force Resync answers
 #include "vp_luaraise.h"  // ticket 4804: kRtE_LuaRaise
 #include "vp64_options.h"  // ticket 5242: [Performance] PlotYieldsOneCrossing
+#include "proxy_live_apply.h"  // ticket 5670: ProxyLiveEntry::LuaSweep
+#include "proxy_name_trim.h"  // ticket 5860
 // Issue 3518: the Lua 5.1 C API is included here, not taken from the DLL's precompiled header. Lua/CvLuaSupport.h
 // included <lua.h>, <lualib.h> and <lauxlib.h> up to Release-5.4.8; on upstream master it no longer does.
 extern "C" {
@@ -128,7 +132,8 @@ struct SRefUd
 
 // Instance token = index + 1 (ticket 5491: appended under the Lua lock, read without it: TokenLookup).
 ProxyLuaCrossing::TokenStore<LuaLock> g_tokens;
-std::map<std::pair<std::string, uint64_t>, uint32_t> g_tokenIndex;  // under the Lua lock
+ProxyLuaCrossing::TokenIndex g_tokenIndex;  // under the Lua lock; ticket 5906: dropped at each map generation's end
+volatile LONG g_tokenDrops = 0, g_tokenDropped = 0;
 
 std::map<std::string, std::vector<uint8_t> > g_typeDesc;  // LuaTypes name -> kRt_LuaDescribeType RETURN
 
@@ -219,11 +224,10 @@ uint32_t MakeERef(lua_State* L, int idx)
 uint32_t TokenFor(const std::string& name, uint64_t ptr)
 {
 	LuaLock l;
-	const std::pair<std::string, uint64_t> k(name, ptr);
-	std::map<std::pair<std::string, uint64_t>, uint32_t>::iterator it = g_tokenIndex.find(k);
-	if (it != g_tokenIndex.end()) return it->second;
+	const uint32_t have = g_tokenIndex.Find(name, ptr);
+	if (have) return have;
 	const uint32_t tok = g_tokens.Append(name, ptr);
-	if (tok) g_tokenIndex[k] = tok;
+	if (tok) g_tokenIndex.Put(name, ptr, tok);
 	return tok;
 }
 
@@ -1121,6 +1125,10 @@ volatile LONG g_nSweeps = 0, g_nSweepValues = 0, g_nSweepStores = 0, g_nSweepHit
 // Entries are valid only in the Lua epoch they were read in (ProxyLocal::LuaNow / LuaKeep), as the mirror's.
 __declspec(thread) vpw::LuaLeanSet t_lean[kSweepFnCount];
 volatile LONG g_nSweepNotLean = 0;  // swept-function calls whose arguments the lean key cannot hold (crossed alone)
+// Ticket 5670: a live switch-on starts every thread's lean cache empty, as at a start: the switch bumps g_sweepGen, and a
+// thread whose t_leanGen differs empties its t_lean at its next swept call (each thread clears only its own).
+volatile LONG g_sweepGen = 0;
+__declspec(thread) LONG t_leanGen = 0;
 
 // Ticket 5488 (proxy_mapanswer.h): the map's dimensions and structure answered here while the generation holds; one
 // cache per thread that asks them, made on its first such call (freed with the thread's other proxy state at exit).
@@ -1520,6 +1528,12 @@ int SweepCall(lua_State* L, uint32_t id, int firstArg, int nargs, uint32_t slot,
 int SweptCall(lua_State* L, uint32_t id, int firstArg, int nargs, uint32_t slot, uint32_t tok, uint32_t skey,
               uint32_t bit, int mode)
 {
+	if (t_leanGen != g_sweepGen)
+	{
+		// ticket 5670: switched on again live since this thread's last swept call: its cache starts empty
+		memset(t_lean, 0, sizeof(t_lean));
+		t_leanGen = g_sweepGen;
+	}
 	InterlockedIncrement(&g_fnCand[id]);
 	SweepNote(slot, bit);
 	long now = 0;
@@ -1646,14 +1660,116 @@ int MapAnswer(lua_State* L, uint32_t id, int firstArg, int nargs, ProxyMapAnswer
 	return PushReplyBytes(L, val, len);
 }
 
-// Ticket 5488: keeps a crossed call's reply when the generation it was asked in still holds.
-void MapKeep(const ProxyMapAnswer::Key& k, uint32_t gen, const ProxyLuaCrossing::ReplyBuf& reply)
+// Ticket 5488: keeps a crossed call's reply (its general RETURN bytes) when the generation it was asked in still holds.
+void MapKeepBytes(const ProxyMapAnswer::Key& k, uint32_t gen, const uint8_t* data, uint32_t size)
 {
 	using namespace ProxyMapAnswer;
 	uint32_t now = 0;
 	if (!t_cache || !Usable(g_gen, t_mine, &now) || now != gen) return;
-	if (t_cache->Put(k, gen, reply.data(), reply.size()))
+	if (t_cache->Put(k, gen, data, size))
 		InterlockedIncrement(&g_mapCounts.stores);
+}
+
+void MapKeep(const ProxyMapAnswer::Key& k, uint32_t gen, const ProxyLuaCrossing::ReplyBuf& reply)
+{
+	MapKeepBytes(k, gen, reply.data(), reply.size());
+}
+
+// ============================================================================================ the lean crossing (5605)
+// Ticket 5605 (fork #90; research/03-dll-engine-boundary/ipc-design-and-measurements.md 8.7), [Performance]
+// LeanLuaCrossing: a DLL Lua call whose arguments fit (proxy_lualean.h EncodeArgs: at most 4, each nil, a boolean, a
+// number or an instance of a listed type) crosses as kRt_LuaCallLean, a fixed record without the value codec
+// (proxy/include/vp_lualean.h). The answer, the error text, the result count and the Lua stack the DLL sees are the
+// general crossing's; a call that does not fit takes the general path unchanged, before anything is sent.
+volatile LONG g_leanState = -1;  // -1 not read yet, 0 off, 1 on ([Performance] LeanLuaCrossing, read once)
+volatile LONG g_nLeanCalls = 0, g_nLeanScalar = 0, g_nLeanGeneral = 0, g_nLeanFailed = 0, g_nLeanMalformed = 0;
+volatile LONG g_nLeanNoChannel = 0, g_nLeanMapKept = 0;
+volatile LONG g_nLeanRefused[ProxyLuaLean::kRefusalCount];
+char kKeyInstName;  // registry key: the string "__instance" (ProxyLuaLean::AnchorInstanceKey), per global state
+
+bool LeanOn()
+{
+	LONG s = g_leanState;
+	if (s < 0)
+	{
+		s = ProxyRtInt::ProxyOptions().LeanLuaCrossing() ? 1 : 0;
+		if (InterlockedCompareExchange(&g_leanState, s, -1) == -1)
+			Log("Lua: [Performance] LeanLuaCrossing = %ld: %s (ticket 5605)", s,
+			    s ? "a DLL Lua call whose arguments fit crosses as kRt_LuaCallLean" : "every DLL Lua call crosses as kRt_LuaCall");
+		s = g_leanState;
+	}
+	return s == 1;
+}
+
+bool LeanMasterAt(lua_State* L, int idx, uint32_t* tok) { return MasterInstanceAt(L, idx, tok); }
+bool LeanToken(uint32_t tok, uint32_t* leanType, uint64_t* ptr) { return g_tokens.LookupLean(tok, *leanType, *ptr); }
+const ProxyLuaLean::Env g_leanEnv = {&kKeyInstName, LeanMasterAt, LeanToken};
+
+const int kLeanGeneral = -3;  // LeanCall: the call does not go lean; nothing was sent, the general path runs
+
+// One lean crossing of DLL function id with the arguments L[firstArg ..]. Returns the number of results pushed, -1 with
+// an error message on the top (as LuaCallImpl), or kLeanGeneral. pureListed: g_fnPure[id] with local answers on (no
+// epoch work at all, KB 8.7 "Purity and epochs"). mapKey: a map answer's miss that may be kept (5488), else NULL.
+int LeanCall(lua_State* L, uint32_t id, int firstArg, int nargs, bool pureListed, const ProxyMapAnswer::Key* mapKey,
+             uint32_t mapGen)
+{
+	vpipc::Channel* ch = ProxyRtInt::LeanChannel();
+	if (!ch)
+	{
+		InterlockedIncrement(&g_nLeanNoChannel);
+		return kLeanGeneral;
+	}
+	vpll::Slot s[vpll::kMaxSlots];
+	const ProxyLuaLean::Refusal why = ProxyLuaLean::EncodeArgs(L, firstArg, nargs, g_leanEnv, s);
+	if (why != ProxyLuaLean::kFits)
+	{
+		InterlockedIncrement(&g_nLeanRefused[why]);
+		return kLeanGeneral;
+	}
+	FlushReleases(CurrentChannelIndex());
+	const uint32_t word = vpll::MakeWord((uint32_t)nargs, PhaseWord());
+	vpipc::Reader r;
+	if (!ProxyRtInt::LuaCallLean(*ch, id, word, s, (uint32_t)nargs, pureListed, r))
+	{
+		InterlockedIncrement(&g_nLeanFailed);
+		lua_pushstring(L, "vpproxy: the call into the 64-bit DLL failed (see vpproxy.log)");
+		return -1;
+	}
+	InterlockedIncrement(&g_nLeanCalls);
+	// The RETURN is read in place: valid until this thread's next send on the channel. A scalar is pushed at once
+	// (nothing crosses); a general reply is copied first, as its decoding may cross (an instance type described).
+	uint32_t kind = 0, genN = 0;
+	double d = 0;
+	const uint8_t* gen = NULL;
+	if (!r.ok() || !vpll::GetReply(r.cursor(), r.remaining(), kind, d, gen, genN))
+	{
+		if (InterlockedIncrement(&g_nLeanMalformed) <= 5)
+			LogErrPublic("Lua: LOUD: a malformed kRt_LuaCallLean RETURN (%u bytes, kind %u) for %s: the call fails as a "
+			             "failed call does (ticket 5605)", r.ok() ? r.remaining() : 0u, r.ok() && r.remaining() >= 4 ? kind : 0u,
+			             g_fnName[id].c_str());
+		lua_pushstring(L, "vpproxy: the call into the 64-bit DLL failed (see vpproxy.log)");
+		return -1;
+	}
+	if (kind != vpll::kRpGeneral)
+	{
+		InterlockedIncrement(&g_nLeanScalar);
+		if (mapKey)
+		{
+			uint8_t b[ProxyLuaLean::kGeneralScalarMax];
+			MapKeepBytes(*mapKey, mapGen, b, ProxyLuaLean::ScalarAsGeneral(kind, d, b));
+			InterlockedIncrement(&g_nLeanMapKept);
+		}
+		return ProxyLuaLean::PushScalar(L, kind, d);
+	}
+	InterlockedIncrement(&g_nLeanGeneral);
+	ProxyLuaCrossing::ReplyBuf reply;
+	reply.Assign(gen, genN);
+	if (mapKey)
+	{
+		MapKeep(*mapKey, mapGen, reply);
+		InterlockedIncrement(&g_nLeanMapKept);
+	}
+	return PushReply(L, reply);
 }
 
 // kRt_LuaCall with the arguments L[firstArg..top], or its answer from the UI-Lua mirror. Returns the number of
@@ -1684,6 +1800,15 @@ int LuaCallImpl(lua_State* L, uint32_t tag, uint32_t id, uint32_t ltype, int fir
 		if (LeanKeyOf(L, firstArg, nargs, s, tok, skey, bit))
 			return SweptCall(L, id, firstArg, nargs, s, tok, skey, bit, mode);
 		InterlockedIncrement(&g_nSweepNotLean);
+	}
+	// Ticket 5605: the lean crossing, with [Performance] LeanLuaCrossing = 1, for a DLL function (kLCFunc) whose
+	// arguments fit, unless the UI-Lua mirror answers its calls (mode 2, lua_mirror=1: a pure-listed call keeps the
+	// mirror's path below). In shadow mode a pure-listed lean call skips the would-hit count of the mirror's key, which
+	// only counts. A call that does not fit goes on below, unchanged.
+	if (tag == vpw::kLCFunc && id < kFnMax && LeanOn() && !(mode == 2 && g_fnPure[id]))
+	{
+		const int r = LeanCall(L, id, firstArg, nargs, pureFn, mapKeep ? &mapKey : NULL, mapGen);
+		if (r != kLeanGeneral) return r;
 	}
 	// Ticket 5242 (F2b): in shadow mode (lua_mirror=0, the product) the UI-Lua mirror's key, lookup and fill only count
 	// would-hits; they cost about as much as a crossing (research/08-performance/yield-icons-scroll.md 10-11). So they
@@ -2126,6 +2251,8 @@ void MakePostCalls(lua_State* L, int idx)
 int ProxyLua_InertImage(lua_State* L)
 {
 	ProxyLuaExec::InertCounts* c = static_cast<ProxyLuaExec::InertCounts*>(lua_touserdata(L, 1));
+	char cut[520];
+	if (ProxyNameTrim::UntoldCut(L, cut, sizeof(cut))) Log("%s", cut);   // ticket 5860: a read; its Lua functions stay
 	void* const metaKeys[] = {&kKeySRefMt, &kKeySRefGcMt};
 	// Ticket 5348: the UID-form type tables (kKeyUidTypes) are the __index of master-type metatables, so they lose their
 	// functions with those; their registry entry goes too.
@@ -2297,6 +2424,55 @@ int ExeTryUsage(lua_State* L)
 	lua_pushinteger(L, (lua_Integer)cap);
 	lua_setfield(L, -2, "capacity");
 	return 2;
+}
+
+// Ticket 5436: the global table VP64Setup, for the patch's staging-room script (ticket 5437; proxy_setup_fp.h). It exists only
+// while the patch is on. Every text from another player goes only through ProxySetupFp::Compare.
+int SetupStart(lua_State* L)  // VP64Setup.Start(): a staging room opened; true when a walk began
+{
+	lua_pushboolean(L, ProxyRtInt::SetupFpBegin());
+	return 1;
+}
+int SetupLine(lua_State* L)  // VP64Setup.Line(): this machine's line, or nil and "pending"
+{
+	std::string line;
+	if (ProxySetupFp::Line(&line))
+	{
+		lua_pushlstring(L, line.data(), line.size());
+		return 1;
+	}
+	lua_pushnil(L);
+	lua_pushstring(L, "pending");
+	return 2;
+}
+int SetupCompare(lua_State* L)  // VP64Setup.Compare(slot, text): the verdict's word, EXE differs, timing options differ
+{
+	size_t n = 0;
+	const char* text = lua_type(L, 2) == LUA_TSTRING ? lua_tolstring(L, 2, &n) : "";
+	ProxySetupFp::Result r;
+	if (!ProxySetupFp::CompareLine(std::string(text, n), &r))
+	{
+		lua_pushnil(L);
+		lua_pushstring(L, "pending");
+		return 2;
+	}
+	if (r.verdict != ProxySetupFp::kNoLine)
+		Log("%s", ProxySetupFp::PeerLine(lua_isnumber(L, 1) ? (int)lua_tointeger(L, 1) : -1, r).c_str());
+	lua_pushstring(L, ProxySetupFp::VerdictWord(r.verdict));
+	lua_pushboolean(L, r.exeDiffers);
+	lua_pushboolean(L, r.timingDiffers);
+	return 3;
+}
+void AddSetupTable(lua_State* L)
+{
+	lua_createtable(L, 0, 3);
+	lua_pushcfunction(L, SetupStart);
+	lua_setfield(L, -2, "Start");
+	lua_pushcfunction(L, SetupLine);
+	lua_setfield(L, -2, "Line");
+	lua_pushcfunction(L, SetupCompare);
+	lua_setfield(L, -2, "Compare");
+	lua_setfield(L, LUA_GLOBALSINDEX, "VP64Setup");
 }
 
 // Replaces the functions of the Exe table the DLL registered in L (nothing when there is none): upstream's 11 names.
@@ -2509,6 +2685,7 @@ void ProxyHook_ICvScriptSystemUtility1_RegisterScriptLibraries(Proxy_ICvScriptSy
 		if (ProxyRtInt::ThreadChannel(chan) && chan == vpipc::kChannelUi)
 			InterlockedExchange(&g_exeUiThread, (LONG)GetCurrentThreadId());
 		ReplaceExeTable(L);
+		AddSetupTable(L);  // ticket 5436
 	}
 	// Issue 0178: the Lua bridge reads its switches here and learns the main thread (vpproxy.ini ui_bridge=1; nothing
 	// otherwise); it installs later, from FuncThunk, into the in-game context (proxy_ui_bridge.h).
@@ -2943,7 +3120,63 @@ bool LuaServe(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::C
 	default: return ProxyDbServe(method, args, ret, ch);  // kRtE_Db* (proxy_db.cpp)
 	}
 }
+
+// Ticket 5906: at a map generation's end (ProxyLocal::PlotGenAfter, outside g_cs) the token index gives its nodes back
+// (ProxyLuaCrossing::TokenIndex); the tokens themselves stay in g_tokens.
+void LuaTokenIndexDrop(long gen)
+{
+	size_t n = 0, store = 0;
+	{
+		LuaLock l;
+		n = g_tokenIndex.Drop();
+		store = g_tokens.Count();
+	}
+	if (!n) return;
+	const LONG k = InterlockedIncrement(&g_tokenDrops);
+	const LONG all = InterlockedExchangeAdd(&g_tokenDropped, (LONG)n) + (LONG)n;
+	if (k <= 50)
+		Log("lua: token index (ticket 5906): map generation %ld ended: %ld index entries given back (%ld since the start); "
+		    "tokens in the store %ld", gen, (long)n, (long)all, (long)store);
+}
 }  // namespace ProxyRtInt
+
+// Ticket 5670 (proxy_live_apply.h): [Performance] PlotYieldsOneCrossing changed live. g_sweepState is read at each swept
+// call (SweepOn), on whatever thread runs UI Lua: one interlocked store switches it from that thread's next call. On: as at
+// a start, the values seen are forgotten and every thread's lean cache starts empty (g_sweepGen); the first plot's calls
+// then teach the set again. Off: every call crosses alone from its next call (the caches are no longer read). A sweep that
+// failed in this process (SweepFailed: its LOUD line) keeps the sweeps off until the next start.
+int ProxyLiveEntry::LuaSweep(int on, char* text, size_t cap)
+{
+	if (!on)
+	{
+		InterlockedExchange(&g_sweepState, 0);
+		_snprintf_s(text, cap, _TRUNCATE, "the swept functions (Plot.CalculateYield) cross alone from their next call; "
+		            "kRt_LuaSweep %ld so far", (long)g_nSweeps);
+		return ProxyLive::kApplied;
+	}
+	if (g_nSweepFails > 0)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "a kRt_LuaSweep failed in this process (%ld failures, the LOUD line of ticket "
+		            "5242): the sweeps stay off", (long)g_nSweepFails);
+		return ProxyLive::kRefused;
+	}
+	for (uint32_t i = 0; i < kSweepFnCount; ++i)
+	{
+		InterlockedExchange(&g_sweepLo[i], 0);
+		InterlockedExchange(&g_sweepHi[i], 0);
+	}
+	const LONG gen = InterlockedIncrement(&g_sweepGen);
+	InterlockedExchange(&g_sweepState, 1);
+	_snprintf_s(text, cap, _TRUNCATE, "the swept functions (Plot.CalculateYield) sweep from their next call, from an empty "
+	            "lean cache on every thread (generation %ld) and no value seen, as at a start", (long)gen);
+	return ProxyLive::kApplied;
+}
+
+// Ticket 5936 (proxy_live_apply.h), for the options menu.
+bool ProxyLiveEntry::LuaSweepGivenUp()
+{
+	return g_nSweepFails > 0;
+}
 
 // Issue 2805: per-function lines of the UI-Lua mirror (ProxyLocal::Report: every snapshot and the shutdown): the 20
 // pure-listed functions with the most candidate calls (pure-listed, simple arguments), with hits (lua_mirror=1) or
@@ -2969,6 +3202,21 @@ void ProxyLuaMirrorReport()
 	    "engine call in flight %ld; local_verify checked %ld, mismatches %ld; generation %ld",
 	    g_mapCounts.hits, g_mapCounts.stores, g_mapCounts.misses, g_mapCounts.noKey, g_mapCounts.unusable,
 	    g_mapCounts.verified, g_mapCounts.mismatches, ProxyMapAnswer::g_gen.gen);
+	{
+		char refused[600] = "";  // ticket 5605: why calls did not go lean, by reason
+		size_t at = 0;
+		for (int i = 1; i < ProxyLuaLean::kRefusalCount && at < sizeof(refused); ++i)
+		{
+			const int w = _snprintf_s(refused + at, sizeof(refused) - at, _TRUNCATE, "%s%s %ld", at ? ", " : "",
+			                          ProxyLuaLean::RefusalName(i), g_nLeanRefused[i]);
+			if (w < 0) break;
+			at += (size_t)w;
+		}
+		Log("local: lean crossing (ticket 5605, LeanLuaCrossing %s): kRt_LuaCallLean %ld (scalar replies %ld, general %ld; "
+		    "map answers kept %ld), failed %ld, malformed replies %ld; general path: no decided channel %ld, %s",
+		    g_leanState == 1 ? "on" : (g_leanState == 0 ? "off" : "not read"), g_nLeanCalls, g_nLeanScalar, g_nLeanGeneral,
+		    g_nLeanMapKept, g_nLeanFailed, g_nLeanMalformed, g_nLeanNoChannel, refused);
+	}
 	Log("local: Lua bridge (issue 0313): DLL functions of server-side userdata from the per-stub cache %ld (filled %ld); "
 	    "pure-listed calls with server-side userdata arguments crossed without moving the epoch %ld",
 	    g_nMethodHits, g_nMethodFills, g_nPureStubCalls);

@@ -252,13 +252,18 @@ int main(int argc, char** argv)
 	      KindOfName("Map.Rand") == kNone && KindOfName("Plot.GetTerrainType") == kNone &&
 	      KindOfName("Map.GetPlotXY") == kNone && KindOfName(NULL) == kNone && KindOfName("") == kNone);
 	Check("the Lua methods are vp_wire.h's", kRtLuaCall == vpw::kRt_LuaCall && kRtLuaSweep == vpw::kRt_LuaSweep &&
-	      kRtLuaRelease == vpw::kRt_LuaRelease && kRtLuaDescribeType == vpw::kRt_LuaDescribeType);
+	      kRtLuaRelease == vpw::kRt_LuaRelease && kRtLuaDescribeType == vpw::kRt_LuaDescribeType &&
+	      kRtLuaCallLean == vpw::kRt_LuaCallLean);  // ticket 5605
+	Check("IsLuaMethod: kRt_LuaCallLean (5605) is a Lua method, the next id (0xFFF00017) is not",
+	      IsLuaMethod(vpw::kRt_LuaCallLean) && !IsLuaMethod(0xFFF00017u));
 	{
 		Gen g = {5, 0};
 		LONG mine = 0;
 		EngineCall(g, mine, vpw::kRt_LuaCall, true);
 		EngineCall(g, mine, vpw::kRt_LuaSweep, false);
-		Check("a Lua call (kRt_LuaCall, kRt_LuaSweep) moves neither the generation nor the in-flight count",
+		EngineCall(g, mine, vpw::kRt_LuaCallLean, true);   // ticket 5605
+		EngineCall(g, mine, vpw::kRt_LuaCallLean, false);
+		Check("a Lua call (kRt_LuaCall, kRt_LuaSweep, kRt_LuaCallLean) moves neither the generation nor the in-flight count",
 		      g.gen == 5 && g.inflight == 0 && mine == 0);
 		EngineCall(g, mine, 0x00010001u, true);
 		const LONG g1 = g.gen;

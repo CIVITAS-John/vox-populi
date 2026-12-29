@@ -241,6 +241,8 @@ void FarmFieldsProducer::setWorld(const float worldRect[4], uint32_t loadSeq)
 			m_facts.eraOfPlayer[i] = -1;
 		m_facts.owner.clear();
 		m_fieldsMadeDamaged.clear();   // ticket 0891: a load makes every farm's fields afresh, with the state it has then
+		m_held = false;                // ticket 5919: the new field decides afresh whether its table fits (readTable below)
+		m_fieldHadTable = false;
 		newBuildingList(std::vector<cff::FarmBuilding>());
 		m_buildingsDue = false;
 		publishPoints();   // ticket 0657: PRODUCING for the new load (the guard holds its farm ends until DONE)
@@ -256,6 +258,14 @@ void FarmFieldsProducer::setWorld(const float worldRect[4], uint32_t loadSeq)
 	m_dirty = true;
 	if(newLoad)
 		readTable("a new load");
+}
+
+void FarmFieldsProducer::setFieldMargin(uint32_t marginLeft)
+{
+	if(m_in.marginLeft == marginLeft)
+		return;
+	m_in.marginLeft = marginLeft;   // ticket 5850 (a restored input too: the field is the same map's)
+	m_dirty = true;
 }
 
 void FarmFieldsProducer::setCutFrame(float ox, float oy)
@@ -305,6 +315,12 @@ bool FarmFieldsProducer::readTable(const char* why)
 	}
 	if(m_haveTable && !m_haveCoastCls)
 		takeCoastClasses();
+	if(m_haveTable && holdForField())
+	{   // ticket 5919: a new load's table ahead of its field; its farms wait for that field (setWorld)
+		m_buildingsDue = true;   // the dropped production's buildings go too (the list of this load becomes empty)
+		RLog("farmfields: plot table read (%s): %ux%u generation %u, held for its field", why, m_w, m_h, m_tableGen);
+		return false;
+	}
 	const bool changed = farmsFromRecords();
 	m_dirty = changed || m_dirty;
 	// ticket 0653: the owners may have changed (a plot's owner is not in the farm list); the players' eras with the table
@@ -333,10 +349,68 @@ bool FarmFieldsProducer::pillageAtOnce() const
 	return s_on == 1;
 }
 
+bool FarmFieldsProducer::fieldGrid(uint32_t& gridW, uint32_t& gridH, bool& wrapX) const
+{
+	// the scene's world rectangle is (0, 0, samplesX - 1, samplesY - 1) with samples = 64 x the grid's plots
+	if(!m_haveWorld)
+		return false;
+	const float* w = m_in.worldRect;
+	if(!(w[0] == 0.0f && w[1] == 0.0f && w[2] >= 63.0f && w[3] >= 63.0f && w[2] < 16777216.0f && w[3] < 16777216.0f))
+		return false;   // NaN, an offset or a huge rectangle: not a scene field
+	const uint32_t sx = (uint32_t)w[2] + 1u, sy = (uint32_t)w[3] + 1u;
+	if((float)(sx - 1u) != w[2] || (float)(sy - 1u) != w[3] || sx % 64u || sy % 64u)
+		return false;   // not whole plots
+	gridW = sx / 64u;
+	gridH = sy / 64u;
+	wrapX = m_in.marginLeft == 0;   // setFieldMargin: c5r::heightfield::marginLeft(wrapX), 2 when the map does not wrap
+	return true;
+}
+
+bool FarmFieldsProducer::holdForField()
+{
+	uint32_t gw = 0, gh = 0;
+	bool wrap = false;
+	const bool known = !m_frozen && m_haveTable && fieldGrid(gw, gh, wrap);
+	const bool fits = known && c5r::heightfield::gridFitsMap(gw, gh, wrap, m_w, m_h);
+	if(fits)
+		m_fieldHadTable = true;
+	const bool hold = known && !fits && m_fieldHadTable;
+	if(hold)
+	{
+		tablesHeld++;
+		size_t dropped = 0;
+		if(!m_held)
+		{   // the last load's farms go now: no tap set of the new map is joined with them, and none is laid out from this table
+			dropped = m_prod.decals().decals.size();
+			m_prod.newLoad();
+			m_in.plots.clear();
+			m_fieldsMadeDamaged.clear();
+		}
+		if(!m_heldSaid || m_heldTableGen != m_tableGen || m_heldW != m_w || m_heldH != m_h || m_heldLoadSeq != m_loadSeq)
+			RNote("farmfields: the plot table (%ux%u, generation %u) is not of the field's map (grid %ux%u, wrap %d, load %u): a new load's "
+			      "table ahead of its field; its farms wait for that field%s (ticket 5919)",
+			      m_w, m_h, m_tableGen, gw, gh, wrap ? 1 : 0, m_loadSeq,
+			      m_held ? "" : dropped ? ", the last load's farm decals are dropped" : "");
+		m_heldSaid = true;
+		m_heldTableGen = m_tableGen;
+		m_heldW = m_w;
+		m_heldH = m_h;
+		m_heldLoadSeq = m_loadSeq;
+	}
+	else if(m_held)
+	{   // the table is of the field's map again (a load broken off): its farms are laid out on this field
+		m_dirty = true;
+		RNote("farmfields: the plot table (%ux%u, generation %u) is of the field's map again (load %u): its farms are laid out (ticket 5919)",
+		      m_w, m_h, m_tableGen, m_loadSeq);
+	}
+	m_held = hold;
+	return hold;
+}
+
 bool FarmFieldsProducer::farmsFromRecords()
 {
-	if(m_frozen)
-		return false;   // the recorded farms stand
+	if(m_frozen || m_held)
+		return false;   // the recorded farms stand; ticket 5919: a held table's farms wait for its field
 	std::vector<cff::FarmPlot> now;
 	if(m_haveTable)
 		FarmPlotsFromTable(m_rec, m_w, m_h, m_farmId, m_opt.revealedOnly, now, m_wheatId);
@@ -449,7 +523,7 @@ bool FarmFieldsProducer::refresh()
 	bool changed = takeResult();
 	if(m_buildingsDue)
 		rebuildBuildings();   // ticket 0653: in the same step as the fields put in force
-	if(!m_dirty || !m_haveWorld || !m_haveTypes || !m_haveTable)
+	if(!m_dirty || !m_haveWorld || !m_haveTypes || !m_haveTable || m_held)   // 5919: a held table waits (m_dirty stays)
 		return changed;
 	if(m_farmId < 0 && m_in.plots.empty() && m_prod.decals().empty())
 	{
@@ -535,9 +609,12 @@ bool FarmFieldsProducer::restoreSpanInput(const std::string& text, std::string& 
 	if(!st.ok())
 		return why = st.str(), false;
 	const cff::FarmTypes types = m_in.types;   // farm_types.xml stays the install's
+	const uint32_t marginLeft = m_in.marginLeft;   // ticket 5850: the field's (setFieldMargin), not in the span text
 	m_in = in;
 	m_in.types = types;
+	m_in.marginLeft = marginLeft;
 	m_frozen = true;
+	m_held = false;   // ticket 5919: the recorded input reads no table
 	m_opt.useFeedIds = false;
 	m_farmId = farm;
 	m_wheatId = wheat;
@@ -663,9 +740,9 @@ bool FarmFieldsProducer::takeResult()
 	}
 	if(!r)
 		return false;
-	if(r->loadSeq != m_loadSeq)
+	if(r->loadSeq != m_loadSeq || m_held)
 	{
-		staleResults++;   // made for an earlier load
+		staleResults++;   // made for an earlier load; ticket 5919: or for this field before a table held for the next one
 		return false;
 	}
 	lastProduceMs = r->ms;
@@ -734,7 +811,7 @@ bool FarmFieldsProducer::settle(double ms)
 	{
 		{
 			std::unique_lock<std::mutex> lk(m_mx);
-			if(!m_job && !m_typesSrc && !m_working && (m_result || m_typesRes || !m_dirty))
+			if(!m_job && !m_typesSrc && !m_working && (m_result || m_typesRes || !m_dirty || m_held))   // 5919: held = nothing to make
 				break;
 			m_cv.wait_for(lk, std::chrono::milliseconds(20));
 		}

@@ -111,6 +111,27 @@ static bool ParseBool(const std::string& v, bool& out)
 	return false;
 }
 
+// Ticket 5494: vp_modinfo='s value: "-" or SHA-256s (64 hex digits each, any case) separated by commas.
+static bool IsModinfoList(const std::string& v)
+{
+	if (v == "-") return true;
+	if (v.empty()) return false;
+	size_t n = 0;
+	for (size_t i = 0; i <= v.size(); ++i)
+	{
+		if (i == v.size() || v[i] == ',')
+		{
+			if (n != 64) return false;
+			n = 0;
+		}
+		else if (isxdigit((unsigned char)v[i]))
+			++n;
+		else
+			return false;
+	}
+	return true;
+}
+
 void ParseSettings(const std::string& text, bool found, const std::string& iniPath, const std::string& proxyDir,
                    const std::string& exeDir, Settings& s)
 {
@@ -251,6 +272,13 @@ void ParseSettings(const std::string& text, bool found, const std::string& iniPa
 				// Issue 0178: the bridge's test table VP64UiBridgeTest and UnitMoving records (tests only).
 				if (ParseBool(v, b)) s.uiBridgeTest = b;
 				else s.problems += "ini: ui_bridge_test must be 0 or 1 (kept 0)\n";
+			}
+			else if (k == "vp_release") s.vpRelease = v;  // ticket 5494: the installer's reference (build_installer.py)
+			else if (k == "vp_modinfo")
+			{
+				// ticket 5494: the release's .modinfo SHA-256s ("-": the version table has none)
+				if (IsModinfoList(v)) s.vpModinfo = v;
+				else s.problems += "ini: vp_modinfo must be - or SHA-256s separated by commas (ignored)\n";
 			}
 			else if (k == "handin") {}  // issues 3520/3521 (D122): the popup helper's hand-in line; not the proxy's
 			else if (k == "leader_scenes") {}  // ticket 0381: read and checked by proxy_leaderscene.cpp (DecideMode)
@@ -1177,14 +1205,14 @@ std::string WireMismatchText(uint32_t mine, uint32_t theirs)
 	if (theirs == 0)
 		_snprintf_s(sz, sizeof(sz), _TRUNCATE,
 		            "wire protocol mismatch: the patch's proxy (CvGameCore_Expansion2.dll in the game's folder) speaks "
-		            "wire protocol %u, the patch's server (VP64\\server.exe) sends no wire protocol number (it is older "
+		            "wire protocol %u, the patch's server (VP64\\VP64Server.exe) sends no wire protocol number (it is older "
 		            "than this check). The two files come from different VP64 versions (a partial update, a copied file "
 		            "or a mixed set). Run the VP64 patch installer again.",
 		            mine);
 	else
 		_snprintf_s(sz, sizeof(sz), _TRUNCATE,
 		            "wire protocol mismatch: the patch's proxy (CvGameCore_Expansion2.dll in the game's folder) speaks "
-		            "wire protocol %u, the patch's server (VP64\\server.exe) speaks wire protocol %u. The two files come "
+		            "wire protocol %u, the patch's server (VP64\\VP64Server.exe) speaks wire protocol %u. The two files come "
 		            "from different VP64 versions (a partial update, a copied file or a mixed set). Run the VP64 patch "
 		            "installer again.",
 		            mine, theirs);

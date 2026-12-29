@@ -331,7 +331,9 @@ no `/fsanitize=address` run (the bridge's codec has no unit harness; hutest runs
    records ever pushed to Lua, and exempt the name from #13395's deferral (12.5).*
 4. **Proxy tokens**: one token per (type, UID) ever pushed to Lua, never freed (as for master's pointers, but a UID is
    never reused, so the table grows with every unit, city or deal a script ever saw): measure on a long game (H save,
-   hundreds of turns) and free tokens of released UIDs if it matters.
+   hundreds of turns) and free tokens of released UIDs if it matters. *2026-12-21, ticket 5906: the token index (`TokenFor`'s map, one 72-byte node per token) now gives its nodes back at
+   each map generation's end (a load or new game; `ProxyLuaCrossing::TokenIndex`); the store's 40-byte entries (163,844-byte chunks)
+   still stay. Measured per load on fork 114's save: `upstream-13810-terrain-memory.md` 9.5.3.*
 5. **Contract D** (`ICvScriptSystemUtility1::Push/Get*Instance`) with UID instances goes through the same
    `EncodeMaster`/`DecodeUid`, but the fake DLL's contract-D City is master's 0314 form: covered by the live legs only.
 6. **The EXE's copy of the registration globals into contexts**: the one-table identity holds per global state; if the

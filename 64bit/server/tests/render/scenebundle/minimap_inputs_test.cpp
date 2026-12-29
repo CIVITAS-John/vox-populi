@@ -883,6 +883,153 @@ static void TestGridFromCamera()
 	printf("grid from camera: done\n");
 }
 
+// Ticket 5922: a map that does not wrap. The EXE's grid is (W + 4) x (H + 4) there (fog-of-war.md 15.2) and stock's minimap
+// takes that grid's world size (minimap-server.md 4.11: read from the grid record at the game's start [C]; the EXE's
+// paddingX 0 on the owner's 32 x 20 map fits 36 x 24 and not 32 x 24 [L]). Before the ticket the grid was refused and the
+// defaults' 64 W taken.
+// Where a plot's centre stands is asked of the EXE alone (2026-12-22, after the live run whose camera frame and rivers stood 32
+// units left of stock's: until then this case built its own 160 and agreed with the fault). The grid block is the one logged on the
+// 32 x 20 map (composite log, "grid constants read", EXE 4390913): samples 2304 x 1536, sx 1.0, sy 0.866, ox 1152.000, oy 665.088,
+// hex-to-world (63.9986 0.0009 / 32.0000 64.0019 / 127.9986 128.0047). The x translation is 128 and not 32 + 2 x 64. The other two
+// sizes take the same matrix: the EXE's translation on such a map does not depend on its size (4.11 [C]).
+static void TestGridNotWrapping()
+{
+	auto camFor = [](int w, int h, bool wrap) {
+		VPShellCamera c;
+		memset(&c, 0, sizeof(c));
+		const int gw = w + (wrap ? 0 : 4);
+		c.gridValid = 1;
+		c.wrapX = wrap ? 1 : 0;
+		c.sx = 1.0f;
+		c.sy = 0.866f;
+		c.samplesX = 64u * (uint32_t)gw;
+		c.samplesY = 64u * (uint32_t)(h + 4);
+		c.ox = (float)c.samplesX * c.sx / 2.0f;
+		c.oy = (float)c.samplesY * c.sy / 2.0f;
+		c.h2w[0] = 63.9986f;
+		c.h2w[1] = 0.0009f;
+		c.h2w[4] = 32.0f;
+		c.h2w[5] = 64.0019f;
+		c.h2w[12] = wrap ? 32.0007f : 127.9986f;
+		c.h2w[13] = wrap ? 128.0033f : 128.0047f;
+		return c;
+	};
+	// a plot's world centre by the EXE's own matrix, scale and offsets
+	auto exeCentre = [](const VPShellCamera& c, int col, int row) {
+		const float q = (float)(col - (row >> 1)), r = (float)row;
+		mm::Vec2 v;
+		v.x = (q * c.h2w[0] + r * c.h2w[4] + c.h2w[12]) * c.sx - c.ox;
+		v.y = (q * c.h2w[1] + r * c.h2w[5] + c.h2w[13]) * c.sy - c.oy;
+		return v;
+	};
+	{
+		const VPShellCamera c = camFor(32, 20, false);
+		CHECK(c.samplesX == 2304 && c.samplesY == 1536 && c.ox == 1152.0f && fabsf(c.oy - 665.088f) < 0.001f, "the block is not the logged one");
+		// the camera agrees with the matrix [L, both jobs' camera logs]: looking at plot (16, 0) it stands over x 0.0, at (16, 19) over 31.96
+		const float x0 = exeCentre(c, 16, 0).x, x19 = exeCentre(c, 16, 19).x;
+		CHECK(fabsf(x0 - 0.0f) < 0.05f && fabsf(x19 - 31.96f) < 0.05f, "the matrix against the camera: %.3f, %.3f", x0, x19);
+	}
+	auto stockDrawn = [](int gw, int gh) {   // 2.1: the grid's aspect against the panel's, truncated
+		const float aspect = (64.0f * gw) / (64.0f * gh * 0.866f);
+		return aspect >= 320.0f / 190.0f ? 320 : (int)(190.0f * aspect);
+	};
+	// 32 x 20: the owner's Boreal Duel (5850: field 36 x 24, 2304 x 1536 samples); 84 x 52 and 85 x 68: InlandSea.lua and
+	// Europe.lua (5093: grids 88 x 56, 89 x 72). drawn, pad: stock's by 2.1's rule on the grid's own aspect
+	struct Case { int w, h, drawn, pad; };
+	const Case cases[] = {{32, 20, 320, 0}, {84, 52, 320, 0}, {85, 68, 271, 24}};
+	for(const Case& k : cases)
+	{
+		const VPShellCamera c = camFor(k.w, k.h, false);
+		mm::MapInfo m;
+		m.wrapX = false;
+		srvrender::MinimapFillMap(&c, k.w, k.h, &m);
+		CHECK(m.width == k.w && m.height == k.h && !m.wrapX && m.gridWorldW == 64.0f * (k.w + 4) &&
+		      fabsf(m.gridWorldH - 64.0f * (k.h + 4) * 0.866f) < 0.01f,
+		      "%d x %d not wrapping: grid %.2f x %.2f, stock's is %d x %d plots", k.w, k.h, m.gridWorldW, m.gridWorldH, k.w + 4, k.h + 4);
+		CHECK(fabsf(m.oy - 55.4256f * k.h / 2.0f) < 0.1f, "%d x %d not wrapping: oy %.3f", k.w, k.h, m.oy);
+		// every plot's centre on the EXE's (the matrix's 63.9986 and 0.0009 against 64 and 0: under 0.25 on these sizes)
+		float worst = 0;
+		for(int r = 0; r < k.h; ++r)
+			for(int col = 0; col < k.w; ++col)
+			{
+				const mm::Vec2 p = mm::plotCentre(m, col, r), e = exeCentre(c, col, r);
+				worst = (std::max)(worst, (std::max)(fabsf(p.x - e.x), fabsf(p.y - e.y)));
+			}
+		CHECK(worst < 0.25f, "%d x %d not wrapping: a plot centre %.3f world units off the EXE's", k.w, k.h, worst);
+		CHECK(stockDrawn(k.w + 4, k.h + 4) == k.drawn && (320 - k.drawn) / 2 == k.pad, "%d x %d: the case's own numbers", k.w, k.h);
+		CHECK(srvrender::MinimapDrawnWidth(320, 190, k.pad, m) == k.drawn, "%d x %d not wrapping: drawn %d, stock's %d", k.w, k.h,
+		      srvrender::MinimapDrawnWidth(320, 190, k.pad, m), k.drawn);
+		const float aspect = m.gridWorldW / m.gridWorldH, want = (k.w + 4) / ((k.h + 4) * 0.866f);
+		CHECK(fabsf(aspect - want) < 0.0001f, "%d x %d not wrapping: aspect %.4f, stock's %.4f", k.w, k.h, aspect, want);
+		// no camera block: the same grid from W and H
+		mm::MapInfo d;
+		d.wrapX = false;
+		srvrender::MinimapFillMap(nullptr, k.w, k.h, &d);
+		CHECK(d.gridWorldW == m.gridWorldW && fabsf(d.gridWorldH - m.gridWorldH) < 0.2f && fabsf(d.oy - m.oy) < 0.1f,
+		      "%d x %d not wrapping: defaults oy %.2f grid %.2f x %.2f", k.w, k.h, d.oy, d.gridWorldW, d.gridWorldH);
+		const float dx = mm::plotCentre(d, 1, 0).x - exeCentre(c, 1, 0).x;
+		CHECK(fabsf(dx) < 0.05f, "%d x %d not wrapping: defaults %.3f units off the EXE's in x", k.w, k.h, dx);
+		// a matrix that is not such a map's (none yet, a wrapping map's, not a number): the rule's 128, never the foreign translation
+		const float odd[] = {0.0f, 32.0007f, 160.0f, nanf("")};
+		for(float tx : odd)
+		{
+			VPShellCamera b = c;
+			b.h2w[12] = tx;
+			mm::MapInfo o;
+			o.wrapX = false;
+			srvrender::MinimapFillMap(&b, k.w, k.h, &o);
+			const float ex = mm::plotCentre(o, 1, 0).x - exeCentre(c, 1, 0).x;
+			CHECK(fabsf(ex) < 0.05f, "%d x %d not wrapping: with the translation %.1f %.3f units off the EXE's in x", k.w, k.h, tx, ex);
+		}
+		// the grid of the other wrap is not this map's, either way round: the defaults, never its offsets (sy moved, so that a
+		// grid that was taken shows)
+		VPShellCamera other = camFor(k.w, k.h, true);
+		other.sy = 0.9f;
+		mm::MapInfo e;
+		e.wrapX = false;
+		srvrender::MinimapFillMap(&other, k.w, k.h, &e);
+		CHECK(e.gridWorldW == d.gridWorldW && e.gridWorldH == d.gridWorldH && e.ox == d.ox && e.oy == d.oy,
+		      "%d x %d not wrapping: a wrapping map's grid was taken", k.w, k.h);
+		other = c;
+		other.sy = 0.9f;
+		mm::MapInfo wd, we;
+		srvrender::MinimapFillMap(nullptr, k.w, k.h, &wd);
+		srvrender::MinimapFillMap(&other, k.w, k.h, &we);
+		CHECK(wd.gridWorldW == 64.0f * k.w && we.gridWorldW == wd.gridWorldW && we.gridWorldH == wd.gridWorldH && we.ox == wd.ox && we.oy == wd.oy,
+		      "%d x %d wrapping: a grid with margin columns was taken", k.w, k.h);
+	}
+	// what the panel shows of the owner's map once all of it is explored: 2.2's padding (130 units a side) is clamped at the
+	// grid's width, so the rectangle is 36 plots wide; with the old 32 plots there was no padding (2080 units)
+	{
+		mm::Inputs in;
+		const VPShellCamera c = camFor(32, 20, false);
+		in.map.wrapX = false;
+		srvrender::MinimapFillMap(&c, 32, 20, &in.map);
+		in.panel.drawnWidth = srvrender::MinimapDrawnWidth(320, 190, 0, in.map);
+		in.box = mm::Box{0, 0, 31, 19};
+		const mm::ViewRects r = mm::viewStep(in);
+		CHECK(r.count == 1 && fabsf(r.xmax[0] - r.xmin[0] - 2304.0f) < 0.1f, "32 x 20 explored: %d rectangle(s), %.2f units wide", r.count,
+		      r.xmax[0] - r.xmin[0]);
+	}
+	// the camera frame in stock's own pictures of that map (job 20261222-000422-933b, panel5922.py's frame rows): the middle of its two corners on
+	// the panel is the pixel of the camera's x (the camera looks north, its frame is symmetric). Before the mend it came out at 134.8, 161.7, 157.3
+	struct Seen { const char* view; mm::Box box; float cameraX, stockPx; };
+	const Seen seen[] = {{"start", {11, 5, 16, 11}, -160.01f, 147.16f}, {"N-open", {0, 0, 31, 19}, 31.96f, 166.16f}, {"S-open", {0, 0, 31, 19}, 0.0f, 161.73f}};
+	for(const Seen& v : seen)
+	{
+		mm::Inputs in;
+		const VPShellCamera c = camFor(32, 20, false);
+		in.map.wrapX = false;
+		srvrender::MinimapFillMap(&c, 32, 20, &in.map);
+		in.panel.drawnWidth = srvrender::MinimapDrawnWidth(320, 190, 0, in.map);
+		in.box = v.box;
+		const mm::ViewRects r = mm::viewStep(in);
+		const float px = (v.cameraX - r.xmin[0]) / (r.xmax[0] - r.xmin[0]) * (float)in.panel.drawnWidth - 0.5f;   // 0 = the middle of the first texel
+		CHECK(fabsf(px - v.stockPx) < 0.25f, "32 x 20 %s: the camera's x at pixel %.2f, in stock's picture %.2f", v.view, px, v.stockPx);
+	}
+	printf("grid not wrapping: done\n");
+}
+
 // Ticket 5207: the ice tap's mesh and the water tap's River mesh as the pass's world triangles (srv_minimap.h
 // MinimapIceTriangles, MinimapRiverTriangles): the huge library bundle's ice and water members, then a refusal per check
 // on synthetic meshes and records.
@@ -1059,6 +1206,7 @@ int wmain(int argc, wchar_t** argv)
 	TestServerMember();   // ticket 5203
 	TestFogOverride();    // ticket 5472
 	TestGridFromCamera(); // 5204's follow-up
+	TestGridNotWrapping(); // ticket 5922
 	TestMeshes();         // ticket 5207
 	{   // ticket 5207: the drawn width from the grid's aspect where width - 2 paddingX is one too wide (6.4)
 		mm::MapInfo m;

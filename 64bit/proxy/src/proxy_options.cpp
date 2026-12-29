@@ -12,8 +12,13 @@
 // option set (<x64_dir>\release-options.txt, ticket 0574) and ServerRenderer = 1, or not at all when that set is missing
 // or unusable; and OptionsGuard, called once by Boot (proxy_rt.cpp) right after OptionsBoot, refuses a D33 boot whose
 // options say ServerRenderer = 0 (proxy_options.h). Offline test: proxy/tests/options_boot/.
+//
+// Ticket 5668: the live path (proxy_options.h, "the one path of a live change"): the watch, the values in force with their
+// revision, the message to the server and the menu's writer. Offline test: proxy/tests/options_boot/ too.
 #include "proxy_options.h"
 #include "vp64_options.h"
+#include "vp64_ini_writer.h"  // ticket 5668: the live path (watch, live read, writer, message)
+#include "proxy_live_apply.h"  // ticket 5670: the proxy's apply step (ProxyLiveApply)
 #include "proxy_u8.h"  // ticket 0920: the release set's path is UTF-8
 #include <windows.h>
 #include <string.h>
@@ -344,6 +349,597 @@ void LogAll()
 }
 }  // namespace
 
+// ================================================================================================ ticket 5668 (live)
+// The one path of a live change (proxy_options.h, the block above LiveOptionsPoll). State: the file's path, the values in
+// force with their revision (g_live, g_liveRev: under g_liveCs, read by any thread through LiveOptionsValues), the file's
+// stamp of the last read, and what the poll still owes the server (g_livePostDue). The poll runs on one thread (the one
+// that calls ICvGame1::Update); LiveOptionsSet may come from another (the menu's Lua runs on the main thread).
+namespace
+{
+CRITICAL_SECTION g_liveCs;
+volatile LONG g_liveCsState = 0;   // 0 none, 1 being made, 2 ready
+bool g_liveOn = false;             // a file to watch (OptionsBoot found its path)
+wchar_t g_livePath[1024];
+char g_livePathU8[3 * 1024 + 1];
+Vp64Opt::Options g_live;           // the values in force: the newest revision
+unsigned g_liveRev = 0;
+Vp64Opt::FileStamp g_liveStamp;    // the file as last read (or as before the boot's read)
+bool g_liveHaveStamp = false;
+volatile LONG g_liveForce = 0;     // LiveOptionsSet was called: look at the next poll
+// Ticket 5912: what LiveOptionsSet wrote since the last look; these values are taken as given, not read back from a file
+// that somebody else may be writing
+unsigned char g_liveAsked[Vp64Opt::kCount], g_liveTextAsked[Vp64Opt::kTextCount];
+Vp64Opt::Options g_liveAskedValues;
+// Ticket 5912: a changed text that would change a value: it counts when a look at least kLiveCheckMs later finds it again
+bool g_livePending = false;
+Vp64Opt::FileText g_livePendingText;
+unsigned long g_livePendingAt = 0;
+// Ticket 5912: the text of g_liveStamp, kept for one more look a second later: a write within the same tick of the file
+// system's clock and of the same size leaves the stamp as it was
+bool g_liveRecheck = false;
+Vp64Opt::FileText g_liveReadText;
+unsigned long g_liveReadAt = 0;
+// the poll's own (its thread only)
+bool g_liveChecked = false;
+unsigned long g_liveLastCheck = 0;
+bool g_livePostDue = false;        // the revision in force has not reached the server yet
+unsigned g_livePostedRev = 0xFFFFFFFFu;
+long g_livePostFails = 0;
+bool g_liveGoneLogged = false, g_liveBadLogged = false, g_liveBlankLogged = false;
+const unsigned long kLiveCheckMs = 1000;   // design 4.1: "looks at the file once a second"
+// Ticket 5954: the looks at the file's stamp made by the log's writer thread (LiveOptionsLook), so that a disk that does not
+// answer holds no thread of the game. Two slots: the looker fills the one that is not in force, then publishes it by the
+// count, so a reader that finds the count unchanged after its copy has a whole one. A look that began before the last
+// direct look or the menu's last write (g_lookEpoch) says nothing and is passed over.
+struct LiveLook
+{
+	Vp64Opt::FileStamp stamp;
+	bool there;
+	LONG epoch;                    // g_lookEpoch when it began
+};
+LiveLook g_look[2];
+volatile LONG g_lookCount = 0;     // looks published; the last one is g_look[count & 1]
+volatile LONG g_lookEpoch = 0;
+volatile LONG g_lookPath = 0;      // g_livePath may be read without the lock (it does not change while this is 1)
+volatile LONG g_lookElsewhere = 0; // the writer thread looks; the poll takes its results
+LONG g_lookTaken = 0;              // the poll's own: the count of the last one it took
+
+// The poll's thread: the newest look, once. No wait: when a newer one is published during the copy, the next poll takes it.
+bool TakeLook(LiveLook* out)
+{
+	const LONG n = InterlockedCompareExchange(&g_lookCount, 0, 0);
+	if (n == g_lookTaken) return false;
+	*out = g_look[n & 1];
+	if (InterlockedCompareExchange(&g_lookCount, 0, 0) != n) return false;
+	g_lookTaken = n;
+	return true;
+}
+// Ticket 5670: the revision the poll made, for the apply step after the lock (the poll's thread only)
+bool g_applyDue = false;
+unsigned g_applyRev = 0;
+Vp64Opt::Options g_applyBefore, g_applyAfter;
+
+void LiveCsReady()
+{
+	if (g_liveCsState == 2) return;
+	if (InterlockedCompareExchange(&g_liveCsState, 1, 0) == 0)
+	{
+		InitializeCriticalSection(&g_liveCs);
+		InterlockedExchange(&g_liveCsState, 2);
+		return;
+	}
+	while (g_liveCsState != 2) Sleep(0);
+}
+
+struct LiveLock
+{
+	LiveLock()
+	{
+		LiveCsReady();
+		EnterCriticalSection(&g_liveCs);
+	}
+	~LiveLock() { LeaveCriticalSection(&g_liveCs); }
+};
+
+void DropPending()
+{
+	if (g_livePending) Vp64Opt::FreeText(&g_livePendingText);
+	g_livePending = false;
+}
+
+void DropRecheck()
+{
+	if (g_liveRecheck) Vp64Opt::FreeText(&g_liveReadText);
+	g_liveRecheck = false;
+}
+
+// The file is done with until it changes: st is its stamp of before the read, ft its text (owned from here on).
+void LiveReadDone(const Vp64Opt::FileStamp& st, const Vp64Opt::FileText& ft, unsigned long nowMs)
+{
+	DropPending();
+	DropRecheck();
+	g_liveStamp = st;
+	g_liveHaveStamp = true;
+	g_liveReadText = ft;
+	g_liveReadAt = nowMs;
+	g_liveRecheck = true;
+}
+
+bool SameText(const Vp64Opt::FileText& a, const Vp64Opt::FileText& b)
+{
+	return a.len == b.len && memcmp(a.text, b.text, a.len) == 0;
+}
+
+void LiveStop()
+{
+	LiveLock lock;
+	DropPending();
+	DropRecheck();
+	memset(g_liveAsked, 0, sizeof(g_liveAsked));
+	memset(g_liveTextAsked, 0, sizeof(g_liveTextAsked));
+	g_liveOn = false;
+	InterlockedExchange(&g_lookPath, 0);   // ticket 5954
+	InterlockedIncrement(&g_lookEpoch);
+	g_liveHaveStamp = false;
+	g_liveRev = 0;
+	g_liveChecked = false;
+	g_livePostDue = false;
+	g_livePostedRev = 0xFFFFFFFFu;
+	g_livePostFails = 0;
+	g_liveGoneLogged = g_liveBadLogged = g_liveBlankLogged = false;
+	InterlockedExchange(&g_liveForce, 0);
+	g_applyDue = false;    // ticket 5670
+	ProxyLive::Restart();  // a new boot sets the features up from its own values
+}
+
+// The stamp before the boot's read: a change made between it and the first poll is read by that poll.
+void LiveBeforeLoad(const wchar_t* path)
+{
+	LiveLock lock;
+	g_liveHaveStamp = Vp64Opt::StampOf(path, &g_liveStamp);
+}
+
+void LiveStart(const wchar_t* path, const char* u8)
+{
+	LiveLock lock;
+	wcsncpy_s(g_livePath, sizeof(g_livePath) / sizeof(g_livePath[0]), path, _TRUNCATE);
+	strcpy_s(g_livePathU8, sizeof(g_livePathU8), u8);
+	g_live = g_options;
+	g_liveRev = 0;
+	g_liveOn = true;
+	InterlockedExchange(&g_lookPath, 1);   // ticket 5954
+	g_livePostDue = true;   // revision 0 goes to the server before the first Update
+	ProxyRtInt::Log("options: live: revision 0 = the values above; %s is looked at once a second from the first "
+	                "ICvGame1::Update, and only the proxy reads it from now on (ticket 5668)", u8);
+}
+
+void LiveWarn(void* ctx, const char* line) { ProxyRtInt::Log("options: live read of %s: %s", (const char*)ctx, line); }
+
+const char* LiveWhen(unsigned char group)
+{
+	switch (group)
+	{
+	case Vp64Opt::kLiveAtOnce: return "at once, or from the next AI turn or fight";
+	case Vp64Opt::kLiveRedraw: return "after the server redraws part of the world";
+	case Vp64Opt::kLiveHandOver: return "after a drawing pass is handed over";
+	case Vp64Opt::kLiveNextLoad: return "from the next game started or loaded";
+	case Vp64Opt::kLiveNextStart: return "from the next start of the game";
+	}
+	return "?";
+}
+
+// Puts next (n values changed) in force as the next revision; the logs say each change with its group (design 4.3).
+void LiveTakeLocked(const Vp64Opt::Options& next, int n)
+{
+	char line[4096];
+	Vp64Opt::DescribeChanges(g_live, next, line, sizeof(line));
+	const Vp64Opt::Options before = g_live;
+	g_live = next;
+	++g_liveRev;
+	g_livePostDue = true;
+	if (!g_applyDue) g_applyBefore = before;   // ticket 5670: two revisions before one apply: from the older one's before
+	g_applyAfter = g_live;
+	g_applyRev = g_liveRev;
+	g_applyDue = true;
+	ProxyRtInt::Log("options: live: revision %u: %d change(s) read from %s: %s (ticket 5668)", g_liveRev, n,
+	                g_livePathU8, line);
+	for (int i = 0; i < Vp64Opt::kCount; ++i)
+		if (before.value[i] != g_live.value[i])
+		{
+			const Vp64Opt::Def& d = Vp64Opt::Definition((Vp64Opt::Id)i);
+			ProxyRtInt::Log("options: live: revision %u: [%s] %s = %d takes effect %s (group %s; network game: %s)", g_liveRev,
+			                d.section, d.key, g_live.value[i], LiveWhen(d.live), Vp64Opt::LiveGroupLetter(d.live),
+			                Vp64Opt::MultiplayerName(d.multiplayer));
+		}
+	for (int i = 0; i < Vp64Opt::kTextCount; ++i)
+		if (strcmp(before.text[i], g_live.text[i]) != 0)
+		{
+			const Vp64Opt::TextDef& d = Vp64Opt::TextDefinition((Vp64Opt::TextId)i);
+			ProxyRtInt::Log("options: live: revision %u: [%s] %s = \"%s\" takes effect %s (group %s; network game: %s)",
+			                g_liveRev, d.section, d.key, g_live.text[i], LiveWhen(d.live), Vp64Opt::LiveGroupLetter(d.live),
+			                Vp64Opt::MultiplayerName(d.multiplayer));
+		}
+}
+
+// Ticket 5912: the values LiveOptionsSet wrote since the last look. true: they made a revision.
+bool LiveTakeAskedLocked()
+{
+	Vp64Opt::Options next = g_live;
+	for (int i = 0; i < Vp64Opt::kCount; ++i)
+		if (g_liveAsked[i])
+		{
+			next.value[i] = g_liveAskedValues.value[i];
+			next.fromFile[i] = 1;
+		}
+	for (int i = 0; i < Vp64Opt::kTextCount; ++i)
+		if (g_liveTextAsked[i])
+		{
+			memcpy(next.text[i], g_liveAskedValues.text[i], sizeof(next.text[i]));
+			next.textFromFile[i] = 1;
+		}
+	memset(g_liveAsked, 0, sizeof(g_liveAsked));
+	memset(g_liveTextAsked, 0, sizeof(g_liveTextAsked));
+	const int n = Vp64Opt::CountChanges(g_live, next);
+	if (n) LiveTakeLocked(next, n);
+	else g_live = next;   // only the from-the-file marks can differ
+	return n != 0;
+}
+
+// One look: takes what LiveOptionsSet wrote, then reads the file when it changed and makes the next revision when a value in
+// force changed. Under the lock. Ticket 5912: a text that would change a value (or keep one, or a from-the-file mark) is held
+// (g_livePending) until a look at least kLiveCheckMs later, or one with confirm, finds the same text; an empty file changes
+// nothing, however long it stays. Ticket 5954: `given` is a look of the writer thread; NULL: this call looks itself.
+void LiveCheckLocked(unsigned long nowMs, bool confirm, const LiveLook* given)
+{
+	if (given && given->epoch != g_lookEpoch) return;   // older than a direct look or the menu's write
+	const bool asked = LiveTakeAskedLocked();
+	Vp64Opt::FileStamp st;
+	bool there;
+	if (given)
+	{
+		there = given->there;
+		st = given->stamp;
+	}
+	else
+	{
+		there = Vp64Opt::StampOf(g_livePath, &st);
+		InterlockedIncrement(&g_lookEpoch);
+	}
+	if (!there)
+	{
+		if (!g_liveGoneLogged)
+			ProxyRtInt::Log("options: LOUD: live: %s cannot be found (deleted, moved or no access): the values in force are "
+			                "kept (revision %u); it is read again when it is back (ticket 5668)", g_livePathU8, g_liveRev);
+		g_liveGoneLogged = true;
+		g_liveHaveStamp = false;
+		DropPending();
+		return;
+	}
+	g_liveGoneLogged = false;
+	const bool sameStamp = g_liveHaveStamp && Vp64Opt::SameStamp(st, g_liveStamp);
+	if (sameStamp && (!g_liveRecheck || nowMs - g_liveReadAt < kLiveCheckMs)) return;
+	Vp64Opt::FileText ft;
+	const Vp64Opt::LoadStatus ls = Vp64Opt::ReadText(g_livePath, &ft);
+	if (sameStamp && ls != Vp64Opt::kLoaded) return;   // the one more look: at the next one then
+	if (sameStamp && SameText(ft, g_liveReadText))
+	{
+		Vp64Opt::FreeText(&ft);
+		DropPending();
+		DropRecheck();
+		return;
+	}
+	if (ls != Vp64Opt::kLoaded)
+	{
+		DropPending();
+		if (!g_liveBadLogged)
+			ProxyRtInt::Log("options: LOUD: live: %s changed but %s (error %lu): the values in force are kept (revision %u)%s "
+			                "(ticket 5668)", g_livePathU8,
+			                ls == Vp64Opt::kTooLarge ? "is larger than an options file may be" : "cannot be read",
+			                ft.error, g_liveRev, ls == Vp64Opt::kTooLarge ? "; read again at its next change" : "; tried again");
+		g_liveBadLogged = true;
+		if (ls == Vp64Opt::kTooLarge)
+		{
+			g_liveStamp = st;   // not again until it changes
+			g_liveHaveStamp = true;
+		}
+		return;   // unreadable (another program has it open, or it is being written): the next poll tries again
+	}
+	// st is of before the read: a write after it gives another stamp, so the next look reads again
+	g_liveBadLogged = false;
+	Vp64Opt::LiveResult* r = (Vp64Opt::LiveResult*)HeapAlloc(GetProcessHeap(), 0, sizeof(Vp64Opt::LiveResult));
+	if (!r)
+	{
+		Vp64Opt::FreeText(&ft);
+		return;
+	}
+	Vp64Opt::LiveCompare(g_live, ft.text, ft.len, r, NULL, NULL);
+	if (r->blank)
+	{
+		if (!g_liveBlankLogged)
+			ProxyRtInt::Log("options: LOUD: live: %s is empty (being saved, or emptied by hand): the values in force are kept "
+			                "(revision %u); it is read again when something is in it; for the first settings again, close the "
+			                "game and delete the file (ticket 5912)", g_livePathU8, g_liveRev);
+		g_liveBlankLogged = true;
+		LiveReadDone(st, ft, nowMs);
+		HeapFree(GetProcessHeap(), 0, r);
+		return;
+	}
+	g_liveBlankLogged = false;
+	const bool nothing = !r->nChanged && !r->nKept &&
+	                     memcmp(r->next.fromFile, g_live.fromFile, sizeof(g_live.fromFile)) == 0 &&
+	                     memcmp(r->next.textFromFile, g_live.textFromFile, sizeof(g_live.textFromFile)) == 0;
+	if (!nothing)
+	{
+		const bool again = g_livePending && SameText(ft, g_livePendingText);
+		if (!again || !(confirm || nowMs - g_livePendingAt >= kLiveCheckMs))
+		{
+			if (again) Vp64Opt::FreeText(&ft);
+			else
+			{
+				DropPending();
+				g_livePendingText = ft;   // owned from here on
+				g_livePendingAt = nowMs;
+				g_livePending = true;
+			}
+			HeapFree(GetProcessHeap(), 0, r);
+			return;
+		}
+	}
+	Vp64Opt::LiveCompare(g_live, ft.text, ft.len, r, LiveWarn, g_livePathU8);   // the same once more, with its warnings
+	LiveReadDone(st, ft, nowMs);
+	for (int i = 0; i < Vp64Opt::kCount; ++i)
+		if (r->kept[i])
+		{
+			const Vp64Opt::Def& d = Vp64Opt::Definition((Vp64Opt::Id)i);
+			ProxyRtInt::Log("options: LOUD: live: [%s] %s: the file's value cannot be used: the value in force %d is kept "
+			                "(revision %u; the line above says why) (ticket 5668)", d.section, d.key, g_live.value[i], g_liveRev);
+		}
+	for (int i = 0; i < Vp64Opt::kTextCount; ++i)
+		if (r->textKept[i])
+		{
+			const Vp64Opt::TextDef& d = Vp64Opt::TextDefinition((Vp64Opt::TextId)i);
+			ProxyRtInt::Log("options: LOUD: live: [%s] %s: the file's value cannot be used: the value in force \"%s\" is kept "
+			                "(revision %u) (ticket 5668)", d.section, d.key, g_live.text[i], g_liveRev);
+		}
+	if (!r->nChanged)
+	{
+		g_live = r->next;   // only the from-the-file marks can differ
+		if (!asked)
+			ProxyRtInt::Log("options: live: %s changed: no value in force changed (revision %u stays) (ticket 5668)",
+			                g_livePathU8, g_liveRev);
+		HeapFree(GetProcessHeap(), 0, r);
+		return;
+	}
+	LiveTakeLocked(r->next, r->nChanged);
+	HeapFree(GetProcessHeap(), 0, r);
+}
+
+// Sends the revision in force when the server does not have it yet (the poll's thread).
+void LivePost()
+{
+	static unsigned char buf[Vp64Opt::kLiveMsgMax];
+	size_t n = 0;
+	unsigned rev = 0;
+	{
+		LiveLock lock;
+		if (!g_livePostDue) return;
+		n = Vp64Opt::EncodeLive(g_live, g_liveRev, buf, sizeof(buf));
+		rev = g_liveRev;
+	}
+	if (n > sizeof(buf))
+	{
+		if (++g_livePostFails <= 3)
+			ProxyRtInt::Log("options: LOUD: live: revision %u is %u bytes, more than a message may carry (%u): NOT sent "
+			                "(ticket 5668)", rev, (unsigned)n, (unsigned)sizeof(buf));
+		return;
+	}
+	std::string why;
+	if (!ProxyRtInt::PostLiveOptions(buf, (unsigned)n, &why))
+	{
+		const long k = ++g_livePostFails;
+		if (k <= 3 || (k % 1000) == 0)
+			ProxyRtInt::Log("options: LOUD: live: revision %u could not be sent to the server: %s (%ld failures; sent again "
+			                "at the next Update) (ticket 5668)", rev, why.c_str(), k);
+		return;
+	}
+	LiveLock lock;
+	if (g_liveRev == rev) g_livePostDue = false;   // a newer revision made meanwhile is still due
+	g_livePostedRev = rev;
+	ProxyRtInt::Log("options: live: revision %u sent to the server (%u bytes, every option) (ticket 5668)", rev, (unsigned)n);
+}
+}  // namespace
+
+namespace ProxyRtInt
+{
+void LiveOptionsPoll() { LiveOptionsPollAt(GetTickCount()); }
+
+void LiveOptionsLook()
+{
+	if (!g_lookPath) return;
+	const LONG n = g_lookCount;   // only this thread changes it
+	LiveLook& l = g_look[(n + 1) & 1];
+	l.epoch = InterlockedCompareExchange(&g_lookEpoch, 0, 0);
+	l.there = Vp64Opt::StampOf(g_livePath, &l.stamp);
+	InterlockedExchange(&g_lookCount, n + 1);
+}
+
+void LiveOptionsLooksElsewhere(bool on) { InterlockedExchange(&g_lookElsewhere, on ? 1 : 0); }
+
+void LiveOptionsPollAt(unsigned long nowMs)
+{
+	if (!g_liveOn) return;
+	const bool force = InterlockedExchange(&g_liveForce, 0) != 0;
+	LiveLook look;
+	const bool given = !force && g_lookElsewhere && TakeLook(&look);   // ticket 5954
+	if (force || given || (!g_lookElsewhere && (!g_liveChecked || nowMs - g_liveLastCheck >= kLiveCheckMs)))
+	{
+		g_liveChecked = true;
+		g_liveLastCheck = nowMs;
+		{
+			LiveLock lock;
+			LiveCheckLocked(nowMs, false, given ? &look : NULL);
+		}
+		if (g_applyDue)
+		{
+			// Ticket 5670: the proxy's apply step, outside the lock (a sink may take a feature's own lock or cross to the
+			// DLL); the post below then carries the same revision to the server.
+			g_applyDue = false;
+			ProxyLiveApply(g_applyBefore, g_applyAfter, g_applyRev);
+		}
+	}
+	if (g_livePostDue) LivePost();
+}
+
+bool LiveOptionsSet(const char* key, const char* value, std::string* why)
+{
+	why->clear();
+	LiveLock lock;
+	if (!g_liveOn)
+	{
+		*why = "there is no options file (no path at the boot)";
+		Log("options: LOUD: live: %s = %s NOT written: %s (ticket 5668)", key ? key : "", value ? value : "", why->c_str());
+		return false;
+	}
+	// Ticket 5912: one line written into an empty file would become the whole file, every other option at its default
+	Vp64Opt::FileText ft;
+	if (Vp64Opt::ReadText(g_livePath, &ft) == Vp64Opt::kLoaded)
+	{
+		bool fromFile = false;
+		for (int i = 0; i < Vp64Opt::kCount; ++i) fromFile = fromFile || g_live.fromFile[i];
+		for (int i = 0; i < Vp64Opt::kTextCount; ++i) fromFile = fromFile || g_live.textFromFile[i];
+		const bool blank = Vp64Opt::BlankText(ft.text, ft.len);
+		Vp64Opt::FreeText(&ft);
+		if (blank && fromFile)
+		{
+			// the menu shows this sentence to the player; the next start does write a new file (OptionsBoot)
+			*why = "the file is empty. If another program is saving it, try again in a moment. If it stays empty, close the game "
+			       "and delete the file: the next start writes a new one";
+			Log("options: LOUD: live: %s = %s NOT written to %s: %s; the value in force is kept (revision %u) (ticket 5912)",
+			    key ? key : "", value ? value : "", g_livePathU8, why->c_str(), g_liveRev);
+			return false;
+		}
+	}
+	char w[400];
+	const Vp64Opt::WriteStatus st = Vp64Opt::WriteOption(g_livePath, key, value, w, sizeof(w));
+	if (st == Vp64Opt::kWriteDone || st == Vp64Opt::kWriteSame)
+	{
+		Log("options: live: %s = %s %s %s (revision %u in force; the next look makes the next one) (ticket 5668)", key, value,
+		    st == Vp64Opt::kWriteDone ? "written to" : "already given by", g_livePathU8, g_liveRev);
+		const Vp64Opt::Id id = Vp64Opt::FindKey(key, strlen(key));   // WriteOption took the key and the value
+		const Vp64Opt::TextId tid = Vp64Opt::FindTextKey(key, strlen(key));
+		if (id < Vp64Opt::kCount)
+		{
+			g_liveAsked[id] = 1;
+			g_liveAskedValues.value[id] = atoi(value);
+		}
+		else if (tid < Vp64Opt::kTextCount)
+		{
+			g_liveTextAsked[tid] = 1;
+			strcpy_s(g_liveAskedValues.text[tid], sizeof(g_liveAskedValues.text[tid]), value);
+		}
+		InterlockedIncrement(&g_lookEpoch);   // ticket 5954: a look under way began before this write
+		InterlockedExchange(&g_liveForce, 1);
+		return true;
+	}
+	*why = std::string(Vp64Opt::WriteStatusName(st)) + ": " + w;
+	Log("options: LOUD: live: %s = %s NOT written to %s: %s; the value in force is kept (revision %u) (ticket 5668)",
+	    key ? key : "", value ? value : "", g_livePathU8, why->c_str(), g_liveRev);
+	return false;
+}
+
+void LiveOptionsValues(Vp64Opt::Options* out, unsigned* revision)
+{
+	LiveLock lock;
+	*out = g_live;
+	*revision = g_liveRev;
+}
+}  // namespace ProxyRtInt
+
+// ================================================================================================ ticket 5732 (before a load)
+// The step before a game is started or loaded (proxy_options.h LiveOptionsBeforeLoad). It runs on the EXE's main thread, the
+// poll on the thread of ICvGame1::Update: no Update runs between the end of one game and the first Update of the next, so
+// the two never run at the same time.
+namespace
+{
+// The word to the server that a load begins: the newest revision sent once more (srv_options.h SrvLiveOptions::OnMessage: a
+// revision it already has = take the options that count from the next load at this load). Nothing is kept due: a word that
+// could not be sent is not sent later, because then no load would begin.
+bool LoadBeginsPost(char* why, size_t cap)
+{
+	if (g_livePostDue)
+	{
+		_snprintf_s(why, cap, _TRUNCATE, "the new values could not be sent to the server (the line above)");
+		return false;
+	}
+	static unsigned char buf[Vp64Opt::kLiveMsgMax];   // the main thread only
+	size_t n = 0;
+	{
+		LiveLock lock;
+		n = Vp64Opt::EncodeLive(g_live, g_liveRev, buf, sizeof(buf));
+	}
+	std::string w;
+	if (n <= sizeof(buf) && ProxyRtInt::PostLiveOptions(buf, (unsigned)n, &w)) return true;
+	_snprintf_s(why, cap, _TRUNCATE, "the server could not be told that a load begins: %s",
+	            n > sizeof(buf) ? "the message is too long" : w.c_str());
+	return false;
+}
+}  // namespace
+
+namespace ProxyRtInt
+{
+void LiveOptionsBeforeLoad(const char* trigger, Vp64Opt::Options* newest)
+{
+	*newest = g_options;
+	if (!g_liveOn) return;
+	Vp64Opt::Options now;
+	unsigned rev = 0;
+	bool pending = false;
+	{
+		LiveLock lock;
+		InterlockedExchange(&g_liveForce, 0);
+		LiveCheckLocked(GetTickCount(), false, NULL);
+		pending = g_livePending;
+	}
+	if (pending) Sleep(kLiveCheckMs);   // ticket 5912: a hand edit no poll has taken: the second look, before this load
+	{
+		LiveLock lock;
+		if (pending) LiveCheckLocked(GetTickCount(), true, NULL);
+		if (g_livePending)
+			Log("options: LOUD: live: %s is still being written: this load takes the values in force (revision %u) (ticket 5912)",
+			    g_livePathU8, g_liveRev);
+		now = g_live;
+		rev = g_liveRev;
+	}
+	*newest = now;
+	if (rev != 0 && g_livePostDue) LivePost();   // revision 0 (the boot's values) goes with the first Update, as before
+	ProxyLiveBeforeLoad(now, rev, LoadBeginsPost, trigger);
+}
+}  // namespace ProxyRtInt
+
+// Ticket 5734: the read accessor of the VP64 table (proxy_options.h, MenuSource).
+namespace
+{
+std::string g_menuPackDir;  // the x64Dir of the last OptionsBoot
+}
+
+namespace ProxyRtInt
+{
+void OptionsMenuSource(MenuSource* out)
+{
+	out->packDir = g_menuPackDir;
+	{
+		LiveLock lock;
+		out->file = g_liveOn ? g_livePathU8 : "";
+	}
+	out->boot = g_options;
+	out->set.clear();
+	out->setPath.clear();
+	out->setWhy = "the boot named no pack folder";
+	out->setState = g_menuPackDir.empty() ? 0 : ProxyOptions::ReadSet(g_menuPackDir, &out->set, &out->setPath, &out->setWhy);
+	if (out->setState != 1) out->set.clear();
+}
+}  // namespace ProxyRtInt
+
 namespace ProxyRtInt
 {
 const Vp64Opt::Options& ProxyOptions() { return g_options; }
@@ -352,6 +948,8 @@ std::string OptionsBoot(const std::string& x64Dir, bool d33, const std::string& 
 {
 	g_options.SetDefaults();
 	g_createNote.clear();
+	LiveStop();   // ticket 5668: no watch until this boot has a file path
+	g_menuPackDir = x64Dir;   // ticket 5734: for OptionsMenuSource
 	wchar_t path[1024];
 	const Vp64Opt::PathSource src = Vp64Opt::DefaultPath(path, sizeof(path) / sizeof(path[0]));
 	if (src == Vp64Opt::kPathNone)
@@ -428,6 +1026,7 @@ std::string OptionsBoot(const std::string& x64Dir, bool d33, const std::string& 
 		}
 	}
 	unsigned warnings = 0;
+	LiveBeforeLoad(path);   // ticket 5668: the file's time and size before the read (a change after it is seen)
 	const Vp64Opt::LoadStatus st = Vp64Opt::LoadFile(path, g_options, Warn, u8, &warnings);
 	Log("options: %s (%s): %s, %u warning%s", u8, where, StatusText(st), warnings, warnings == 1 ? "" : "s");
 	if (d33 && existed && setSt == 1)
@@ -454,6 +1053,7 @@ std::string OptionsBoot(const std::string& x64Dir, bool d33, const std::string& 
 	else if (d33 && setSt == -1)
 		Log("options: the release's option set %s is not usable: %s (ticket 0624)", setPath.c_str(), setWhy.c_str());
 	LogAll();
+	LiveStart(path, u8);   // ticket 5668
 	return u8;
 }
 

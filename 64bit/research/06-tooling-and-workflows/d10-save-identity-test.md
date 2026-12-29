@@ -86,6 +86,17 @@ Causes [L, partly I]:
   are written by the direct play before the save point and not by the continuation. The likely cause is state the
   DLL rebuilds after a load instead of reading it from the save, which steers the AI differently [I: which state is
   not established; leaks-and-growth.md, bug 0078, documents one such field].
+  Seen again on x64 (ticket 5670 part S, 2026-12-17 `[L]`): the server in direct mode (build 0cb12470a, DLL 5686's
+  release-pgo cd49e5a20, VP 5.5.1, Continents Tiny fixed seed), a straight run against its own turn-3 save continued:
+  rows of turn 3 differ (written before the save), IDENTICAL from turn 4 to 12, DIFFERENT from turn 14 (MapPlotsState:
+  one city plot's owner) on; so a proof of "a live change equals a fresh start" by save and load keeps M below the
+  divergence or compares against a save-and-load control (live-options.md 5.3).
+  Two such states are named since 2026-12-19 (ticket 5820, `upstream-dll-takes.md` 46): `CvCity::m_GwYieldCache`, the stored yields of a city's
+  Great Works (repaired by upstream #13915 in beta 10's batch; small effect), and `CvPlayerCulture::m_iBoredomCache`, 0 after every load `[C]`: the influence
+  every player gains in the first turn after a load differs (huge T357: -20 % to +19 %), and is equal again from the second turn on `[L]`. Repaired by ticket 5828 on
+  2026-12-19 (a commit that waits for a pin batch, `../03-dll-engine-boundary/save-determinism.md` 2d). A loaded game still parts from the running one through other state: units and what they
+  did differ within the first turn (Tiny T106, Standard T206, Huge T357) `[L]`.
+  Named on 2026-12-20 (ticket 5841, `../03-dll-engine-boundary/save-determinism.md` 2f): the turn the danger plots were built in, and the table of the builders' tasks; mended on a branch.
 - **The two arms' early saves are not the same state.** c5h's `--save-at T` saves "at the autosave point of turn T"
   (civ5-headless `host/driver/HHMain.cpp`) in a running game, the server's early save is the end of a separate run to
   turn T; the c5h saves carry pregame active player 4 (Tiny) / 8 (Standard, Huge) where the server's carry 0 (server
@@ -463,7 +474,7 @@ at most 22 majors, so they never use slots 22-42 of a 43 build (`../03-dll-engin
 
 - That c5h's load sequence (pause the active player, select a unit) is the EXE's: taken from civ5-headless's
   reconstruction (engine-contract finding 10), not traced.
-- Which non-serialized state makes a continuation differ from direct play (section 2).
+- ~~Which non-serialized state makes a continuation differ from direct play~~ (2026-12-20, ticket 5841: `../03-dll-engine-boundary/save-determinism.md` 2c to 2f; two small rests in 2f).
 - ~~Exception (b) on real data~~ (2026-11-10, 9011: exercised on every real pair, both members, section 4b.2).
 - ~~The container rule is structural, not a parse~~ (2026-11-10, 9011): the containers are now located from the save's
   structure (section 1). Still not a full walk of the save from its first byte: the economic and city anchors are

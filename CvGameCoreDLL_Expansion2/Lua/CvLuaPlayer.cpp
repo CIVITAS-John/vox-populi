@@ -11334,7 +11334,9 @@ int CvLuaPlayer::lUnitsInSquadAux(lua_State* L) // aux( {Player,iSquadNumber,iLa
 	int iSquadNumber = LuaSupport::ToGameInt(L,4);
 	int i = LuaSupport::ToGameInt(L,5);
 	
-	CvUnit* pkUnit = (i == -1) ? pkPlayer->firstUnitInSquad(&i, iSquadNumber) : pkPlayer->nextUnitInSquad(&i, iSquadNumber);
+	CvUnit* pkUnit = (i == -1) ? pkPlayer->firstUnit(&i) : pkPlayer->nextUnit(&i);
+	while (pkUnit && pkUnit->GetSquadNumberShown() != iSquadNumber)
+		pkUnit = pkPlayer->nextUnit(&i);
 
 	lua_pushinteger(L, i);
 	lua_rawseti(L, 1, 3);
@@ -13611,7 +13613,6 @@ int CvLuaPlayer::lGetRecommendedFoundCityPlots(lua_State* L)
 		return 0;
 
 	int iSettlerX, iSettlerY;
-	int iPathTurns = 0;
 
 	// Get coordinates for settler's plot
 	iSettlerX = pFoundingUnit->getX();
@@ -13679,7 +13680,8 @@ int CvLuaPlayer::lGetRecommendedFoundCityPlots(lua_State* L)
 		for (uint i = 0; i < uiListSize; ++i )	
 		{
 			CvPlot* pPlot = aBestPlots.GetElement(i);
-			bool bCanFindPath = pFoundingUnit->GeneratePath(pPlot, 0, 12, &iPathTurns);
+			//no caching! the settler may have a queued move which needs its own path
+			bool bCanFindPath = GC.GetPathFinder().DoesPathExist(pFoundingUnit->plot(), pPlot, SPathFinderUserData(pFoundingUnit, 0, 12));
 			if(bCanFindPath)
 			{
 				aPlots[iReturnSize] = pPlot;

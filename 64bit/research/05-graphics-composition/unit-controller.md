@@ -673,7 +673,8 @@ frames: the uncaptured frame, in which RenderDoc writes the previous capture, an
 - Every observed step is 0.200 or 0.400 s within 0.0004 s (fit precision), across Present steps of 0.97-1.47 s.
   So in the capture regime **each figure advances either 0.2 s or 0 s per presented frame** [L]. A per-frame
   `min(dt, 0.2)` cannot give exactly 0.2000 over two frames, because the short captured frame would add its own
-  0.01-0.06 s. The 0.2 s ceiling is consistent with the data (two long frames give 0.4) [I].
+  0.01-0.06 s. The 0.2 s ceiling is consistent with the data (two long frames give 0.4) [I]
+  (*2026-12-18, 5786: read in the code, the world timer's limit [C], `../02-exe-internals/frame-time.md`*).
 - **The zero frames depend on the unit, not only on the frame [L].** In P04, over the same two frames 639 -> 641, the
   attacking warrior's 12 figures advance 0.2 and the defending barbarian's 10 figures 0.4. In P01 a single figure loses
   one 0.2 step on the frame its fidget is decided (7.3). What makes a unit or figure skip a frame (an event or state

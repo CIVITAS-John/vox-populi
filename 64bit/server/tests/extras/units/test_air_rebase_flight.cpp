@@ -216,6 +216,7 @@ struct ForcedOn : srvextras::UnitExtra
 	bool beginFrame(const UnitExtrasFrame& f, std::string& why) override { return in->beginFrame(f, why); }
 	bool unit(const UnitExtraUnit& u, UnitOverride& io, std::string& why) override { return in->unit(u, io, why); }
 	bool animating() const override { return in->animating(); }
+	void settle() override { in->settle(); }   // ticket 5670
 };
 
 std::unique_ptr<UnitsExtras> Module(ForcedOn* x, bool ours = true)
@@ -505,6 +506,33 @@ bool CaseRebaseScene()
 	EXPECT(cu::plotCentre(f.grid, 3, 6, cx, cy).ok());
 	EXPECT(p && p->has_root && p->root_y < cy && p->root_y > kAy && Near(b.xforms.at(UnitKeyOf(3, 1001)).lift, 90, 1e-3f));
 	EXPECT(Loud() == 0);
+	return true;
+}
+
+// Ticket 5670 (live options): a rebase made while the extra is off is not flown at the switch-on (a load with it on has
+// no flight under way): the fighter is drawn as stock draws it at B, nothing animates
+bool CaseLiveSettle()
+{
+	g_log.clear();
+	Fixture f;
+	ForcedOn* x = new ForcedOn();
+	x->on = false;
+	std::unique_ptr<UnitsExtras> m = Module(x);
+	EXPECT(!m->anyOn());
+	f.core.setExtras(m.get());
+	f.rebase(0, 4001, 23, 27, 9990);   // while off: kept by track()
+	RebaseCounts n;
+	EXPECT(CountsOf(x, n) && n.rebaseEvents == 1 && n.pending == 1);
+	x->on = true;
+	m->configure(Vp64Opt::Options(), true);
+	EXPECT(m->anyOn() && !m->animating() && CountsOf(x, n) && n.pending == 0);
+	BuiltFrame b;
+	f.core.build(nullptr, &f.grid, 60000, b);
+	EXPECT(!Find(b, 0, 4001) && !b.xforms.count(UnitKeyOf(0, 4001)));   // stock's (hidden at B), no flight
+	// a rebase after the switch-on flies as with the extra on from the start
+	f.rebase(0, 4002, 23, 27, 60990);
+	f.core.build(nullptr, &f.grid, 61000, b);
+	EXPECT(m->animating() && Find(b, 0, 4002) && Find(b, 0, 4002)->has_root);
 	return true;
 }
 
@@ -848,7 +876,8 @@ struct Case
 	const char* name;
 	bool (*fn)();
 };
-const Case kCases[] = {{"rebase_legs", CaseLegs},          {"rebase_flight_pose", CaseFlightPose}, {"rebase_choice", CaseChoice},
+const Case kCases[] = {{"rebase_live_settle", CaseLiveSettle},   // ticket 5670
+                       {"rebase_legs", CaseLegs},          {"rebase_flight_pose", CaseFlightPose}, {"rebase_choice", CaseChoice},
                        {"rebase_scene", CaseRebaseScene},  {"rebase_no_route", CaseNoRoute},       {"rebase_off", CaseOff},
                        {"rebase_events", CaseEvents},      {"rebase_cost", CaseCost},
                        {"rebase_flight_clip", CaseFlightClip}};   // ticket 5196 (hunk H3)

@@ -229,6 +229,62 @@ void TestRun()
 	Check(!ok && Has(why, "empty"), "(negative) an empty payload is refused (a first value always follows the index)");
 }
 
+// Ticket 5440: the guard's lines; a check in good order is silent
+void TestGuard()
+{
+	GuardCount g;
+	std::string a, b;
+	for (int i = 0; i < 100; ++i)
+		if (!Guard(g, kCity, kOpCompare, true, false).empty()) a = "a line";
+	Check(a.empty() && g.unlocked == 0 && g.midUpdate == 0, "guard: lock held, no Update running: no line, nothing counted");
+	a = Guard(g, kCity, kOpCompare, true, true);
+	Check(Has(a, "LOUD") && Has(a, "city") && Has(a, "compare") && Has(a, "Update") && Has(a, "(1)"),
+	      "guard: a check during an Update: one LOUD line with the kind, the op and the count");
+	Check(!Has(a, "lock is not held"), "guard: ... and nothing about the lock");
+	b = Guard(g, kUnit, kOpApply, false, false);
+	Check(Has(b, "LOUD") && Has(b, "unit") && Has(b, "apply") && Has(b, "lock is not held") && Has(b, "(1)"),
+	      "guard: the lock not held: one LOUD line with its own count");
+	a = Guard(g, kPlayer, kOpCompare, false, true);
+	Check(Has(a, "lock is not held") && Has(a, "Update") && g.unlocked == 2 && g.midUpdate == 2,
+	      "guard: both at once: both named, both counted");
+	int lines = 0;
+	for (int i = 0; i < 1000; ++i)
+		lines += Guard(g, kPlayer, kOpCompare, true, true).empty() ? 0 : 1;
+	Check(g.midUpdate == 1002 && lines == 18 + 10, "guard: every case counted; lines for the first 20, then one per 100");
+}
+
+// Ticket 6046: which of the two switches decides
+void TestSwitch()
+{
+	Check(!SwitchOn(-1, false), "switch: no line, option 0: off (the default)");
+	Check(SwitchOn(-1, true), "switch: no line, option 1: on");
+	Check(!SwitchOn(0, true), "switch: the line 0 beats option 1: off");
+	Check(SwitchOn(1, false), "switch: the line 1 beats option 0: on");
+}
+
+// Ticket 5440: a check passed over, and the sentinel's ask
+void TestSkipWire()
+{
+	uint8_t buf[64];
+	vpipc::Writer w;
+	vpipc::Reader r;
+	w.reset(buf, sizeof(buf), true);
+	RecvResult skip;
+	skip.status = kRecvSkip;
+	EncodeRecvReply(w, kOpCompare, skip);
+	Check(w.size() == 4 && Word(w.data(), 0) == kRecvSkip, "wire: a check passed over: kRecvSkip alone");
+	w.reset(buf, sizeof(buf), true);
+	w.u32(kRecvMagic);
+	w.u32(kOpAsk);
+	r.reset(w.data(), w.size());
+	RecvRequest q;
+	std::string why;
+	Check(DecodeRecvRequest(r, q, &why) && q.op == kOpAsk && q.n == 0, "wire: an ask decoded");
+	w.u32(1);
+	r.reset(w.data(), w.size());
+	Check(!DecodeRecvRequest(r, q, &why) && Has(why, "left over"), "(negative) wire: an ask with bytes behind it");
+}
+
 void TestWire()
 {
 	std::vector<uint8_t> scratch(4096);
@@ -346,6 +402,9 @@ int main(int argc, char** argv)
 	setvbuf(stdout, NULL, _IONBF, 0);
 	const bool expectFail = argc > 1 && strcmp(argv[1], "--expect-fail") == 0;
 	TestRun();
+	TestGuard();
+	TestSkipWire();
+	TestSwitch();
 	TestWire();
 	Check(kRecvMagic == 0x31525356u && kRecvMaxVars == 65536u, "the wire's constants");
 	if (expectFail) Check(kRecvMagic == 0u, "deliberately wrong: kRecvMagic 0");

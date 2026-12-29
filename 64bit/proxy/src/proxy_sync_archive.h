@@ -28,6 +28,12 @@
 //  - loadDelta: the same, batched per message in the apply operation;
 //  - debugDump(callStacks): the server's text from the compare's answer; name(): the cached names;
 //  - every other slot answers the safe value with one LOUD line per slot.
+//  - a check the server passes over (ticket 5440, kSkip; srv_remote_sync.h says when): every element call of the message
+//    returns equal and puts the EXE's stream back on the index just read, so the EXE's loop reads that same index again
+//    until its count is used up. The payload is never read, so it may be of another build's list or types; the DLL's
+//    compare does not run (no desync line, no warning) and the EXE, seeing no difference, runs no apply. The sentinel
+//    asks first (kOpAsk): an index of a longer list in the first entry is passed over too, else its stop is unchanged.
+//    kOff to a compare or an ask is R2's stop as with the switch off: the sender does not run this build (ticket 6046).
 // With server.cfg mp_sync_send=0 (the default; the server says so to the info operation) GetSyncArchive ends the game
 // exactly as ticket 5367's R2 stop does (MixedLobbyStop), as before this ticket.
 //
@@ -78,13 +84,15 @@ enum Op
 	kOpInfo = 1,
 	kOpCompare = 2,
 	kOpApply = 3,
-	kOpStop = 4
+	kOpStop = 4,
+	kOpAsk = 5            // ticket 5440: the sentinel's question whether this check is passed over (no payload)
 };
 enum Status
 {
 	kOk = 0,
 	kOff = 1,             // info: server.cfg mp_sync_send is 0 (R2's stop stays)
-	kDifferentList = 2    // compare / apply: an index >= N in the payload: another list (the sentinel's stop)
+	kDifferentList = 2,   // compare / apply: an index >= N in the payload: another list (the sentinel's stop)
+	kSkip = 3             // compare / ask: the check is passed over: nothing read, compared or applied (ticket 5440)
 };
 const uint32_t kPadding = 4096u;      // P: sentinel entries behind the N variables (16 KB of pointers per kind)
 const uint32_t kMaxVars = 65536u;     // more variables than this in one kind is not a DLL's archive
@@ -212,6 +220,7 @@ struct Stats
 	long opens, infos, compares, applies;   // round trips: infos, compares, applies
 	long answered;                          // element calls answered from a cached answer
 	long broken;                            // predictions that broke (dropped caches)
+	long skipped;                           // messages passed over (kSkip)
 	long loudSlots;                         // slots logged LOUD (one line each)
 };
 Stats GetStats();

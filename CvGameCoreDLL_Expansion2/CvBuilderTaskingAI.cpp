@@ -97,6 +97,8 @@ void CvBuilderTaskingAI::Uninit(void)
 
 	// A plan from a previous game would otherwise survive the longer refresh cadence.
 	m_canalWantedPlots.clear();
+	m_assignedDirectives.clear();
+	m_bRestoreAssignedDirectives = false;
 
 	m_uniqueImprovements.clear();
 	m_assumedImprovements.clear();
@@ -126,6 +128,10 @@ void CvBuilderTaskingAI::Read(FDataStream& kStream)
 {
 	CvStreamLoadVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
+
+	//not in the savegame, and the units may not be loaded yet
+	m_assignedDirectives.clear();
+	m_bRestoreAssignedDirectives = true;
 }
 
 /// Serialization write
@@ -1410,8 +1416,48 @@ vector<BuilderDirective> CvBuilderTaskingAI::GetDirectives()
 	return m_directives;
 }
 
+/// The assigned directives are not in the savegame, but those of the builders at work are in their missions. Without them a loaded game
+/// would not finish routes at the beginning of the turn (CvUnit::DoFinishBuildIfSafe), and so play differently than the game that was saved
+void CvBuilderTaskingAI::RestoreAssignedDirectives()
+{
+	if (!m_bRestoreAssignedDirectives)
+		return;
+
+	m_bRestoreAssignedDirectives = false;
+
+	//all directives are assigned anew each turn, so only the missions of the last time count
+	vector<CvUnit*> builders;
+	int iLastTurn = GC.getGame().getGameTurn() - 1;
+	int iLoop = 0;
+	for (CvUnit* pLoopUnit = m_pPlayer->firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = m_pPlayer->nextUnit(&iLoop))
+	{
+		if (m_pPlayer->isHuman(ISHUMAN_AI_UNITS) && !pLoopUnit->IsAutomated())
+			continue;
+
+		//only ExecuteWorkerMove sets the second value
+		const MissionData* pMission = pLoopUnit->GetHeadMissionData();
+		if (!pMission || pMission->eMissionType != CvTypes::getMISSION_BUILD() || pMission->iData2 < 0 || pMission->iData2 >= BuilderDirective::NUM_DIRECTIVES)
+			continue;
+
+		builders.push_back(pLoopUnit);
+		iLastTurn = max(iLastTurn, pMission->iPushTurn);
+	}
+
+	for (vector<CvUnit*>::iterator it = builders.begin(); it != builders.end(); ++it)
+	{
+		const MissionData* pMission = (*it)->GetHeadMissionData();
+		if (pMission->iPushTurn != iLastTurn)
+			continue;
+
+		m_assignedDirectives[(*it)->GetID()] = BuilderDirective((BuilderDirective::BuilderDirectiveType)pMission->iData2, (BuildTypes)pMission->iData1,
+			NO_RESOURCE, false, true, (short)(*it)->getX(), (short)(*it)->getY(), PlotBuildScore());
+	}
+}
+
 BuilderDirective CvBuilderTaskingAI::GetAssignedDirective(CvUnit* pUnit)
 {
+	RestoreAssignedDirectives();
+
 	int iUnitID = pUnit->GetID();
 
 	if (m_assignedDirectives.find(iUnitID) != m_assignedDirectives.end())
@@ -1424,6 +1470,8 @@ BuilderDirective CvBuilderTaskingAI::GetAssignedDirective(CvUnit* pUnit)
 
 void CvBuilderTaskingAI::SetAssignedDirective(CvUnit* pUnit, BuilderDirective eDirective)
 {
+	RestoreAssignedDirectives();
+
 	m_assignedDirectives[pUnit->GetID()] = eDirective;
 }
 
@@ -1802,6 +1850,7 @@ void CvBuilderTaskingAI::UpdateImprovementPlots()
 
 	m_directives.clear();
 	m_assignedDirectives.clear();
+	m_bRestoreAssignedDirectives = false;
 	for (vector<OptionWithScore<BuilderDirective>>::iterator it = allDirectives.begin(); it != allDirectives.end(); ++it)
 		m_directives.push_back(it->option);
 
@@ -2503,7 +2552,7 @@ vector<OptionWithScore<BuilderDirective>> CvBuilderTaskingAI::GetImprovementDire
 	// HL7 + HL8: canBuild and the theft likelyhood kept per plot for the rest of this pass (VP64SpeedP7.h)
 	VP64P7::PassScope kP7Pass(this);
 #endif
-#line 2490
+#line 2546
 	for (int iI = 0; iI < GC.getMap().numPlots(); iI++)
 	{
 		CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(iI);
@@ -3715,7 +3764,7 @@ static Likelyhood VP64P7TheftLikelyhood(const void* pOwner, const CvPlayer* pPla
 }
 
 #endif
-#line 3668
+#line 3724
 PlotBuildScore CvBuilderTaskingAI::ScorePlotBuild(CvPlot* pPlot, ImprovementTypes eImprovement, BuildTypes eBuild, const SBuilderState& sState, RouteTypes eAssumedRoute)
 {
 	PlotBuildScore score = ScorePlotBuildBase(pPlot, eImprovement, eBuild, sState, NULL, eAssumedRoute);
@@ -3834,10 +3883,10 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 	// HL8: kept per plot for one worker pass (VP64SpeedP7.h)
 	Likelyhood plotTheftLikelyhood = VP64P7TheftLikelyhood(this, m_pPlayer, pPlot);
 #else
-#line 3782
+#line 3838
 	Likelyhood plotTheftLikelyhood = GetPlotTheftLikelyhood(m_pPlayer, pPlot);
 #endif
-#line 3783
+#line 3839
 	if (pkImprovementInfo && pkImprovementInfo->IsBlockTileSteal())
 	{
 		switch (plotTheftLikelyhood)
@@ -3969,7 +4018,7 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 #if defined(VP64_SPEED_P7)
 	long long nP7Stored = 0, nP7Read = 0;
 #endif
-#line 3911
+#line 3967
 	// Calculate the best potential adjacent improvements
 	if (MOD_BALANCE_VP && bIsWithinWorkRange && eImprovement != NO_IMPROVEMENT)
 	{
@@ -4002,7 +4051,7 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 			// HL7: this plot's canBuild answers, kept for the rest of the worker pass (-1: no pass open)
 			const int iP7Row = VP64P7::Row(this, pAdjacentPlot->GetPlotIndex());
 #endif
-#line 3939
+#line 3995
 			for (int iBuild = 0; iBuild < GC.getNumBuildInfos(); iBuild++)
 			{
 				BuildTypes eOtherBuild = (BuildTypes)iBuild;
@@ -4053,11 +4102,11 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 				if (!bP7CanBuild)
 					continue;
 #else
-#line 3959
+#line 4015
 				if (!m_pPlayer->canBuild(pAdjacentPlot, eOtherBuild, true))
 					continue;
 #endif
-#line 3961
+#line 4017
 
 				int iImprovementScore = 0;
 
@@ -4090,7 +4139,7 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 	VP64P7::Count("P7_HL7S", nP7Stored);
 	VP64P7::Count("P7_HL7H", nP7Read);
 #endif
-#line 3989
+#line 4045
 
 	for (uint ui = 0; ui < NUM_YIELD_TYPES; ui++)
 	{
@@ -6636,6 +6685,7 @@ void CvBuilderTaskingAI::SetWorkerPlan(const CvPlot* pPlot, ImprovementTypes eIm
 /// they are normally only made at the start of the turn.
 void CvBuilderTaskingAI::RefreshPlans()
 {
+	RestoreAssignedDirectives();
 	map<int, BuilderDirective> oldAssignedDirectives = m_assignedDirectives;
 
 	Update();

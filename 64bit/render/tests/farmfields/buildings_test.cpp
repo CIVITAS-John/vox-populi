@@ -549,4 +549,73 @@ C5R_TEST(record_text_and_equality)
     CHECK(!FarmRowChoice().any());
 }
 
+// Ticket 5850: a map that does not wrap. The EXE's field has 2 margin columns west of the map (fog-of-war.md 15.2), so
+// plot x lies 128 samples further east than plotCentre says; LayoutInput::marginLeft = 2 moves every field, track and
+// building by exactly that, and lays out against the same world as a map with the world moved 128 west. Failing first:
+// before the fix nothing moved (the fields and buildings sat 2 plots west of their farms, the owner's Boreal game).
+C5R_TEST(margin_columns_move_fields_tracks_and_buildings_5850)
+{
+    for (int k = 0; k < 2; ++k) {   // a smaller map then a bigger one (k = 0), the reverse (k = 1)
+        for (int s = 0; s < 2; ++s) {
+            const uint32_t w = (k == s) ? 12u : 20u, h = (k == s) ? 10u : 14u;
+            LayoutInput plain = farmland(w, h, 3);   // the layout's own frame, the world moved 128 west
+            plain.worldRect[0] = -128.0f;
+            plain.worldRect[2] = static_cast<float>(64 * (w + 2) - 1);
+            LayoutInput field = farmland(w, h, 3);   // the field's frame: (w + 4) plots wide, 2 margin columns
+            field.worldRect[2] = static_cast<float>(64 * (w + 4) - 1);
+            field.marginLeft = 2;
+            FarmLayout la, lb;
+            FarmDecals da, db;
+            CHECK_OK(produce(plain, la, da));
+            CHECK_OK(produce(field, lb, db));
+            CHECK(!la.fields.empty() && !la.tracks.empty());
+            CHECK_EQ(la.fields.size(), lb.fields.size());
+            CHECK_EQ(la.tracks.size(), lb.tracks.size());
+            bool moved = la.fields.size() == lb.fields.size() && la.tracks.size() == lb.tracks.size();
+            for (size_t f = 0; moved && f < la.fields.size(); ++f) {
+                const std::vector<float>& a = la.fields[f].corners;
+                const std::vector<float>& b = lb.fields[f].corners;
+                moved = a.size() == b.size() && la.fields[f].plot == lb.fields[f].plot;
+                for (size_t i = 0; moved && i < a.size(); ++i)
+                    moved = (i % 2 == 0) ? b[i] == a[i] + 128.0f : b[i] == a[i];
+            }
+            for (size_t t = 0; moved && t < la.tracks.size(); ++t) {
+                const std::vector<float>& a = la.tracks[t].xyuv;
+                const std::vector<float>& b = lb.tracks[t].xyuv;
+                moved = a.size() == b.size();
+                for (size_t i = 0; moved && i < a.size(); ++i)
+                    moved = (i % 4 == 0) ? b[i] == a[i] + 128.0f : b[i] == a[i];
+            }
+            CHECK(moved);
+            BuildingFacts facts;
+            std::vector<FarmBuilding> ba, bb;
+            CHECK_OK(placeBuildings(plain, la, facts, rowsMedievalModern(), nullptr, ba));
+            CHECK_OK(placeBuildings(field, lb, facts, rowsMedievalModern(), nullptr, bb));
+            bool same = ba.size() == bb.size() && !ba.empty();
+            for (size_t i = 0; same && i < ba.size(); ++i)
+                same = bb[i].field == ba[i].field && std::fabs(bb[i].pos[0] - (ba[i].pos[0] + 128.0f)) < 1e-3f &&
+                       std::fabs(bb[i].pos[1] - ba[i].pos[1]) < 1e-3f && std::fabs(bb[i].facing - ba[i].facing) < 1e-4f;   // faces its fields
+            CHECK(same);
+            for (size_t i = 0; !same && i < ba.size() && i < bb.size(); ++i)
+                if (bb[i].field != ba[i].field || std::fabs(bb[i].pos[0] - (ba[i].pos[0] + 128.0f)) >= 1e-3f ||
+                    std::fabs(bb[i].pos[1] - ba[i].pos[1]) >= 1e-3f || std::fabs(bb[i].facing - ba[i].facing) >= 1e-4f) {
+                    std::printf("  record %zu: field %d / %d, x %.6f / %.6f, y %.6f / %.6f, facing %.6f / %.6f\n", i,
+                                static_cast<int>(ba[i].field), static_cast<int>(bb[i].field), ba[i].pos[0], bb[i].pos[0],
+                                ba[i].pos[1], bb[i].pos[1], ba[i].facing, bb[i].facing);
+                    break;
+                }
+            // negative: without the margin the field's layout stays at the plain frame's place (no field moved)
+            LayoutInput none = field;
+            none.marginLeft = 0;
+            FarmLayout lc;
+            FarmDecals dc;
+            CHECK_OK(produce(none, lc, dc));
+            bool anyAt = false;
+            for (size_t f = 0; f < lc.fields.size() && f < lb.fields.size(); ++f)
+                anyAt = anyAt || (lc.fields[f].corners == lb.fields[f].corners);
+            CHECK(!anyAt);
+        }
+    }
+}
+
 C5R_TEST_MAIN

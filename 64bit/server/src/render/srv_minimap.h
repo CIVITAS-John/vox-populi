@@ -36,12 +36,13 @@ struct ID3D11DeviceContext;
 struct VPShellHeader;
 struct VPShellCamera;
 namespace SrvFeed { struct Batch; struct PlotRecord; struct PlayerRecord; }
-namespace c5r { namespace minimap { struct Inputs; struct PlayerColours; struct MapInfo; struct Vec2; } }
+namespace c5r { namespace minimap { struct Inputs; struct PlayerColours; struct MapInfo; struct Vec2; struct ShoreEdge; } }
 namespace c5r { namespace ice { struct Mesh; } }
 
 namespace srvrender {
 
 struct WaterTapRecordCopy;
+namespace liveterrain { struct Journal; class LiveTerrain; }   // srv_liveterrain.h (ticket 5946)
 
 // Ticket 5207: the polar ice mesh of the ice tap (c5r::ice::Mesh: VB stride 8 with an R16G16_SNORM position in [-1, 1]
 // over the mesh's box Ice+0xFF1C, R16 indices, the chunks' triangles from their start index and base vertex) as world
@@ -54,7 +55,7 @@ bool MinimapIceTriangles(const c5r::ice::Mesh& m, std::vector<c5r::minimap::Vec2
 bool MinimapRiverTriangles(const std::vector<WaterTapRecordCopy>& recs, std::vector<c5r::minimap::Vec2>* out, std::string* why);
 
 // Ticket 5207: the DLL's minimap calls, handed over by server/src/remote/srv_remote_objects.cpp before it forwards them
-// to the EXE (any thread; queued under a lock, read by the next tick; nothing kept while the pass is off).
+// to the EXE (any thread; queued under a lock, read by the next tick; off, the newest calls only: ticket 5729).
 // GameplayMinimapUnitSelect(x, y): kind kMinimapDotUnitSelect (the white dot, id 0); GameplayMinimapNotification(x, y,
 // id): kind kMinimapDotPing (a yellow ping of that id). minimap-server.md 2.5.
 enum { kMinimapDotUnitSelect = 1, kMinimapDotPing = 2 };
@@ -82,8 +83,11 @@ uint8_t MinimapColourByte(double value);
 // The map's grid for the pass from the camera block's grid constants (minimap-server.md 4.11): ox = the grid's ox (32 W);
 // oy = the grid's oy less its hex-to-world y translation (the grid has 2 margin rows north and south: its oy is
 // (H + 4) x 27.71, the plot-centre offset H x 27.71); the world size = the grid's samples x scale (64 W, 0.866 x 64 (H + 4)).
-// cam null or its grid not valid for a W x H map: MapInfo::setDefaults() (the same numbers from W and H). Exposed for the
-// scene-bundle test.
+// Ticket 5922: m->wrapX is read (set it before the call). A map that does not wrap has 2 margin columns left and right too:
+// the world size is the grid's, 64 (W + 4) wide, as stock's minimap takes it, and ox = the grid's ox less (its hex-to-world x
+// translation - 32) = 32 W + 32 (the translation is 128 there, 32 on a map that wraps; 4.11).
+// cam null or its grid not valid for a W x H map with that wrap: the same numbers from W and H (MapInfo::setDefaults()).
+// Exposed for the scene-bundle test.
 void MinimapFillMap(const VPShellCamera* cam, int w, int h, c5r::minimap::MapInfo* m);
 // Ticket 5207: the drawn width the EXE computed at game start (2.1: R+0x110). The broadcast carries only paddingX =
 // (width - drawn) / 2 with integer halving, so width - 2 paddingX is one pixel too wide when width - drawn is odd (60 x 40:
@@ -91,6 +95,38 @@ void MinimapFillMap(const VPShellCamera* cam, int w, int h, c5r::minimap::MapInf
 // only when it gives the broadcast's paddingX back; else width - 2 paddingX. Exposed for the scene-bundle test.
 int MinimapDrawnWidth(int width, int height, int paddingX, const c5r::minimap::MapInfo& m);
 
+// Ticket 5946 (minimap-server.md 8): the coast of stock's minimap is the live terrain's shoreline. Made from the live
+// terrain's journal of the load, i.e. the very plot table, map seed and grid block its producer was given at the field's
+// hand-over, so the two cannot part. False with `why` (out cleared): no producer in this load, no seed, a table or grid
+// block that does not hold together. Exposed for the scene-bundle test.
+bool MinimapShoreline(const liveterrain::Journal& j, std::vector<c5r::minimap::ShoreEdge>* out, std::string* why);
+
+// The shoreline of the load in play, kept by the pass while it is on. Render thread. The journal opens when the EXE has
+// built the load's field (after the DLL read the save or made the map, under the load screen) and keeps the load's table
+// whatever changes in play. A new game or a load in the running game: loadBegin() drops the old one; the old journal, still
+// there until the new field, is not taken again unless its table has the new map's land and coast (the same save loaded again).
+class MinimapShore
+{
+public:
+	MinimapShore();
+	~MinimapShore();
+	// One step per tick; true when edges() changed. plots: the DLL's table, W x H. *line: the load's log line, else empty.
+	bool step(const liveterrain::Journal* j, const std::vector<SrvFeed::PlotRecord>& plots, uint32_t W, uint32_t H, double nowMs,
+	          std::string* line);
+	bool loadBegin();   // true when edges() changed
+	bool off();         // the pass is switched off: nothing is kept
+	const std::vector<c5r::minimap::ShoreEdge>& edges() const { return m_edges; }
+	uint32_t loadSeq() const { return m_seq; }   // the journal taken (0: none yet)
+
+private:
+	std::vector<c5r::minimap::ShoreEdge> m_edges;
+	uint32_t m_seq = 0, m_old = 0;   // taken; the load before (not to be taken again)
+	uint32_t m_w = 0, m_h = 0;
+	double m_since = -1;             // waiting for the load's journal since (ms); -1: not waiting
+	bool m_noted = false;            // this load's line was written
+};
+
+class LiveWorker;   // srv_live_worker.h (ticket 5801)
 class MinimapPass
 {
 public:
@@ -99,13 +135,23 @@ public:
 	// Before the render thread starts (or on it, before the first tick). install: the game install (the Minimap textures).
 	void configure(bool on, const std::wstring& install);
 	bool on() const { return m_on; }
-	// After every drain that returned true. live: the batch came from the live feed (SrvFeed::CopyPlots matches it).
+	// Ticket 5729, on the render thread between two frames: [Renderer] ServerMinimap changed in a running game. On: as after
+	// a start with 1 (the state feed() kept while off, a whole new picture, a failed pass tried again). Off: the shared
+	// textures are dropped and the server's part of the block says "no picture". hdr: the main section (may be null).
+	// worker (ticket 5801): reads the textures at the first switch to on (null: the tick does, as at a start); until they are
+	// there the pass waits as it does for its other inputs, and the game draws its own minimap.
+	void setLive(bool on, const std::wstring& install, VPShellHeader* hdr, std::shared_ptr<LiveWorker> worker = nullptr);
+	// After every drain that returned true, also while off (ticket 5729: the cities, players and plots are kept). live: the batch came from the live feed (SrvFeed::CopyPlots matches it).
 	void feed(const SrvFeed::Batch& b, bool live);
 	// Ticket 5207, before each tick: the scene's ice mesh and its generation (null: no ice), and the water tap's records
 	// with the reader's accepted count (null: no tap yet: the river layer keeps 5202's stand-in). Converted only when a
 	// generation or the count moved.
 	void meshes(const std::shared_ptr<const c5r::ice::Mesh>& ice, uint32_t iceGen, const std::vector<WaterTapRecordCopy>* water,
 	            int64_t waterAccepted);
+	// Ticket 5946, before each tick and only while on() (off: returns at once, nothing read or kept): the scene's live terrain
+	// (null: none yet, or switched off), whose journal gives the coast (MinimapShore). Read by the next tick, not kept.
+	void shoreline(const liveterrain::LiveTerrain* lt);
+	bool shorelinePending() const;   // a source waits for the next tick (tests)
 	// After the polls of every pass: inputs, draw on change, publish; the heartbeat. hdr: the main section (null: nothing).
 	// fog (ticket 5472): the fog scene's EXE-side whole-map override while it is on (null: none), for MinimapFillPlots.
 	void tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeader* hdr, const MinimapFogOverride* fog = nullptr);
@@ -119,6 +165,7 @@ public:
 
 private:
 	struct Impl;
+	void feedState(const SrvFeed::Batch& b, bool live);
 	std::unique_ptr<Impl> m;
 	bool m_on = false;
 	uint64_t m_published = 0;

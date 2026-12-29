@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <condition_variable>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -986,6 +987,24 @@ Status ParticleRenderer::reset(float worldWidth, float worldHeight, uint32_t see
     return m_impl->sim.reset(worldWidth, worldHeight, m_impl->settings, m_impl->flow, seed, m_impl->frames);
 }
 
+Status particleDrawRect(const float viewProj[16], const CloudWorld& w, float outMin[2], float outMax[2])
+{
+    if (!viewProj || !finiteN(viewProj, 16)) return Status::fail(Err::BadLayout, "particleDrawRect: matrix not finite");
+    const water::World box = toWaterWorld(w);
+    water::Footprint fp, fpY;
+    C5R_TRY(water::viewFootprint(viewProj, box, fp));
+    water::World open = box;   // the same footprint without the clamp in y (cloud.cpp planeBlocks)
+    open.minY = -std::numeric_limits<float>::max();
+    open.maxY = std::numeric_limits<float>::max();
+    C5R_TRY(water::viewFootprint(viewProj, open, fpY));
+    const auto bound = [](float v) { return std::max(-1.0e9f, std::min(1.0e9f, v)); };   // a near-horizontal view
+    outMin[0] = fp.minX;
+    outMax[0] = fp.maxX;
+    outMin[1] = bound(fpY.minY);
+    outMax[1] = bound(fpY.maxY);
+    return Status::Ok();
+}
+
 Status ParticleRenderer::frame(ID3D11DeviceContext* ctx, const ParticleInput& in, ParticleStats* stats)
 {
     Impl* p = m_impl;
@@ -1004,15 +1023,16 @@ Status ParticleRenderer::frame(ID3D11DeviceContext* ctx, const ParticleInput& in
             return Status::fail(Err::BadLayout, "ParticleRenderer::frame: a matrix of view " + std::to_string(v) + " not finite");
     // the previous frame's step (on its worker thread) first
     C5R_TRY(p->join());
-    // footprints, then every view's sprites into one list, sorted back to front (fog-of-war.md 10.1)
+    // footprints, then every view's sprites into one list, sorted back to front (fog-of-war.md 10.1). The sprites are
+    // taken from the rectangle that goes on past the north and south edge (ticket 5930); the step below is not.
     const water::World ww = toWaterWorld(w);
-    water::Footprint fp[kMaxViews];
-    for (uint32_t v = 0; v < in.numViews; ++v) C5R_TRY(water::viewFootprint(in.views[v].viewProj, ww, fp[v]));
+    water::Footprint fp0;
+    C5R_TRY(water::viewFootprint(in.views[0].viewProj, ww, fp0));
+    float lo[kMaxViews][2], hi[kMaxViews][2];
+    for (uint32_t v = 0; v < in.numViews; ++v) C5R_TRY(particleDrawRect(in.views[v].viewProj, w, lo[v], hi[v]));
     p->sprites.clear();
-    for (uint32_t v = 0; v < in.numViews; ++v) {
-        const float a[2] = {fp[v].minX, fp[v].minY}, b[2] = {fp[v].maxX, fp[v].maxY};
-        C5R_TRY(p->sim.emit(in.views[v].viewProj, a, b, p->perRow, p->du, p->dv, p->sprites));
-    }
+    for (uint32_t v = 0; v < in.numViews; ++v)
+        C5R_TRY(p->sim.emit(in.views[v].viewProj, lo[v], hi[v], p->perRow, p->du, p->dv, p->sprites));
     // back to front: the order of sortSprites, the sprites written in that order straight into the buffer (0692 cut C),
     // without the sprites that no view can show (0692 cut D)
     if (p->cull) cullOrder(p->sprites, in.views, in.numViews, p->order);
@@ -1066,7 +1086,7 @@ Status ParticleRenderer::frame(ID3D11DeviceContext* ctx, const ParticleInput& in
         ctx->PSSetShaderResources(0, 2, none);
     }
     // one step for the next frame, in view 0's footprint (stock: the step job started after the draw)
-    const float a[2] = {fp[0].minX, fp[0].minY}, b[2] = {fp[0].maxX, fp[0].maxY};
+    const float a[2] = {fp0.minX, fp0.minY}, b[2] = {fp0.maxX, fp0.maxY};
     if (stats) *stats = p->sim.stats();   // the step of the previous frame and this frame's sprites
     p->launch(a, b);
     return Status::Ok();

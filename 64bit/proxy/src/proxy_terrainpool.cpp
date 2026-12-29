@@ -7,10 +7,16 @@
 // option is [Memory] FreeTerrainReserve (D255), read from the proxy's options at each call. The main thread is the
 // proxy's boot thread (the ui channel: the thread that called DllGetGameContext). Design and the live numbers:
 // research/03-dll-engine-boundary/upstream-13810-terrain-memory.md sections 6 and 8.
+// Ticket 5780: after the usage line the same hook packs the one-value blocks of the new map ([Memory] PackTerrain,
+// proxy_terrainpack.h, section 9 there), with the option's value of the moment this game was started or loaded.
 #include "proxy_rt_internal.h"
 #include "proxy_ifaces.gen.h"
 #include "vp64_options.h"
 #include "proxy_terrainpool.h"
+#include "proxy_options.h"   // ticket 5732: LiveOptionsBeforeLoad
+#include "proxy_terrainpack.h"
+#include "proxy_scenes_kept.h"   // ticket 5822
+#include "proxy_addrspace.h"     // ticket 5822: DetectWine
 
 namespace
 {
@@ -81,11 +87,21 @@ struct Lock
 	~Lock() { InterlockedExchange(&g_lock, 0); }
 };
 
+bool g_packThisMap = false;   // ticket 5780: [Memory] PackTerrain when the game now loading was started
+void LogLine(const char* line) { ProxyRtInt::Log("%s", line); }
+
 void Before(const char* trigger)
 {
+	// ticket 5732: the look at the options file first, so that its values count for this very load (proxy_options.h); outside
+	// the lock, because it posts to the server
+	Vp64Opt::Options now;
+	ProxyRtInt::LiveOptionsBeforeLoad(trigger, &now);
 	Lock l;
 	ProductEnv e;
-	ProxyTerrainPool::BeforeGame(e, ProxyRtInt::ProxyOptions().FreeTerrainReserve() != 0, trigger);
+	g_packThisMap = now.PackTerrain() != 0;   // of this load's values, as the lines below (ProxyOptions() has the process start's)
+	// Ticket 5822: the number of leaders' scenes the EXE keeps, before it loads the first one of this game
+	ProxyScenesKept::BeforeGame(e.ImageBase(), now.LeaderScenesKept(), ProxyAddrSpace::DetectWine(), trigger, LogLine);
+	ProxyTerrainPool::BeforeGame(e, now.FreeTerrainReserve() != 0, trigger);
 }
 }  // namespace
 
@@ -109,5 +125,6 @@ void ProxyHook_ICvGameContext3_SetGraphicsInitialized(Proxy_ICvGameContext3& sel
 		Lock l;
 		ProductEnv e;
 		ProxyTerrainPool::AfterMapBuild(e);
+		ProxyTerrainPack::AfterMapBuild(e, g_packThisMap);
 	}
 }

@@ -808,6 +808,7 @@ public:
 	void RollOverAssetCounter() { m_iGlobalAssetCounterAllPreviousTurns += m_iGlobalAssetCounterCurrentTurn; m_iGlobalAssetCounterCurrentTurn = 0; }
 
 	void SetClosestCityMapDirty();
+	void UpdateClosestCityByPlots(const CvPlot* pPlot);
 	//assuming a typical unit
 	int GetClosestCityDistancePathLength(  const CvPlot* pPlot, bool bMajorOnly=false );
 	CvCity* GetClosestCityByPathLength(  const CvPlot* pPlot, bool bMajorOnly=false );

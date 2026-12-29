@@ -17,6 +17,14 @@
 //   cut-more    the DLL read 1 byte more than the file holds (so it is not the loaded save)
 //   cut-other   the end is an exception in ICvPlayer1::Read, not in kRtE_StreamRead
 //   cut-nofn    no load-bytes function was set (direct mode)
+// Ticket 6030, the same command line: the DLL refuses <save file> (5997's line); the save is looked for on a thread of its
+// own, and the end comes whatever that search does:
+//   refused          the search finds the save (or, with none in the Documents folder, says so)
+//   refused-throw    the search throws a C++ exception (from the SrvNow stand-in, on any thread but the first)
+//   refused-hang     the search does not come back (the SrvNow stand-in sleeps there)
+//   refused-fault    the search reads memory that is not there
+//   refused-late     the search comes back after the wait, and the process still runs: it logs nothing any more
+//   refused-locked   the save cannot be opened (this program holds it open without sharing)
 // Server functions stood in: SrvLog (stdout and <run dir>\server.log), SrvRunDir, SrvCfgStr, SrvNow, SrvBuildIdText, and
 // SrvRt::PulledBytes (the load's bytes: the save's body prefix, LoadBytes below). The save container's Civ5* readers are
 // the real ones (srv_civ5save.cpp; the 0744 cases never reach them: no file name, a body prefix under 64 bytes).
@@ -27,6 +35,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include "remote/srv_exe_crash.h"
@@ -39,6 +48,9 @@ std::string g_runDir;
 LARGE_INTEGER g_t0, g_freq;
 CRITICAL_SECTION g_cs;
 int g_hookCalls = 0;
+int g_trap = 0;             // ticket 6030: SrvNow on another thread: 1 throws, 2 sleeps, 3 faults, 4 is late
+DWORD g_mainThread = 0;
+ULONGLONG g_refusedAt = 0;   // when the DLL's refusal line was handed over
 }  // namespace
 
 void SrvLog(const char* szFormat, ...)
@@ -67,6 +79,20 @@ const char* SrvRunDir() { return g_runDir.c_str(); }
 std::string SrvCfgStr(const char*, const char* szDefault) { return szDefault ? szDefault : ""; }
 double SrvNow()
 {
+	if(g_trap && GetCurrentThreadId() != g_mainThread)
+	{
+		if(g_trap == 1)
+			throw std::runtime_error("unit: the search throws (ticket 6030)");
+		if(g_trap == 2)
+			Sleep(60000);
+		if(g_trap == 3)
+			RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, NULL);   // as a bad read raises it; ASan does not stop on it
+		if(g_trap == 4)
+		{
+			g_trap = 0;
+			Sleep(3500);
+		}
+	}
 	LARGE_INTEGER t;
 	QueryPerformanceCounter(&t);
 	return (double)(t.QuadPart - g_t0.QuadPart) / (double)g_freq.QuadPart;
@@ -95,6 +121,8 @@ void StandinReportAndExit(int code, const char* szWhy)
 {
 	++g_hookCalls;
 	printf("END %d\n", code);
+	if(g_refusedAt)
+		printf("AFTER %llu ms\n", GetTickCount64() - g_refusedAt);
 	fflush(stdout);
 	if(code != 0 && code != 3)
 		SrvExeCrash::WriteFatalRecord(code, szWhy ? szWhy : "");
@@ -118,6 +146,8 @@ const char* kMismatch = "CvGame.cpp[11010]: CvGame::Read - WARNING - Save data h
                         "corruption or crash is likely. Save Hash = [0x9b1c10f9-0xbd3db0a1-0x2727ecfe-0x06656a49] Game Hash = "
                         "[0x4510836f-0x6b3aac37-0x0fa52c26-0x20ec3e4f]";
 const char* kSentinel = "CustomMods.cpp[618]: CheckSentinel - Deserialization Error\n";
+// CvGlobals.cpp ReportMajorCivCountMismatch (ticket 5997), the part that is read
+const char* kRefused = "This save was made with an older version of the DLL. The game will now close.";
 const char* kOther = "CustomMods.cpp[100]: CustomMods::prefetchCache - Cached 412 options";
 
 void Begin()
@@ -143,7 +173,7 @@ int Case(const std::string& name)
 {
 	printf("PID %lu\n", GetCurrentProcessId());
 	fflush(stdout);
-	if(name.compare(0, 3, "cut") == 0)
+	if(name.compare(0, 3, "cut") == 0 || name.compare(0, 7, "refused") == 0)
 	{
 		// Ticket 5245: the load of g_saveFile as srv_remote_savevariant.cpp begins it in remote mode (no file name, the
 		// body's hash and first 4 KiB), then the read past the end of its stream: SrvRt::End's ReportAndExit(6, ...)
@@ -163,6 +193,25 @@ int Case(const std::string& name)
 		SrvSaveMods::SetEndHook(&StandinReportAndExit);
 		SrvSaveMods::BeginLoad(NULL, reinterpret_cast<const unsigned char*>(g_loadBody.data()) + 4, "Release-5.5-unit",
 		                       g_loadBody.substr(0, 4096));
+		if(name.compare(0, 7, "refused") == 0)
+		{
+			g_mainThread = GetCurrentThreadId();
+			g_trap = name == "refused-throw" ? 1 : name == "refused-hang" ? 2 : name == "refused-fault" ? 3 :
+			         name == "refused-late" ? 4 : 0;
+			if(name == "refused-late")
+				SrvSaveMods::SetEndHook(&ReturningHook);
+			if(name == "refused-locked" &&
+			   CreateFileA(g_saveFile.c_str(), GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL) == INVALID_HANDLE_VALUE)
+				return 2;
+			g_refusedAt = GetTickCount64();
+			Log(kRefused);
+			if(name == "refused-late")
+			{
+				Sleep(1500);
+				printf("TRAP %d\n", g_trap);
+				return 0;
+			}
+		}
 		printf("RETURNED\n");
 		Fatal(6, name == "cut-other" ? "exe_exception: the engine threw a C++ exception in ICvPlayer1::Read (unit)"
 		                             : "exe_exception: the engine threw a C++ exception in kRtE_StreamRead (exe_exception: "

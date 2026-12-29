@@ -150,4 +150,10 @@ std::string StopTitleKeeperOrderly();
 void StopTitleKeeper();
 // One line: ticks, changes (the first and the re-applications), failures.
 std::string TitleKeeperStatus();
+// Ticket 5670: [Shell] WindowTitlePrefix changed live (the proxy's apply step; any thread). With a keeper running the new
+// prefix is handed to its thread (2): at its next tick the old prefix comes off the game window's title and the new one
+// goes on (an empty one leaves the EXE's title), with one "options: live: ... applied" line to log. Without a keeper (the
+// start's prefix was empty): an empty prefix changes nothing (1); another starts the keeper as a start would (1, or 0 when
+// it cannot start). 0 also for a prefix that is not valid UTF-8. *text: one clause.
+int SetTitlePrefixLive(const std::string& prefixUtf8, TitleLogFn log, std::string* text);
 }  // namespace ProxyPack

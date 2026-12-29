@@ -207,6 +207,7 @@ struct ForcedOn : srvextras::UnitExtra
 	bool unit(const UnitExtraUnit& u, UnitOverride& io, std::string& why) override { return in->unit(u, io, why); }
 	bool animating() const override { return in->animating(); }
 	bool takeNote(std::string& line) override { return in->takeNote(line); }
+	void settle() override { in->settle(); }   // ticket 5670
 };
 
 std::unique_ptr<UnitsExtras> Module(ForcedOn* x, bool ours = true)
@@ -413,6 +414,37 @@ bool CaseLoadRing()
 	if(d < -kPi)
 		d += 2 * kPi;
 	EXPECT(Near(d * kRing, 24, 0.05f));
+	return true;
+}
+
+// Ticket 5670 (live options): off at the start, the extra keeps its history through track(); an order given while off is
+// on its ring at the switch-on (no take-off of minutes ago), a stop given while off is parked (no landing played)
+bool CaseLiveSettle()
+{
+	g_log.clear();
+	Fixture f;
+	ForcedOn* x = new ForcedOn();
+	x->on = false;
+	std::unique_ptr<UnitsExtras> m = Module(x);
+	EXPECT(!m->anyOn());
+	f.core.setExtras(m.get());
+	f.feed(m.get(), {Ev(f.seq++, SrvFeed::kUnitActivityChanged, 3, 1001, 5, 5, 27)}, 1050);   // a load's setup send: on its ring
+	f.feed(m.get(), {Ev(f.seq++, SrvFeed::kUnitActivityChanged, 0, 4001, 5, 2, 23),           // the order given while off
+	                 Ev(f.seq++, SrvFeed::kUnitActivityChanged, 3, 1001, 2, 5, 27)},          // the stop given while off
+	       1500);
+	InterceptCounts n;
+	EXPECT(CountsOf(x, n) && n.activityEvents == 3 && n.takeOffs == 1 && n.landings == 1);   // fed while off
+	BuiltFrame b;
+	f.core.build(nullptr, &f.grid, 1600, b);
+	EXPECT(Find(b, 0, 4001) && !Find(b, 0, 4001)->has_root);   // off: nothing of the extra drawn
+	x->on = true;
+	m->configure(Vp64Opt::Options(), true);
+	EXPECT(m->anyOn());
+	f.core.build(nullptr, &f.grid, 60000, b);
+	const cu::UnitInput* p = Find(b, 0, 4001);
+	EXPECT(p && p->has_root && Near(DistFrom(*p, kAx, kAy), kRing, 0.05f));   // on the ring at once, as after a load
+	EXPECT(Find(b, 3, 1001) && !Find(b, 3, 1001)->has_root);                  // landed while off: parked
+	EXPECT(CountsOf(x, n) && n.patrols == 1 && n.takingOff == 0 && n.landing == 0);
 	return true;
 }
 
@@ -998,7 +1030,8 @@ struct Case
 	const char* name;
 	bool (*fn)();
 };
-const Case kCases[] = {{"intercept_math", CaseMath},   {"intercept_choice", CaseChoice}, {"intercept_load_ring", CaseLoadRing},
+const Case kCases[] = {{"intercept_live_settle", CaseLiveSettle},   // ticket 5670
+                        {"intercept_math", CaseMath},   {"intercept_choice", CaseChoice}, {"intercept_load_ring", CaseLoadRing},
                        {"intercept_arcs", CaseArcs},   {"intercept_off", CaseOff},       {"intercept_db_ranges", CaseDbRanges},
                        {"intercept_held", CaseHeld},   {"intercept_fixed_ring", CaseFixedRing},
                        {"intercept_promotion_note", CasePromotionNote}, {"intercept_no_activity_note", CaseNoActivityNote},

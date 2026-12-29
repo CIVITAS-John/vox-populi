@@ -253,6 +253,7 @@ struct PipelineStepTimes {
     double styleMs = 0;      // the style's cubes and LUT (read and created on the style's first use)
     double constantsMs = 0;  // the bake constants
     double postMs = 0;       // BakePost::run (decals, normal, shadow, cache bake, compression, the output textures)
+    PostStepTimes post;      // ticket 6014: postMs by part (post.h), taken inside BakePost::run
     double copyMs = 0;       // the copies into the caller's array slices
     double gpuTimerMs = 0;   // the GPU timer's end (Deferred: flush and collect; Blocking: the wait for the GPU)
     double threadMs = 0;     // this thread's own CPU time (user + kernel) in the bake: far below totalMs = it waited
@@ -332,6 +333,10 @@ struct PipelineConfig {
     // Issue 0417: a log sink (one line per call, no newline; null = none). A bake of slowBakeMs or more of CPU is logged
     // with its steps ("pipeline: slow bake: ..."; the first 32), and the first firstUseLogs bakes that made a first use
     // (a texture, a style, a height page) are logged with theirs ("pipeline: first use: ..."). The warm-up's report too.
+    // Ticket 6014: and the post step of the bakes with a near pair by part, "pipeline post split 1s: near n=...": written by
+    // the first bake that starts a second or more after the line's first near bake (so a line may come late: ago= is the
+    // time since that first bake; the near bakes after the last line are not written). Means per near bake that succeeded.
+    // Ticket 6039: gshadow=, gcache=, gindex= are parts of grids=, gfree= of cleanup=; faults= and gfaults= are page faults.
     void (*log)(void* user, const char* line) = nullptr;
     void* logUser = nullptr;
     double slowBakeMs = 500.0;

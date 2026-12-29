@@ -12,6 +12,10 @@ namespace Vp64Opt
 {
 struct Options;
 }
+namespace vpll  // proxy/include/vp_lualean.h (ticket 5605)
+{
+struct Slot;
+}
 
 namespace ProxyRtInt
 {
@@ -29,6 +33,13 @@ void ServerHung(const char* reason);
 // the player's reason (stage multiplayer, code mixed-lobby), vp64helper failed, then the end (exit code 3). Never
 // returns; a second caller on another thread waits for the end.
 __declspec(noreturn) void MixedLobbyStop(const char* key, const char* what, vpipc::Handle h);
+// Ticket 5836 (K83; D118): the host of the multiplayer game this player joined does not run this DLL (the DLL refused the
+// host's settings, proxy_join_guard.h): the error report in the player's words (stage multiplayer-host, code
+// base-game-host) and the popup. starting = false: the player is in the room, returns and the game goes on. true: the
+// host starts the game: vp64helper failed, then the end (exit code 3); never returns.
+void JoinHostRefused(bool starting);
+// Ticket 5836: the server is there to answer: a call's result is the DLL's own, not the default of a failed call.
+bool ServerAnswers();
 // Seconds since the proxy's clock started (boot).
 double Now();
 
@@ -63,6 +74,9 @@ void AfterUpdate();
 // ---- served runtime methods (kRtE_*), proxy_lua.cpp ---------------------------------------------------------------
 // Handles a kRtE_* method; false = unknown method.
 bool LuaServe(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch);
+// Ticket 5906: the Lua token index gives its nodes back at a map generation's end (ProxyLocal::PlotGenAfter, outside
+// its g_cs; takes the Lua lock).
+void LuaTokenIndexDrop(long gen);
 
 // ---- issue 2700 (local answers, proxy_local.cpp) ---------------------------------------------------------------
 // Counts a call the proxy answered without a crossing: per method, traffic direction "local", the frame marker.
@@ -73,6 +87,22 @@ bool ThreadChannel(uint32_t& chan);
 void LogErrPublic(const char* fmt, ...);
 // A local-answer check failed: under strict=1 the process ends with exitCode (after the log), else nothing.
 void StrictViolation(int exitCode, const char* why);
+// Ticket 5641: the server's program as the boot ini names it (server_exe, UTF-8): the background autosave's worker.
+std::string ServerExePath();
+
+// ---- ticket 5605 (fork #90): the lean crossing of a DLL Lua call (kRt_LuaCallLean, vp_lualean.h) ----------------
+// The calling thread's channel for a lean call, or NULL: no endpoint, a thread whose channel is not decided yet (its
+// first call decides it: the general path's Begin), or a thread at the staging depth limit (the general path fails such
+// a call; the lean path must not succeed where it fails). The caller then takes the general path.
+vpipc::Channel* LeanChannel();
+// Sends one kRt_LuaCallLean on ch (from LeanChannel): the request (fid, word, argc slots) written straight into the
+// channel's call writer, no staging frame. Keeps every rule of ProxyRt::Begin/End/Finish whose result can differ for a
+// Lua call (proxy_rt.cpp says which are constant and skipped). pureListed: the function is pure-listed with local
+// answers on (proxy_lua.cpp g_fnPure, LuaMode() != 0): no CallStart/CallEnd at all (KB 8.7 "Purity and epochs").
+// true: r reads the RETURN in place in the channel's data area (valid until this thread's next send on ch). false: the
+// call failed and the failure policy ran (CallFailed), as for any call.
+bool LuaCallLean(vpipc::Channel& ch, uint32_t fid, uint32_t word, const vpll::Slot* slots, uint32_t argc,
+                 bool pureListed, vpipc::Reader& r);
 
 // ---- counters ---------------------------------------------------------------------------------------------------
 // A value the Lua codec could not carry (logged once per type name, counted).
@@ -100,6 +130,12 @@ std::string OptionsGuard(bool d33, const std::string& sessionWhy, bool writesSer
 std::string CompositeGuard(bool d33, const std::string& sessionWhy, bool writesServerCfg, const char* refused);
 // The values in force in the proxy (the defaults before OptionsBoot).
 const Vp64Opt::Options& ProxyOptions();
+// Ticket 5436 (proxy_setup_fp.h): starts the setup fingerprint's walk with this boot's files and the options in force. False
+// when it runs already, could not start, or the patch is off. Any thread.
+bool SetupFpBegin();
+// Whether a network game starts that walk by itself: only while the real sync checks are on (ProxySetupFp::SyncChecksOn).
+// Reads this boot's server.cfg; asked once per process, in the first network game.
+bool SetupFpWanted();
 }  // namespace ProxyRtInt
 
 // ---- ticket 4662 (D165 option 3, proxy_pacing.h): for DetachOnUnload, which does not include proxy_pacing.h ------

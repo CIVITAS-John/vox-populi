@@ -3249,6 +3249,9 @@ Open: the tail frame and the middle frames of the short flashes above; cannon sm
 tick, v += k v dt_e with k = +0x194 and dt_e = dt x +0x220, so one tick multiplies v by f = 1 + k x +0x220 x dt; with
 f <= 0 (a frame of 1 / (|k| x +0x220) or longer, k < 0) the velocity stops (f = 0) or reverses (f < 0) `[C, arithmetic]`.
 **Stock does exactly the same; nothing to fix** `[C, the read below]`.
+*Corrected 2026-12-18 by 5786 `[C]`: links 6 and 7 below are the **leader scene's** path, not the world's. In the world the particles get
+the world timer's step (`QueryPerformanceCounter`, **at most 0.2 s a frame**: `../02-exe-internals/frame-time.md`), through the particle
+job 0x6882A0. The rule per step and the results up to 100 ms stay; for a frame over 0.2 s ours is not like stock.*
 
 - **Which emitters** `[C: the parsed .psb of the pure_vp install, first key, the 232 .psb that 4788's census reaches, 941
   emitter blocks; scratch script drag_list.py, W300, 2026-12-08 17:2x EST]`: drag below 0 in 402 blocks, above 0 in 229,
@@ -3272,7 +3275,7 @@ f <= 0 (a frame of 1 / (|k| x +0x220) or longer, k < 0) the velocity stops (f = 
      (0x89E300);
   5. the EXE's particle-system wrapper (0x8F6D50) adds dt to its clock and calls the system tick with dt unchanged; the
      effect manager's frame update (0x717210) and the small gate before it (0x60EAF0) pass dt unchanged;
-  6. the world view's update (0x6A36A0, slot +0xC of its class's table at 0xA1DAE0) passes its float argument unchanged
+  6. the leader scene's update (corrected 2026-12-18, was "the world view's"; 0x6A36A0, slot +0xC of its class's table at 0xA1DAE0) passes its float argument unchanged
      to the effect manager (and to the camera and the other per-frame updates beside it);
   7. **the application's frame (0x4B3EA0)**: dt = (GetTickCount now - the last frame's count) x 0.001, the raw frame
      time in whole milliseconds (a count that wrapped restarts from 0), **with no minimum, maximum or fixed step**, then

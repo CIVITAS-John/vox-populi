@@ -25,6 +25,7 @@
 //    only); declarations below (Lua*), the call path in proxy_lua.cpp LuaCallImpl.
 #pragma once
 #include "proxy_rt.h"
+#include "vp_wait_note.h"
 #include <string>
 
 namespace ProxyLocal
@@ -34,6 +35,8 @@ void Configure(bool on, bool verify, int test);  // test: 0 none, 1 local_test=s
 void InitTables();
 // After the endpoint exists: the lock-want shared memory (Local\VPProxyLock_<pid>). false: local lock answers off.
 bool InitShared();
+// Ticket 5792: the server's wait note in that memory (vp_wait_note.h); NULL without it (local_answers=0)
+const vpwn::Page* WaitNote();
 bool On();
 bool Verify();
 
@@ -91,6 +94,8 @@ enum { kPlotTerrain = 0, kPlotFeature, kPlotImprovement, kPlotFog, kPlotRiver, k
 // The plot generation: the calls that can free or reallocate the map's plot array (ProxyRt::Begin / End).
 bool PlotGenBefore(uint32_t method);  // true: pass to PlotGenAfter
 void PlotGenAfter(bool changed);
+// Ticket 5670: a count that moves at each of those calls (local answers on or off): a reader's "same map" test.
+long PlotGeneration();
 // ICvMap1::GetPlot(x, y) on the canonical map: a new wrapper over the plot's permanent object, or kCross.
 void* PlotAnswer(uint32_t method, vpipc::Handle mapH, int x, int y);
 // A plot getter's value (field: kPlot*; arg: IsRevealed's team * 2 + debug, else 0) from the block; false: cross.

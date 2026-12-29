@@ -72,6 +72,8 @@
 #include "frame_source.h"    // issue 3304: the hand-over behind vpframe::FrameSource (v3 here, ring in shell/frame)
 #include "ring_source.h"     // issue 3302's ring source, selected by handover=ring
 #include "lk_late.h"         // issue 0150: late starts and overruns of the lockstep wait
+#include "log_lines.h"       // ticket 5961: when the interval lines are written
+#include "lk_quiet.h"        // ticket 5947: which held frame is LOUD
 #include "lk_hung.h"         // ticket 0997: the exact wait's hung rules, counted only over time the composite ran (fork #22)
 #include "vp_pacing.h"       // ticket 0688: the frame-pacing instruments (epic 0686 P1)
 #include "log_queue.h"       // ticket 0898: the log's lines leave the EXE's main thread (a queue and one writer thread)
@@ -210,6 +212,7 @@ struct Config
 	int staleMs = 1000;
 	int requestResize = 1;
 	int statsMs = 1000;
+	int statsLogMs = vplines::kIntervalLogMs;   // ticket 5961: how often the interval lines are written; 0 = at every stats_ms
 	int traceFrames = 2;
 	int camera = 1;             // issue 3007: read the EXE's camera at every Present and publish it (kill switch: 0)
 	int cameraTest = 0;         // test only: 1 = stall (count Presents, publish nothing), 2 = corrupt (shift view 0),
@@ -272,6 +275,7 @@ struct Config
 	// A/B only); lockstep_hung_ms ends an exact wait (VPFRAME_HUNG_MS_*); hung_sink_test=1 logs the proxy call (tests)
 	int lockstepExact = 1, hungMs = VPFRAME_HUNG_MS_DEFAULT, hungSinkTest = 0, modeNote = 0, hungNote = 0;
 	wchar_t modeText[24] = L"", hungText[24] = L"";
+	int presentSkipTest = 0;    // ticket 5712, present_skip_test=1 (tests only): our Present hook runs, the real Present does not
 	// ticket 0922: lockstep_busy_cap_ms: while the server says busy and its progress word moves, the no-frame limit does not
 	// end an exact wait, up to this many ms from the wait's start (0 = the busy rule off; VPFRAME_BUSY_CAP_MS_*)
 	int busyCapMs = VPFRAME_BUSY_CAP_MS_DEFAULT, busyCapNote = 0;
@@ -452,6 +456,12 @@ static void ReadConfig(Config& c, int sources = CFG_ALL)
 	if (get(L"stale_ms", v, MAX_PATH) && v[0]) c.staleMs = _wtoi(v);
 	if (get(L"request_resize", v, MAX_PATH) && v[0]) c.requestResize = _wtoi(v);
 	if (get(L"stats_ms", v, MAX_PATH) && v[0]) c.statsMs = std::max(100, _wtoi(v));
+	if (get(L"stats_log_ms", v, MAX_PATH) && v[0])   // ticket 5961; not a number: the default
+	{
+		wchar_t* end = nullptr;
+		const long n = wcstol(v, &end, 10);
+		c.statsLogMs = end == v ? d.statsLogMs : (int)std::max(0L, std::min(3600000L, n));
+	}
 	if (get(L"trace_frames", v, MAX_PATH) && v[0]) c.traceFrames = _wtoi(v);
 	if (get(L"camera", v, MAX_PATH) && v[0]) c.camera = _wtoi(v) != 0;
 	if (get(L"camera_test", v, MAX_PATH)) c.cameraTest = !_wcsicmp(v, L"stall") ? 1 : !_wcsicmp(v, L"corrupt") ? 2 : !_wcsicmp(v, L"late") ? 3 : 0;
@@ -531,6 +541,7 @@ static void ReadConfig(Config& c, int sources = CFG_ALL)
 	if (get(L"lockstep_busy_cap_ms", v, MAX_PATH) && v[0])   // ticket 0922
 		c.busyCapMs = (int)ParseClampedInt(v, VPFRAME_BUSY_CAP_MS_DEFAULT, 0, VPFRAME_BUSY_CAP_MS_MAX, c.busyCapNote, c.busyCapText, _countof(c.busyCapText));
 	if (get(L"hung_sink_test", v, MAX_PATH) && v[0]) c.hungSinkTest = _wtoi(v) != 0;
+	if (get(L"present_skip_test", v, MAX_PATH) && v[0]) c.presentSkipTest = _wtoi(v) != 0;
 	if (get(L"handover", v, MAX_PATH) && v[0])
 	{
 		wcsncpy_s(c.handoverText, v, _TRUNCATE);
@@ -737,7 +748,10 @@ static int g_noNewFrame;
 static double g_ageSum; static int g_nAge;
 static int g_srvNew, g_srvDrop, g_dups, g_timeouts, g_missedIns, g_clearsTotal, g_framesInt;
 static int g_missNoMatch, g_missNoAnchor, g_missNoExec, g_missNotReady, g_insWrong, g_insChecked, g_listsTotal, g_untagged, g_noDraw;
-static int64_t g_intervalStart;
+static int64_t g_intervalStart;                 // the open interval: from the last write of its lines
+static int64_t g_tickStart;                     // ticket 5961: the last stats tick (stats_ms)
+static float g_ftMaxI;                          // the open interval's longest frame, ms
+static vplines::Interval g_statsRule;           // whether a tick writes the lines
 
 static void Push(float* a, int& n, double v) { if (n < kMaxSamples) a[n++] = (float)v; }
 
@@ -1461,6 +1475,8 @@ static bool CamReadForPublish(VPShellCamera& b, int64_t now, uint32_t& st)
 static bool LkPresentPublish(int64_t& stamp);
 static void LkPresentPublished(int64_t frameId, uint32_t st);
 
+static bool LsNoWorld(uint32_t st);   // ticket 5819, below
+
 // Render thread, every Present of the target swap chain.
 static void CamOnPresent()
 {
@@ -1477,6 +1493,7 @@ static void CamOnPresent()
 	VPShellCamera& b = g_camBlk;
 	uint32_t st;
 	if (!CamReadForPublish(b, now, st)) return;
+	b.flags = (b.flags & ~VPCAM_FLAG_NO_WORLD) | (LsNoWorld(st) ? VPCAM_FLAG_NO_WORLD : 0u);   // ticket 5819
 	b.frameStamp = stamp;
 	CamWriteBlock(cb, b);
 	LkPresentPublished(stamp, st);                          // issue 3304: the publish block (source VPPUB_PRESENT), no wait
@@ -1534,6 +1551,8 @@ static int64_t g_lsPrevRet;              // when the target's previous Present r
 static int64_t g_lsFirstExec, g_lsScBefore, g_lsScAfter, g_lsInsEnd, g_lsUvAtScQpc;
 static LONG g_lsUvAtSc, g_lsUvAtPrev;
 static LONG g_lsOnAtPrev;               // ticket 0844: the hook was on at the last Present (on for the whole frame since)
+// Ticket 5819: whether the frame that ends at this Present had no world update (a leader's screen); before LsOnPresent.
+static bool LsNoWorld(uint32_t st) { return VPCamNoWorld(st, g_lsOn != 0, g_lsOnAtPrev != 0, g_lsUvCount, g_lsUvAtPrev); }
 static int g_lsScIdx; static DWORD g_lsScTid;
 static int64_t g_lsSrvFrame, g_lsSrvRel, g_lsSrvCamRead, g_lsSrvStamp;
 struct LsCam { int64_t stamp, readQpc; };
@@ -1919,6 +1938,7 @@ static bool g_fsFailLogged;
 static void CloseFrameSection()
 {
 	UnitFilter_PublishJoin();   // ticket 0876: the worker's LkTapsDone uses g_fs and g_fsTap
+	if (g_fs) UnitFilter_PremiseEnded("the frame section was closed");   // ticket 5889: before the unmap (the tick reads it)
 	if (g_fs) UnmapViewOfFile(g_fs);
 	if (g_fsMap) CloseHandle(g_fsMap);
 	if (g_fsCam) CloseHandle(g_fsCam);
@@ -1979,7 +1999,7 @@ static bool g_lkUvWait;                    // that publish asked for a wait (loc
 static int64_t g_lkUvQpc, g_lkUvDeadline;
 static DWORD g_presentTid;                 // the thread that presents the target; UpdateViews must run on it
 static volatile bool g_lkUvDead;           // an exception in the UpdateViews publish: Present publishes from then on
-static bool g_lkWrongThreadLogged, g_lkPresentNoteLogged, g_lkSrcFailLogged;
+static bool g_lkWrongThreadLogged, g_lkPresentNoteLogged, g_lkSrcFailLogged, g_lkInsThreadLogged;
 static bool g_lkGaveUp;
 static int g_lkMissRow;
 static int64_t g_lkCntDrawn, g_lkCntExact, g_lkCntMiss, g_lkCntWaitOff;   // cumulative, mirrored into the publish block
@@ -2042,6 +2062,25 @@ static void LkWritePublish(int64_t F, uint32_t src, bool wait, int64_t& pubQpc, 
 	InterlockedIncrement((volatile LONG*)&p->seq);
 	LkPub& e = g_lkPubTab[F & 255]; e.f = F; e.qpc = pubQpc;
 	SetEvent(g_fsCam);
+}
+
+// Ticket 5931: a standstill (a system sleep, a suspend) between the publish and the end of the exact wait used up the
+// published deadline while nobody ran: the server then gave every redraw of the frame only 2 s of GPU time (ring_sink.cpp
+// CpuWait), and a slower GPU ended the game. LkExactWait calls this when it sees such a gap, with the moment its own
+// lockstep_hung_ms runs out (lkhung::Wait: from + hung): the server may work on the frame exactly as long as the composite
+// waits for it, never longer. The hung verdicts do not read the deadline. One aligned 64-bit store and no seqlock round:
+// the block's other fields stay, so either value is a whole record, and the server never finds the block being written.
+static int g_lkDeadlineLogs;   // the lines written (up to 20 per process)
+static void LkMoveDeadline(int64_t deadline, double gapMs)
+{
+	if (!g_fs || !g_lkUvDeadline || deadline <= g_lkUvDeadline) return;
+	const double byMs = QpcToMs(deadline - g_lkUvDeadline);
+	g_lkUvDeadline = deadline;
+	InterlockedExchange64((volatile LONGLONG*)&VPFRAME_PUBLISH(g_fs)->deadlineQpc, deadline);
+	if (g_lkDeadlineLogs >= 20) return;
+	g_lkDeadlineLogs++;
+	Log("lockstep: exact: %.1f s passed without the wait (a standstill, or a long EXE frame after the publish): the frame's deadline for "
+		"the server is moved by %.1f s to the end of this wait's lockstep_hung_ms (ticket 5931)", gapMs / 1000.0, byMs / 1000.0);
 }
 
 // A bounded wait: until ready() or the deadline. Sleeps on `ev` (may be null) plus a high-resolution timer in slices of at
@@ -2302,6 +2341,39 @@ extern "C" __declspec(dllexport) int __cdecl VPShell_RingSync(char* out, unsigne
 {
 	if (!out || n < 2) return -1;
 	return RingStateText(out, n) ? 1 : 0;
+}
+
+// Ticket 5670 (D426 step 5): a live change of an option the composite reads at its load, from the proxy's apply step
+// (proxy_shell.cpp ProxyShell::CompositeLive; any thread). Returns 1 taken, 0 an unknown key, -1 a value out of range.
+//   max_fps (VP64Options.ini [Performance] MaxFrameRate, 0..kMaxFpsCap): g_cfg.maxFps, read by the target's Present at
+//     every frame; FrameCapWait starts a new schedule at the next Present ("frame cap: max_fps=N in force"), 0 ends it.
+//   model_capture_staging ([Performance] ModelCaptureStaging, 0 or 1): taken at the next Present (unit_filter.cpp).
+extern "C" __declspec(dllexport) int __cdecl VPShell_SetLive(const char* key, int value)
+{
+	if (!key) return 0;
+	if (!strcmp(key, "max_fps"))
+	{
+		if (value < 0 || value > kMaxFpsCap) return -1;
+		// the render thread's copy now, and the shared one a later config apply copies from (a reload re-reads
+		// VPSHELL_MAX_FPS, which the proxy sets to the same value)
+		EnterCriticalSection(&g_cfgLock);
+		g_cfgShared.maxFps = value;
+		g_cfgShared.maxFpsNote = 0;
+		LeaveCriticalSection(&g_cfgLock);
+		InterlockedExchange((volatile LONG*)&g_cfg.maxFps, (LONG)value);
+		Log("frame cap: max_fps=%d set by a live change (VP64Options.ini [Performance] MaxFrameRate, ticket 5670): from the "
+		    "next Present", value);
+		return 1;
+	}
+	if (!strcmp(key, "model_capture_staging"))
+	{
+		if (value != 0 && value != 1) return -1;
+		UnitFilter_SetCaptureStaging(value);
+		Log("model_capture_staging=%d set by a live change (VP64Options.ini [Performance] ModelCaptureStaging, ticket 5670): "
+		    "from the next Present", value);
+		return 1;
+	}
+	return 0;
 }
 static int g_srcKind = -1, g_srcSlots, g_srcSync;
 static bool g_srcOpen;
@@ -2572,6 +2644,9 @@ struct PcSec
 	int64_t selfQpc;   // the main thread's time in PcPresent and PcWorld this second
 	int ageN;
 	int64_t endQpc;
+	double elMs;       // ticket 5961: the line's real interval, why it was written, the early writes refused in it
+	const char* why;
+	uint32_t refused;
 };
 struct PcFreeze { int64_t q0, q1, takenBefore, takenAfter; double ms; int frames; };
 struct PcMsg { int kind; PcSec s; PcFreeze f; };   // kind 1 = a second, 2 = a freeze
@@ -2590,7 +2665,8 @@ static PcRun g_pcRun;                       // main thread
 static PcRun g_pcSnap;                      // the control thread's copy, handed over by g_pcSnapReady
 static volatile LONG g_pcSnapReady;
 static int64_t g_pcSnapQpc;                 // main thread: the last copy
-static PcSec g_pcSec;                       // main thread: this second
+static PcSec g_pcSec;                       // main thread: the open interval (a second, or stats_log_ms)
+static int g_pcFreezeLines;                 // ticket 5961: freeze lines since the last tick (kPcFreezeLinesPerSec)
 static vppacing::WorldTracker g_pcWt;
 static double g_pcLastFtMs;                 // this Present's interval (PcPresent), for PcWorld's moving time
 static float g_pcCam[3];
@@ -2684,7 +2760,8 @@ static void PcWorldBody(LkRow& r)
 	if (p.freezeMs >= 100.0) g_pcRun.freezes100++;
 	if (p.freezeMs < kPcFreezeLogMs) return;
 	g_pcRun.freezes50++;
-	if (++g_pcSec.freezes50 > kPcFreezeLinesPerSec) { g_pcSec.unlogged++; return; }
+	g_pcSec.freezes50++;
+	if (++g_pcFreezeLines > kPcFreezeLinesPerSec) { g_pcSec.unlogged++; return; }
 	PcMsg m; memset(&m, 0, sizeof(m));
 	m.kind = 2;
 	m.f.q0 = p.freezeStartQpc; m.f.q1 = p.freezeEndQpc; m.f.ms = p.freezeMs; m.f.frames = p.freezeFrames;
@@ -2710,16 +2787,24 @@ static void PcWorld(LkRow& r)
 	g_pcSec.selfQpc += Qpc() - s0;
 }
 
-// Main thread, from StatsTick: the second's numbers into the ring, and every 10 s a copy of the run for the control thread.
-static void PcSecond(int64_t now)
+// Main thread, from StatsWrite: the interval's numbers into the ring.
+static void PcSecond(int64_t now, double elMs, const char* why, uint32_t refused)
 {
 	if (!g_cfg.pacing || g_pcStop) return;
 	PcMsg m; memset(&m, 0, sizeof(m));
 	m.kind = 1;
 	m.s = g_pcSec;
 	m.s.endQpc = now;
+	m.s.elMs = elMs; m.s.why = why; m.s.refused = refused;
 	PcPush(m);
 	memset(&g_pcSec, 0, sizeof(g_pcSec));
+}
+
+// Main thread, at every stats tick: the bound of the freeze lines, and every 10 s a copy of the run for the control thread.
+static void PcTick(int64_t now)
+{
+	g_pcFreezeLines = 0;
+	if (!g_cfg.pacing || g_pcStop) return;
 	if (!g_pcSnapQpc) g_pcSnapQpc = now;
 	if (now - g_pcSnapQpc >= 10 * g_freq.QuadPart && !g_pcSnapReady)
 	{
@@ -2768,10 +2853,11 @@ static void PcDrain()
 		{
 			const PcSec& s = m.s;
 			Log("pacing 1s: world=%d presents=%d ft_max=%.2f wu=%d wui_max=%.2f moving=%d freezes=%d freeze_ms=%.1f freeze_max=%.1f "
-				"freezes50=%d unlogged=%d age_mean=%.2f age_max=%.2f self_us=%.1f self_ns_per_present=%.0f dropped=%ld qpc_end=%lld qpc_now=%lld",
+				"freezes50=%d unlogged=%d age_mean=%.2f age_max=%.2f self_us=%.1f self_ns_per_present=%.0f dropped=%ld qpc_end=%lld qpc_now=%lld "
+				"el_ms=%.0f log=%s early_refused=%u",
 				s.world, s.presents, s.ftMax, s.wu, s.wuiMax, s.moving, s.freezes, s.freezeMs, s.freezeMax, s.freezes50, s.unlogged,
 				s.ageN ? s.ageSum / s.ageN : -1.0, s.ageN ? s.ageMax : -1.0, QpcToMs(s.selfQpc) * 1000.0,
-				s.presents ? QpcToMs(s.selfQpc) * 1e6 / s.presents : 0.0, (long)g_pcDropped, s.endQpc, Qpc());
+				s.presents ? QpcToMs(s.selfQpc) * 1e6 / s.presents : 0.0, (long)g_pcDropped, s.endQpc, Qpc(), s.elMs, s.why, s.refused);
 		}
 		else if (m.kind == 2)
 			Log("pacing freeze: ms=%.1f frames=%d qpc0=%lld qpc1=%lld taken_after=%lld", m.f.ms, m.f.frames, m.f.q0, m.f.q1, m.f.takenAfter);
@@ -2871,7 +2957,21 @@ extern "C" __declspec(dllexport) int __cdecl VPShell_FlushTotals(const char* why
 		// ticket 0898: the proxy's TerminateProcess follows: what is queued goes to the file now, every later line synchronously
 		vplogq::EnterSync(g_lq);
 		vplogq::DrainLocked(g_lq);
-		if (ring) PcDrain();
+		if (ring)
+		{
+			PcDrain();
+			// ticket 5961: the open interval too (up to stats_log_ms long), with what was counted until g_pcStop
+			if (g_cfg.statsLogMs > 0 && g_cfg.pacing && g_pcSec.presents && g_intervalStart)
+			{
+				PcMsg m; memset(&m, 0, sizeof(m));
+				m.kind = 1;
+				m.s = g_pcSec;
+				m.s.endQpc = Qpc();
+				m.s.elMs = QpcToMs(m.s.endQpc - g_intervalStart); m.s.why = "end"; m.s.refused = g_statsRule.refused;
+				PcPush(m);
+				PcDrain();
+			}
+		}
 		Log("pacing: the process ends (why=%s): %s; the ring %s (ticket 0697)", w, detail && *detail ? detail : "(no detail)",
 			ring ? "drained" : "busy: its last lines are lost");
 		memcpy(&g_pcFinalRun, (const void*)&g_pcRun, sizeof(g_pcRun));
@@ -3813,6 +3913,7 @@ template <class Pred> static int LkExactWait(Pred ready, HANDLE ev, HANDLE timer
 	// age from max(heartbeat, the wait's start), a freeze inside the wait (a gap between two passes over 1 s) not counted
 	lkhung::Wait w;
 	w.Begin(Qpc(), f, g_cfg.hungMs, g_cfg.busyCapMs, g_src->newest());
+	if (w.t0 - g_lkUvQpc > w.gap) LkMoveDeadline(w.from + w.hung, QpcToMs(w.t0 - g_lkUvQpc));   // ticket 5931: before the wait
 	for (bool first = true;; first = false)
 	{
 		if (ready())
@@ -3826,6 +3927,7 @@ template <class Pred> static int LkExactWait(Pred ready, HANDLE ev, HANDLE timer
 		if (const int64_t gap = w.Pass(now))
 		{
 			g_lkxFreezes++;
+			LkMoveDeadline(w.from + w.hung, QpcToMs(gap));   // ticket 5931: inside the wait
 			if (g_lkxFreezeLogs < 20)
 			{
 				g_lkxFreezeLogs++;
@@ -3899,6 +4001,7 @@ static void LkxSinkAsk(const char* reason)
 	}
 }
 
+static void StatsWriteOpen(int64_t now, const char* why);   // ticket 5961 (with StatsTick, below)
 static void LkxHungEnd(int r, double stallMs, double hbAgeMs, int64_t want)
 {
 	g_lkxHung = true;
@@ -3914,6 +4017,7 @@ static void LkxHungEnd(int r, double stallMs, double hbAgeMs, int64_t want)
 		_snprintf_s(reason, _TRUNCATE, "no frame delivered for %.1f s, heartbeat alive (heartbeat age %.1f s)", stallMs / 1000.0, hbAgeMs / 1000.0);
 	Log("LOUD: lockstep: the server is HUNG: %s; frame %lld not drawn, the wait ended (lockstep_hung_ms=%d, hung end %lld); no wait until a frame "
 		"is ready at the insertion; the proxy's failure route is asked for", reason, want, g_cfg.hungMs, g_lkxHungEnds);   // D118, D240
+	StatsWriteOpen(Qpc(), "hung");   // ticket 5961: before the proxy is asked, which may end the process
 	LkxSinkAsk(reason);
 }
 
@@ -3935,8 +4039,9 @@ static void LkxSinkPoll()
 // ---- ticket 0691 (MC #11169): frames the server HOLDS for EXE inputs (vp_frame.h VPFrameHoldReason) ----------------------
 // A live load deadlocked: the server held the first map frame for inputs only later EXE frames bring, while the EXE's frame
 // waited for it (research/05-graphics-composition/renderer-in-server-design.md 3.2). Such a frame is not waited for and
-// shows no server world (as at a load; never an older world): held_skip, each LOUD. A run of held frames longer than
-// lockstep_hung_ms (the EXE presenting meanwhile) is a fault: one LOUD line, held_faults, the proxy's failure route.
+// shows no server world (as at a load; never an older world): held_skip, LOUD by ticket 5947's rule (below). A run of held
+// frames longer than lockstep_hung_ms (the EXE presenting meanwhile) is a fault: one LOUD line, held_faults, the proxy's
+// failure route.
 // Ticket 0880 (fork issue #12's reload path): the run's clock counts only the time of its lockstep frames (a world
 // UpdateViews the composite waits at). A frame without one (the strategic view, an AI leader screen, any frame whose camera
 // is not the map's) neither holds nor ends the run, and the run's wall clock used to run on across it: a reload straight
@@ -3945,7 +4050,7 @@ static void LkxSinkPoll()
 // stuck hold in the map view still reaches lockstep_hung_ms and stays fatal with its text.
 static int64_t g_lkCntHeld;                // cumulative held skips, mirrored into the publish block (heldSkips)
 static int64_t g_lkHeldRunQpc;             // the first held skip of the current run (0: no run); a lockstep frame not held ends it
-static int64_t g_lkHeldRunFrames, g_lkHeldFaults, g_lkHeldLogQpc;
+static int64_t g_lkHeldRunFrames, g_lkHeldFaults;
 static bool g_lkHeldRunFault;
 static int64_t g_lkHeldRunCountQpc;        // 0880: the start of the run's counted stretch now running (0: paused)
 static double g_lkHeldRunMs;               // 0880: the run's counted time (its lockstep frames only), against lockstep_hung_ms
@@ -3986,13 +4091,21 @@ static void LkHoldText(uint32_t r, char* out, size_t n)
 	if (r & VPHOLD_TEST) strcat_s(out, n, " test");
 }
 
+// Ticket 5947: which held frame is LOUD (lk_quiet.h). A hold before the load's first server frame is every load's; it is LOUD
+// only past its bound. A hold in play, or one of a load that is not known, is LOUD at its first frame. Then once a second.
+static lkquiet::Hold g_lkQuiet;
+static lkquiet::Lines g_lkQuietLines;
+static uint32_t g_lkHeldRunWhy;            // 5947: the hold reasons of the run, all its frames
+
 static void LkHeldSkip(int64_t want, uint32_t reasons, double waitedMs)
 {
 	const int64_t now = Qpc();
+	double stepMs = 0;   // 5947: the counted time of this step
 	if (!g_lkHeldRunQpc)
 	{
-		g_lkHeldRunQpc = now; g_lkHeldRunFrames = 0; g_lkHeldRunFault = false; g_lkHeldLogQpc = 0;
+		g_lkHeldRunQpc = now; g_lkHeldRunFrames = 0; g_lkHeldRunFault = false;
 		g_lkHeldRunCountQpc = now; g_lkHeldRunMs = 0; g_lkHeldRunNoUv = 0;   // 0880
+		g_lkQuiet.End(); g_lkHeldRunWhy = 0;   // 5947: a run forgotten by a new target has no end line
 	}
 	else if (!g_lkHeldRunCountQpc)   // 0880: the first held frame after frames without a lockstep UpdateViews
 	{
@@ -4004,17 +4117,17 @@ static void LkHeldSkip(int64_t want, uint32_t reasons, double waitedMs)
 				"UpdateViews not counted; ticket 0880)", want, g_lkHeldRunMs, QpcToMs(now - g_lkHeldRunQpc), g_lkHeldRunNoUv);
 		}
 	}
-	else { g_lkHeldRunMs += LkHeldStepMs(now, want); g_lkHeldRunCountQpc = now; }   // 0997: a step at most 1 s
+	else { stepMs = LkHeldStepMs(now, want); g_lkHeldRunMs += stepMs; g_lkHeldRunCountQpc = now; }   // 0997: a step at most 1 s
 	g_lkHeldRunFrames++; g_lkCntHeld++; g_lkI.heldSkips++;
 	const double runMs = g_lkHeldRunMs, wallMs = QpcToMs(now - g_lkHeldRunQpc);
 	char why[160]; LkHoldText(reasons, why, sizeof(why));
-	// each held skip LOUD; after the run's fault once per second (the proxy ends the game there)
-	if (!g_lkHeldRunFault || QpcToMs(now - g_lkHeldLogQpc) >= 1000.0)
+	g_lkHeldRunWhy |= reasons;
+	const bool ofLoad = g_lkQuiet.OfLoad(g_camBlk.gridSeq);   // 5947
+	if (g_lkQuiet.Frame(g_camBlk.gridSeq, stepMs, (reasons & VPHOLD_NO_FIELD) != 0) && g_lkQuietLines.Take(QpcToMs(now)))
 	{
-		g_lkHeldLogQpc = now;
 		Log("LOUD: lockstep: held_skip: the server holds frame %lld for EXE inputs (reasons %s): not waited for (%.2f ms until the hold "
-			"was seen), no server world in this frame (held run: %lld frames, %.0f ms counted, %.0f ms wall)", want, why, waitedMs,
-			g_lkHeldRunFrames, runMs, wallMs);
+			"was seen), no server world in this frame (held run: %lld frames, %.0f ms counted, %.0f ms wall); %s (ticket 5947)", want, why,
+			waitedMs, g_lkHeldRunFrames, runMs, wallMs, ofLoad ? "a map load without its first server frame, longer than such a hold lasts" : "in play");
 	}
 	if (!g_lkHeldRunFault && runMs > (double)g_cfg.hungMs)
 	{
@@ -4035,9 +4148,11 @@ static void LkHeldRunEnd(int64_t want)
 	if (!g_lkHeldRunQpc) return;
 	const int64_t now = Qpc();
 	if (g_lkHeldRunCountQpc) g_lkHeldRunMs += LkHeldStepMs(now, want);   // 0997
+	char why[160]; LkHoldText(g_lkHeldRunWhy, why, sizeof(why));   // 5947
 	Log("lockstep: held run ended at frame %lld: %lld frames held, %.0f ms counted, %.0f ms wall, %lld frames without UpdateViews not "
-		"counted%s", want, g_lkHeldRunFrames, g_lkHeldRunMs, QpcToMs(now - g_lkHeldRunQpc), g_lkHeldRunNoUv,
-		g_lkHeldRunFault ? " (after its fault)" : "");
+		"counted%s; reasons %s; %s (ticket 5947)", want, g_lkHeldRunFrames, g_lkHeldRunMs, QpcToMs(now - g_lkHeldRunQpc), g_lkHeldRunNoUv,
+		g_lkHeldRunFault ? " (after its fault)" : "", why,
+		g_lkQuiet.End() ? "a map load's ordinary hold" : "reported above");
 	g_lkHeldRunQpc = 0; g_lkHeldRunCountQpc = 0;
 }
 
@@ -4076,6 +4191,13 @@ static void CompositeSource(ID3D11RenderTargetView* rtv)
 	row.kind = LK_NONE;
 	if (!EnsureResources()) return;
 	if (!LkEnsureSource()) { row.kind = LK_NONE; g_lkI.none++; g_noDraw++; return; }
+	// Ticket 5712 (fork PR #110): we are inside a call of the EXE on its immediate context (or its Present), so this thread has
+	// the context until we return, whichever thread opened the source.
+	if (!g_lkInsThreadLogged && GetCurrentThreadId() != g_presentTid)
+	{
+		g_lkInsThreadLogged = true;
+		Log("lockstep: the insertion runs on thread %u, the target presents on %u (ticket 5712; logged once)", GetCurrentThreadId(), g_presentTid);
+	}
 	if (g_ring) g_ring->pollRender();
 	else g_src->poll(t0);
 	const int64_t want = g_lkUvF;
@@ -4239,7 +4361,7 @@ static void CompositeSource(ID3D11RenderTargetView* rtv)
 	if (tk == vpframe::Take::None) kind = LK_NONE;
 	else if (!want) kind = LK_NOPUB;
 	else kind = f.frameId == want ? LK_EXACT : LK_OLDER;
-	switch (kind) { case LK_EXACT: g_lkI.exact++; break; case LK_OLDER: g_lkI.older++; break; case LK_NONE: g_lkI.none++; break; default: g_lkI.nopub++; break; }
+	switch (kind) { case LK_EXACT: g_lkI.exact++; g_lkQuiet.Drawn(g_camBlk.gridSeq); break; case LK_OLDER: g_lkI.older++; break; case LK_NONE: g_lkI.none++; break; default: g_lkI.nopub++; break; }
 	if (want)
 	{
 		if (kind == LK_EXACT) { g_lkMissRow = 0; g_lkCntExact++; }
@@ -5714,6 +5836,7 @@ static bool AdoptTarget(IDXGISwapChain* sc, const char* how, LONG seq = 0)
 
 static void DropTarget(const char* why)
 {
+	UnitFilter_PremiseEnded("the composite dropped its target");   // ticket 5889: the latch's target is gone
 	InterlockedExchangePointer((PVOID volatile*)&g_vtTarget, nullptr);   // ticket 0895: its copy stays (never freed), unchecked
 	g_vtTargetCopy = nullptr;
 	UiProbeFree();   // ticket 5224: its staging ring belongs to the device
@@ -5733,6 +5856,7 @@ static void ResetIntervalStats()
 	g_camOkI = g_camBadI = g_camRetryI = g_camLogI = 0; g_nCamT = 0;
 	g_waitGaveUpCount = 0;
 	g_sceneTargetNoUv = 0;   // ticket 0844
+	g_ftMaxI = 0; g_statsRule.refused = 0;   // ticket 5961
 	memset(&g_lkI, 0, sizeof(g_lkI)); g_nLkWait = 0; g_nLkUv = 0; g_lkLate = lklate::Counts();   // issue 3304
 	EnterCriticalSection(&g_recLock); g_nRec = 0; LeaveCriticalSection(&g_recLock);
 }
@@ -5741,6 +5865,7 @@ static void ApplyConfigIfChanged()
 {
 	LONG v = g_cfgVersion;
 	if (v == g_cfgApplied) return;
+	StatsWriteOpen(Qpc(), "reset");   // ticket 5961: the interval so far, under the values it ran with (it is reset below)
 	EnterCriticalSection(&g_cfgLock);
 	Config old = g_cfg;
 	g_cfg = g_cfgShared;
@@ -5758,23 +5883,22 @@ static void ApplyConfigIfChanged()
 		{
 			CloseShared();
 			CloseDepthShared();
+			UnitFilter_PremiseEnded("the main section was closed");   // ticket 5889: before the unmap (the tick reads it)
 			UnmapViewOfFile(g_hdr); g_hdr = nullptr; CloseHandle(g_section); g_section = nullptr;
 		}
 	}
 	g_timeoutsInRow = 0; g_waitGaveUp = false; g_waitGaveUpLogged = false;   // issue 3014: a new config waits again
 	g_lkGaveUp = false; g_lkMissRow = 0; g_lkxHung = false; g_lkHeldRunQpc = 0; g_lkHeldRunCountQpc = 0;   // issue 3304, tickets 0691, 0880: likewise
 	ResetIntervalStats();
-	g_intervalStart = Qpc();
+	g_intervalStart = g_tickStart = Qpc();
 }
 
 static void FrameCapStatsLine(int64_t now);   // ticket 0959 (with FrameCapWait, below)
 
-static void StatsTick(int64_t now)
+// The open interval's lines, whatever its length; a new interval begins. Render thread, or the process's end (no other thread).
+static void StatsWrite(int64_t now, const char* why)
 {
-	if (!g_intervalStart) { g_intervalStart = now; return; }
-	DepthProbeLog(now);   // issue 3208 (only with depth_probe=1)
-	double el = QpcToMs(now - g_intervalStart);
-	if (el < g_cfg.statsMs) return;
+	const double el = QpcToMs(now - g_intervalStart);
 	double ftM, ftP, ftX, ccM, ccP, ccX, lM, lP, lX, aM, aP, aX, gM, gP, gX, fM, fP, fX, wM, wP, wX, rM, rP, rX;
 	int nCc = g_nCc, nLat = g_nLat, nAcq = g_nAcq, nGpu = g_nGpu, nGpuF = g_nGpuF, nGpuW = g_nGpuW;
 	MeanP99(g_gpuF, g_nGpuF, fM, fP, fX);
@@ -5796,7 +5920,7 @@ static void StatsTick(int64_t now)
 		"lat_n=%d lat_mean=%.2f lat_p99=%.2f age_mean=%.2f srv_new=%d srv_drop=%d dup=%d nodraw=%d timeouts=%d wait_off=%d missed_ins=%d miss_nomatch=%d miss_noanchor=%d miss_noexec=%d miss_notready=%d "
 		"ins_checked=%d ins_wrong=%d scene_target_no_uv=%ld lists_pf=%.1f untagged=%d clears_pf=%.1f stale=%d srv=%u/%u tex=%ux%u bb=%ux%u "
 		"cam=%s cam_ok=%d cam_bad=%d cam_retry=%d cam_views=%u cam_mode=%u cam_grid=%u cam_log_suppressed=%d cam_us_mean=%.2f cam_us_p99=%.2f "
-		"tap=%s tap_fail=%s tap_copies=%ld%s",
+		"tap=%s tap_fail=%s tap_copies=%ld log=%s early_refused=%u%s",
 		el, kModeNames[g_cfg.mode], kInsNames[g_cfg.insert], kRuleNames[g_cfg.tagRule], g_framesInt, ftM, ftP, ftX, nCc, ccM, ccP, ccX, nRec, rM, rP,
 		nAcq, aM, aP, g_noNewFrame, nGpu, gM, gP, nGpuF, fM, fP, nGpuW, wM, wP,
 		nLat, lM, lP, g_nAge ? g_ageSum / g_nAge : 0.0, g_srvNew, g_srvDrop, g_dups, g_noDraw, g_timeouts, g_waitGaveUpCount, g_missedIns, g_missNoMatch, g_missNoAnchor, g_missNoExec, g_missNotReady,
@@ -5804,7 +5928,7 @@ static void StatsTick(int64_t now)
 		g_framesInt ? (double)g_clearsTotal / g_framesInt : 0.0, (int)g_stale, g_openPid, g_openGen, g_localW, g_localH, g_bbW, g_bbH,
 		g_camLastStatus == 0xFFFFFFFFu ? "-" : VPCamStatusName(g_camLastStatus), g_camOkI, g_camBadI, g_camRetryI, g_camBlk.numViews, g_camBlk.viewMode,
 		g_camBlk.gridSeq, g_camLogSuppressed, cmM * 1000.0, cmP * 1000.0,
-		TapStateName((uint32_t)g_tapLastState), TapFailName((uint32_t)g_tapLastFail), (long)g_tapCopies, g_disabled ? " DISABLED" : "");
+		TapStateName((uint32_t)g_tapLastState), TapFailName((uint32_t)g_tapLastFail), (long)g_tapCopies, why, g_statsRule.refused, g_disabled ? " DISABLED" : "");
 	UnitFilter_StatsLine(Log, el);   // issue 4752: "unitfilter 1s:" and "unitfilter totals:" (not "stats": shellrun.stats() parses those)
 	FrameCapStatsLine(now);          // ticket 0959: "frame cap 1s:" while a cap is in force (not "stats")
 	if (LsRows() || g_nLsD)
@@ -5816,7 +5940,6 @@ static void StatsTick(int64_t now)
 			g_lsOn, g_nLsD, dM, dMin, dX, g_lsNoSc, g_lsNoUv, g_lsUvMulti, g_lsUvCount, g_lsHead, g_lsDropped);
 	}
 	g_nLsD = 0; g_lsNoSc = g_lsNoUv = g_lsUvMulti = 0;
-	RingStateCopy();   // ticket 0875: for "pacing totals:" and VPShell_RingSync
 	if (SourcePath() || g_lkI.pubUv || g_lkI.pubPresent)
 	{
 		// issue 3304: one line per interval (not "stats": shellrun.stats() parses those)
@@ -5834,18 +5957,68 @@ static void StatsTick(int64_t now)
 			"waits=%d wait_mean_us=%.1f wait_p99_us=%.1f wait_max_us=%.1f late_start=%d overrun=%d overrun_max_us=%.1f wait_off=%d giveups=%d recoveries=%d gave_up=%d "
 			"depth=%d depth_nodsv=%d depth_refused=%d depth_nosrc=%d cmp_n=%d cmp_diff=%d uv_us_mean=%.2f uv_us_p99=%.2f uv_us_max=%.2f "
 			"wrong_thread=%d src_fail=%d last_f=%lld rows=%ld dropped=%ld unbaked_n=%d gray_frames=%d gray_tiles=%lld mode=%s hung_ms=%d hung_ends=%d dead_ends=%d hung=%d "
-			"held_skip=%d held_faults=%d notmap=%d nouv=%d busy_waits=%lld%s",
+			"held_skip=%d held_faults=%d notmap=%d nouv=%d busy_waits=%lld%s el_ms=%.0f",
 			g_cfg.lockstep, g_src ? g_src->name() : "-", (int)g_srcOpen, g_cfg.boundUs, g_cfg.giveup, g_lsState == 1 ? (g_lsOn ? "on" : "off") : g_lsState < 0 ? "refused" : "none",
 			g_lkI.pubUv, g_lkI.pubPresent, g_lkI.exact, g_lkI.older, g_lkI.none, g_lkI.nopub, g_lkI.noins,
 			g_lkI.waits, wM, wP, wX, g_lkLate.lateStart, g_lkLate.overrun, g_lkLate.overrunMaxUs, g_lkI.waitOff, g_lkI.giveups, g_lkI.recoveries, (int)g_lkGaveUp,
 			g_lkI.depthN, g_lkI.depthNoDsv, g_lkI.depthRefused, g_lkI.depthNoSrc, g_lkI.cmpN, g_lkI.cmpDiff, uM, uP, uX,
 			g_lkI.wrongThread, g_lkI.srcFail, g_lkLastF, (long)g_lkHead, (long)g_lkDropped, g_lkI.unbakedN, g_lkI.grayFrames,
 			(long long)g_lkI.grayTiles, g_cfg.lockstepExact ? "exact" : "bounded", g_cfg.hungMs, g_lkI.hungEnds, g_lkI.deadEnds, (int)g_lkxHung,
-			g_lkI.heldSkips, g_lkI.heldFaults, g_lkI.notMap, g_lkI.noUv, (long long)g_lkxBusyWaits, ring);   // 0691; notmap: 0866; nouv: 5140; busy_waits: 0922 (cumulative)
+			g_lkI.heldSkips, g_lkI.heldFaults, g_lkI.notMap, g_lkI.noUv, (long long)g_lkxBusyWaits, ring, el);   // 0691; notmap: 0866; nouv: 5140; busy_waits: 0922 (cumulative)
 	}
-	PcSecond(now);   // ticket 0688: the second's pacing numbers for the control thread's "pacing 1s:" line
+	PcSecond(now, el, why, g_statsRule.refused);   // ticket 0688: the interval's numbers for the control thread's "pacing 1s:" line
 	ResetIntervalStats();
 	g_intervalStart = now;
+}
+
+// Ticket 5961: the open interval before something that would lose it (a reset, a hung end, the process's end). With
+// stats_log_ms = 0 the interval is at most one tick long and is left, as before 5961.
+static void StatsWriteOpen(int64_t now, const char* why)
+{
+	if (g_cfg.statsLogMs > 0 && g_intervalStart && g_framesInt) StatsWrite(now, why);
+}
+
+// Something a report needs at once: a wait, a hold or a source that failed, or a long frame, in the open interval; one word, or null
+static const char* StatsTrouble()
+{
+	return g_lkI.hungEnds ? "hung" : g_lkI.deadEnds ? "dead" : g_lkI.heldSkips || g_lkI.heldFaults ? "hold" : g_lkI.giveups ? "giveup" :
+		g_lkI.srcFail ? "source" : g_timeouts ? "timeout" : g_ftMaxI >= vplines::kLongFrameMs ? "frame" : nullptr;
+}
+
+// A sample buffer three quarters full: the interval is written while each still has room for the next tick, so its means,
+// p99 and maxima cover all of it
+static bool StatsFull()
+{
+	const int n[] = { g_nFt, g_nCc, g_nLat, g_nAcq, g_nGpu, g_nGpuW, g_nGpuF, g_nRec, g_nCamT, g_nLsD, g_nLkWait, g_nLkUv };
+	return *std::max_element(n, n + _countof(n)) >= kMaxSamples / 4 * 3;
+}
+
+// Render thread, every Present: a tick each stats_ms (what is needed every second), the interval's lines when they are due
+static void StatsTick(int64_t now)
+{
+	if (!g_intervalStart) { g_intervalStart = g_tickStart = now; return; }
+	DepthProbeLog(now);   // issue 3208 (only with depth_probe=1)
+	if (QpcToMs(now - g_tickStart) < g_cfg.statsMs) return;
+	g_tickStart = now;
+	RingStateCopy();   // ticket 0875: for "pacing totals:" and VPShell_RingSync
+	g_camLogI = 0;     // the camera's status lines: at most 20 a tick
+	if (const char* why = g_statsRule.Due(QpcToMs(now), QpcToMs(now - g_intervalStart), g_cfg.statsLogMs, StatsTrouble(), StatsFull()))
+		StatsWrite(now, why);   // no other tick formats a line
+	PcTick(now);
+}
+
+// The process's end (DLL_PROCESS_DETACH, the log's lock held): the other threads have ended, so a lock one of them held is never
+// free again and nothing here may wait for it
+static void StatsAtExit()
+{
+	__try
+	{
+		if (!TryEnterCriticalSection(&g_recLock)) return;   // StatsWrite enters it again on this thread
+		StatsWriteOpen(Qpc(), "end");
+		LeaveCriticalSection(&g_recLock);
+		if (InterlockedCompareExchange(&g_pcRingBusy, 1, 0) == 0) PcDrain();
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); Log("stats: the open interval was not written at the process's end (exception 0x%08X)", GetExceptionCode()); }
 }
 
 static void TraceFrameLists()
@@ -5965,6 +6138,7 @@ static void OnPresent(IDXGISwapChain* sc)
 	}
 	if (g_target && sc != g_target)
 	{
+		UnitFilter_PremiseEnded("another swap chain presented");   // ticket 5889
 		bool known = false;
 		for (auto& o : g_otherChains) { if (o == sc) { known = true; break; } }
 		if (!known)
@@ -6088,7 +6262,12 @@ static void OnPresent(IDXGISwapChain* sc)
 	if (g_traceRequest) { g_traceLeft = g_traceRequest; InterlockedExchange(&g_traceRequest, 0); }
 	InterlockedExchange(&g_traceWanted, (g_traceLeft > 0 || g_traceRequest) ? 1 : 0);
 
-	if (g_prevPresentQpc) Push(g_ft, g_nFt, QpcToMs(now - g_prevPresentQpc));
+	if (g_prevPresentQpc)
+	{
+		const double ms = QpcToMs(now - g_prevPresentQpc);
+		Push(g_ft, g_nFt, ms);
+		if (ms > g_ftMaxI) g_ftMaxI = (float)ms;   // ticket 5961
+	}
 	PcPresent(now);   // ticket 0688 (reads g_prevPresentQpc)
 	g_prevPresentQpc = now;
 
@@ -6297,7 +6476,7 @@ static HRESULT Do_Present(PFN_Present tr, IDXGISwapChain* sc, UINT sync, UINT fl
 	if (probe) t_drag.cap = Qpc();
 	if ((g_cfg.maxFps > 0 || g_capFps) && sc == g_target) FrameCapWait();   // ticket 0959
 	if (probe) t_drag.present = Qpc();
-	HRESULT hr = tr(sc, sync, flags);
+	HRESULT hr = g_cfg.presentSkipTest ? S_OK : tr(sc, sync, flags);   // ticket 5712: tests only
 	if (probe) g_lsPrevRet = t_drag.returned = Qpc();
 	t_inPresent = 0;
 	return hr;
@@ -6314,7 +6493,7 @@ static HRESULT Do_Present1(PFN_Present1 tr, IDXGISwapChain1* sc, UINT sync, UINT
 	if (probe) t_drag.cap = Qpc();
 	if ((g_cfg.maxFps > 0 || g_capFps) && (IDXGISwapChain*)sc == g_target) FrameCapWait();   // ticket 0959
 	if (probe) t_drag.present = Qpc();
-	HRESULT hr = tr(sc, sync, flags, pp);
+	HRESULT hr = g_cfg.presentSkipTest ? S_OK : tr(sc, sync, flags, pp);   // ticket 5712: tests only
 	if (probe) g_lsPrevRet = t_drag.returned = Qpc();
 	t_inPresent = 0;
 	return hr;
@@ -6360,6 +6539,7 @@ static void OnSwapChainCreated(IDXGISwapChain* sc, const char* how, UINT w, UINT
 	{
 		InterlockedExchange(&g_pendingSeq, seq);   // the number first, then the pointer (OnPresent reads them the other way)
 		InterlockedExchangePointer((PVOID volatile*)&g_pendingAdopt, sc);
+		UnitFilter_PremiseEnded("a swap chain was created through the factory (it waits for adoption)");   // ticket 5889
 	}
 	if (!g_scCreatedTick) InterlockedExchange(&g_scCreatedTick, (LONG)std::max<DWORD>(1, GetTickCount()));   // issue 3018 V9
 }
@@ -6827,6 +7007,7 @@ static void LogConfig(const char* what, const Config& c)
 	if (c.giveupNote == 2) Log("%s: CONFIG ERROR lockstep_giveup='%ls' is outside 1..1000 - clamped to %d", what, c.giveupText, c.giveup);
 	Log("%s: lockstep_mode=%s lockstep_hung_ms=%d hung_sink_test=%d (ticket 0691: %s)", what, c.lockstepExact ? "exact" : "bounded", c.hungMs, c.hungSinkTest,
 		c.lockstepExact ? "the insertion waits for its own frame with no bound; only a dead or hung server ends the wait" : "TEST / A-B ONLY: lockstep_bound_us and lockstep_giveup in force");
+	if (c.presentSkipTest) Log("%s: TEST ONLY present_skip_test=1: no Present reaches DXGI, as behind a wrapper that skips it (ticket 5712)", what);
 	if (c.modeNote) Log("%s: CONFIG ERROR lockstep_mode='%ls' is neither exact nor bounded - exact used", what, c.modeText);
 	if (c.hungNote == 1) Log("%s: CONFIG ERROR lockstep_hung_ms='%ls' is not a number - the default %d used", what, c.hungText, c.hungMs);
 	if (c.hungNote == 2) Log("%s: CONFIG ERROR lockstep_hung_ms='%ls' is outside %u..%u - clamped to %d", what, c.hungText, VPFRAME_HUNG_MS_MIN, VPFRAME_HUNG_MS_MAX, c.hungMs);
@@ -6888,6 +7069,7 @@ static int ConfigValues(const Config& c, CfgKV* kv)
 	add("stale_ms", "%d", c.staleMs);
 	add("request_resize", "%d", c.requestResize);
 	add("stats_ms", "%d", c.statsMs);
+	add("stats_log_ms", "%d", c.statsLogMs);
 	add("trace_frames", "%d", c.traceFrames);
 	add("camera", "%d", c.camera);
 	add("camera_test", "%s", kCamTest[c.cameraTest >= 0 && c.cameraTest <= 3 ? c.cameraTest : 0]);
@@ -6910,6 +7092,7 @@ static int ConfigValues(const Config& c, CfgKV* kv)
 	add("lockstep_mode", "%s", c.lockstepExact ? "exact" : "bounded");   // ticket 0691
 	add("lockstep_hung_ms", "%d", c.hungMs);
 	add("hung_sink_test", "%d", c.hungSinkTest);
+	add("present_skip_test", "%d", c.presentSkipTest);
 	add("handover", "%s", kHandoverNames[c.handover == HO_RING ? HO_RING : HO_V3]);
 	add("depth_write", "%d", c.depthWrite);
 	add("lockstep_csv", "%d", c.lockstepCsv);
@@ -7032,6 +7215,15 @@ static void LogConfigSource(const char* what, const Config& c, int iniState, DWO
 	LogValues(what, c);
 }
 
+// Ticket 5889: the unit filter's control tick with what its latch's premises are compared against (unit_filter.h): the
+// control thread's newest config and the hook switches ApplySwitches wrote
+static void UnitFilterTickNow(const Config& c)
+{
+	const UnitFilterTick t = { Log, c.mode == MODE_COMPOSITE && !g_disabled ? 1 : 0, c.unitFilter, c.modelFilter,
+		g_swOn[SW_MODELS] ? 1 : 0, g_swOn[SW_UNITS] ? 1 : 0 };
+	UnitFilter_ControlTick(t);
+}
+
 static DWORD WINAPI ControlThread(LPVOID)
 {
 	// The ini's time is taken before the first read (issue 3007 fix, 2026-11-11): taken after the hooks were installed
@@ -7051,7 +7243,7 @@ static DWORD WINAPI ControlThread(LPVOID)
 	LogConfigSource("config", c, iniState, iniErr);   // ticket 0490
 	OverlayScan("at load", false);   // ticket 0877 (fork #14): RTSS's module, when it hooked the EXE before this DLL loaded
 	CamValidate();
-	UnitFilter_ControlTick(Log);   // issue 4752: the filter's log before its first hook can fire
+	UnitFilterTickNow(c);   // issue 4752: the filter's log before its first hook can fire
 	MH_STATUS st = MH_Initialize();
 	g_mhOk = st == MH_OK;
 	if (!g_mhOk) Log("MH_Initialize failed: %s - staying inert", MH_StatusToString(st));
@@ -7116,7 +7308,7 @@ static DWORD WINAPI ControlThread(LPVOID)
 		LkFlush();   // issue 3304
 		LkxSinkPoll();   // ticket 0691
 		PcFlush();   // ticket 0688: the pacing lines and vidmem (written here, never on the main thread)
-		UnitFilter_ControlTick(Log);   // issue 4752: a latch without a Present for 1 s is cleared
+		UnitFilterTickNow(c);   // issue 4752, ticket 5889: a latch without a Present for 1 s is cleared once a premise ended
 		int frames = 0;
 		if (TakeTrigger(L"shell_composite.shot", nullptr)) { InterlockedExchange(&g_shotRequest, 1); Log("shot requested"); }
 		{
@@ -7408,6 +7600,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID)
 		{
 			if (!locked) Log("log: at the end the log's lock was held by an ended thread (the log writer in a write): these lines "
 			                 "are written by the file's handle; that write's lines may be missing or cut (ticket 0898)");
+			if (locked && !g_pcFinal) StatsAtExit();   // ticket 5961
 			if (g_pcRun.presents && !g_pcFinal) PcTotalsLine(g_pcRun, "exit");   // ticket 0688: the run-long histogram at the end (0697: unless a fatal end wrote it)
 			FowModels_ProcessExit(Log);
 			if (!g_pcFinal) LogQueueTotals("exit");   // a fatal end wrote it in VPShell_FlushTotals

@@ -856,6 +856,87 @@ void CaseBoxNotMap()
 }
 }  // namespace
 
+// Ticket 5670: [Extras] FixMinimapUnexplored switched on live. The plots re-hidden while off are marked at the next
+// frames, so the minimap equals a load with the fix on (whose own frames marked each plot as it was re-hidden).
+void CaseLive()
+{
+	// the reference: the fix on from the start, the far block revealed and re-hidden
+	Fresh(66, 42, false);
+	BYTE* b = BlockOf(0);
+	for (int r = 21; r <= 25; ++r)
+		for (int c = 11; c <= 17; ++c) Reveal(b, c, r);   // the start area (stays explored: the box ends on it)
+	for (int r = 20; r <= 25; ++r)
+		for (int c = 42; c <= 49; ++c) Reveal(b, c, r);
+	for (int r = 20; r <= 25; ++r)
+		for (int c = 42; c <= 49; ++c) MF::OnFowChanged(c, r, MF::kDllModeUnexplored, false);
+	Frames(MF::kApplyFrames);
+	std::vector<BYTE> ref(b + MF::kBlkOffCells, b + MF::kBlkOffCells + MF::kCellsPerRow * MF::kMaxRows * 4);
+	std::vector<int> refBox(Box(b), Box(b) + 6);
+	const BYTE refNone = b[MF::kBlkOffNone];
+	// live: off at the start, the same play, then switched on
+	Fresh(66, 42, false, false);
+	b = BlockOf(0);
+	MF::NoteGeneration(7);
+	for (int r = 21; r <= 25; ++r)
+		for (int c = 11; c <= 17; ++c) Reveal(b, c, r);
+	for (int r = 20; r <= 25; ++r)
+		for (int c = 42; c <= 49; ++c) Reveal(b, c, r);
+	for (int r = 20; r <= 25; ++r)
+		for (int c = 42; c <= 49; ++c) MF::OnFowChanged(c, r, MF::kDllModeUnexplored, false);
+	MF::OnFowChanged(44, 22, 2, false);   // one plot revealed again by the game: the EXE's own handler shows it, no note
+	Reveal(b, 44, 22);
+	Frames(3);
+	CHECK(MF::OffNoted() == 47 && MF::Test::OffNotes() == 48 && MF::Test::Noted() == 0 && MF::Test::Pending() == 0 && IsExplored(b, 42, 20));
+	MF::NoteGeneration(7);   // the same map: kept
+	CHECK(MF::OffNoted() == 47);
+	CHECK(MF::ArmLive(TargetHere()) == 47 && MF::CurrentState() == MF::kActive && MF::OffNoted() == 0 && MF::Test::Carried() == 47);
+	Frames(MF::kApplyFrames);
+	int still = 0;
+	for (int r = 20; r <= 25; ++r)
+		for (int c = 42; c <= 49; ++c) still += IsExplored(b, c, r);
+	CHECK(still == 1 && IsExplored(b, 44, 22) && EdgeErrors(b) == 0);
+	// with the plot the reference re-hid too re-hidden here as well: the cells and the box equal the reference
+	MF::OnFowChanged(44, 22, MF::kDllModeUnexplored, false);
+	Frames(MF::kApplyFrames);
+	{
+		int diff = 0, first = -1;
+		for (size_t i = 0; i < ref.size(); ++i)
+			if (ref[i] != b[MF::kBlkOffCells + i]) { ++diff; if (first < 0) first = (int)i; }
+		if (diff && g_verbose) printf("    cells differ: %d bytes, first at cell %d (byte %d): ref 0x%02x live 0x%02x\n", diff, first / 4, first % 4,
+		                 ref[first], b[MF::kBlkOffCells + first]);
+		if (g_verbose) printf("    box ref %d,%d %d,%d %d,%d live %d,%d %d,%d %d,%d none %d\n", refBox[0], refBox[1], refBox[2], refBox[3], refBox[4],
+		       refBox[5], Box(b)[0], Box(b)[1], Box(b)[2], Box(b)[3], Box(b)[4], Box(b)[5], (int)b[MF::kBlkOffNone]);
+		CHECK(diff == 0);   // every cell's byte as the reference's
+		// the box as the reference's: both empty (the "none" byte set; the EXE's next reveal sets all six values anew), or equal
+		CHECK(refNone == 0 && b[MF::kBlkOffNone] == refNone && (refNone || memcmp(&refBox[0], Box(b), 6 * sizeof(Box(b)[0])) == 0));
+	}
+	// on again while on: nothing carried
+	CHECK(MF::ArmLive(TargetHere()) == 0);
+	// off live (Disarm): later notes go to the off notes; a new map (another generation) drops them
+	MF::Disarm();
+	MF::OnFowChanged(5, 5, MF::kDllModeUnexplored, false);
+	CHECK(MF::OffNoted() == 1 && MF::Test::Pending() == 0);
+	MF::NoteGeneration(8);
+	CHECK(MF::OffNoted() == 0);
+	// setAll while off: every cell noted; a setAll reveal clears them
+	MF::OnFowChanged(0, 0, MF::kDllModeUnexplored, true);
+	CHECK(MF::OffNoted() == MF::kCellsPerRow * MF::kMaxRows);
+	MF::OnFowChanged(0, 0, 2, true);
+	CHECK(MF::OffNoted() == 0);
+	// negative: refused at the start: no off notes, the switch-on refused, nothing written
+	Fresh(20, 10, false, false);
+	MF::Target t = TargetHere();
+	t.build = kVpExeBuildUnknown;
+	CHECK(!MF::Arm(t) && MF::CurrentState() == MF::kRefused);
+	MF::OnFowChanged(3, 3, MF::kDllModeUnexplored, false);
+	CHECK(MF::OffNoted() == 0 && MF::ArmLive(TargetHere()) == -1 && MF::CurrentState() == MF::kRefused);
+	// negative: the switch-on's checks refuse (an unknown build): -1, LOUD, the notes not applied
+	Fresh(20, 10, false, false);
+	MF::OnFowChanged(3, 3, MF::kDllModeUnexplored, false);
+	g_loud = 0;
+	CHECK(MF::ArmLive(t) == -1 && MF::CurrentState() == MF::kRefused && g_loud == 1 && MF::Test::Pending() == 0);
+}
+
 int main(int argc, char** argv)
 {
 	bool expectFail = false;
@@ -883,6 +964,7 @@ int main(int argc, char** argv)
 	CaseChain();
 	CaseBoxReader();   // ticket 5203
 	CaseBoxNotMap();   // ticket 5206 (a)
+	CaseLive();   // ticket 5670
 	CaseRace();
 #ifdef VP_MINIMAP_FOG_BINDING
 	CaseBinding();

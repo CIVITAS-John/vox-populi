@@ -190,12 +190,35 @@ struct PolyBuilder {
     Grid g;
     ListKind kind;
     int n;   // curve points
+    const std::vector<int32_t>* shore;   // ticket 5946: plot * 3 + d (0..2) -> an index into in.shoreline, -1 none; null: no shoreline
     static void cellOf(int q, int r, int& col, int& row) { row = r; col = q + (r >> 1); }
     int key(int q, int r) const { int c, w; cellOf(q, r, c, w); return keyOf(kind, g.at(c, w)); }
     bool differs(int q, int r, int d) const { return key(q + kDir[d][0], r + kDir[d][1]) != key(q, r); }
     Vec2 centre(int q, int r) const { int c, w; cellOf(q, r, c, w); return plotCentre(in.map, c, w); }
+    bool outside(int col, int row) const
+    {
+        return row < 0 || row >= in.map.height || (!in.map.wrapX && (col < 0 || col >= in.map.width));
+    }
+    // The shoreline's points of an edge (minimap-server.md 8.1): kept by the hex on its d = 0..2 side, so the other hex reads
+    // its neighbour's entry with the two points swapped. The fog list never asks.
+    bool shorePoints(int q, int r, int d, Vec2 out[2]) const
+    {
+        if (!shore || kind == kListFog) return false;
+        const int oq = d < 3 ? q : q + kDir[d][0], orow = d < 3 ? r : r + kDir[d][1];
+        int col, row;
+        cellOf(oq, orow, col, row);
+        if (outside(col, row)) return false;
+        const int w = in.map.width, wrapped = ((col % w) + w) % w;
+        const int32_t i = (*shore)[((size_t)row * w + wrapped) * 3 + d % 3];
+        if (i < 0) return false;
+        const ShoreEdge& e = in.shoreline[(size_t)i];
+        const Vec2 c = centre(oq, orow);
+        for (int k = 0; k < 2; ++k) out[d < 3 ? k : 1 - k] = Vec2{c.x + e.p[k].x, c.y + e.p[k].y};
+        return true;
+    }
     void quarter(int q, int r, int d, Vec2 out[2]) const
     {
+        if (shorePoints(q, r, d, out)) return;
         Vec2 c = centre(q, r), a = kCorner[kQ1[d]], b = kCorner[kQ2[d]];
         out[0] = Vec2{c.x + 0.75f * a.x + 0.25f * b.x, c.y + 0.75f * a.y + 0.25f * b.y};
         out[1] = Vec2{c.x + 0.25f * a.x + 0.75f * b.x, c.y + 0.25f * a.y + 0.75f * b.y};
@@ -229,9 +252,10 @@ struct PolyBuilder {
         pts.clear();
         int q = col - (row >> 1), r = row;
         Vec2 c = plotCentre(in.map, col, row);
+        const bool plain = kind == kListFog && outside(col, row);   // ticket 5946: the spare cell has no edge bits
         for (int i = 0; i < 6; ++i) {
             int d = kFan[i];
-            if (!differs(q, r, d)) {
+            if (plain || !differs(q, r, d)) {
                 pts.push_back(Vec2{c.x + kCorner[kEdge[d][0]].x, c.y + kCorner[kEdge[d][0]].y});
                 pts.push_back(Vec2{c.x + kCorner[kEdge[d][1]].x, c.y + kCorner[kEdge[d][1]].y});
             } else {
@@ -266,7 +290,7 @@ std::string Minimap::statsLine() const
                   (unsigned long long)seq_, (unsigned long long)counters_.fullRedraws,
                   (unsigned long long)counters_.partialRedraws, (unsigned long long)counters_.frameOnlyRedraws,
                   (unsigned long long)counters_.unchanged);
-    return b;
+    return shoreNote_.empty() ? std::string(b) : b + ("; shoreline not drawn: " + shoreNote_);   // ticket 5946
 }
 
 Status Minimap::update(const Inputs& in, bool* changed)
@@ -291,7 +315,7 @@ Status Minimap::update(const Inputs& in, bool* changed)
     k.dots.clear();
     for (Plot& p : k.plots) p.flags &= (uint8_t)~kExplored;
     std::vector<uint8_t> uk = encodeInputs(k);
-    // the meshes (ice, ticket 5207's river): by the caller's key when it gives one, else by content
+    // the meshes and ticket 5946's shoreline (ice, ticket 5207's river): by the caller's key when it gives one, else by content
     bool iceSame;
     if (in.meshKey != 0 || meshKey_ != 0) {
         iceSame = in.meshKey == meshKey_;
@@ -299,7 +323,9 @@ Status Minimap::update(const Inputs& in, bool* changed)
         iceSame = ice_.size() == in.iceTriangles.size() &&
                   (ice_.empty() || std::memcmp(ice_.data(), in.iceTriangles.data(), ice_.size() * sizeof(Vec2)) == 0) &&
                   riverMesh_ == in.riverMesh && river_.size() == in.riverTriangles.size() &&
-                  (river_.empty() || std::memcmp(river_.data(), in.riverTriangles.data(), river_.size() * sizeof(Vec2)) == 0);
+                  (river_.empty() || std::memcmp(river_.data(), in.riverTriangles.data(), river_.size() * sizeof(Vec2)) == 0) &&
+                  shore_.size() == in.shoreline.size() &&
+                  (shore_.empty() || std::memcmp(shore_.data(), in.shoreline.data(), shore_.size() * sizeof(ShoreEdge)) == 0);
     }
     bool under = !haveBase_ || !iceSame || uk != underKey_;
     bool base = under || bk != baseKey_;
@@ -318,9 +344,11 @@ Status Minimap::update(const Inputs& in, bool* changed)
                 ice_ = in.iceTriangles;
                 river_ = in.riverTriangles;
                 riverMesh_ = in.riverMesh;
+                shore_ = in.shoreline;
             } else {
                 ice_.clear();
                 river_.clear();
+                shore_.clear();
                 riverMesh_ = false;
             }
             ++counters_.fullRedraws;
@@ -389,10 +417,22 @@ void Minimap::drawBase(const Inputs& in, bool redrawUnder)
     int r0 = (int)std::floor((vr.ymin[0] + M.oy) / kRowStep) - 2, r1 = (int)std::ceil((vr.ymax[0] + M.oy) / kRowStep) + 2;
     int c0 = (int)std::floor((vr.xmin[0] + M.ox - 64.0f) / 64.0f) - 2, c1 = (int)std::ceil((vr.xmax[0] + M.ox) / 64.0f) + 2;
     Grid grid{in};
+    // ticket 5946: the shoreline by plot and direction, for the layers below that ask it (none of them on a partial redraw)
+    std::vector<int32_t> shoreAt;
+    if (redrawUnder) {
+        const Status st = checkShoreline(in);
+        shoreNote_ = st.ok() ? std::string() : st.str();
+        if (st.ok() && !in.shoreline.empty()) {
+            shoreAt.assign(3 * in.plots.size(), -1);
+            for (size_t i = 0; i < in.shoreline.size(); ++i)
+                shoreAt[3 * (size_t)in.shoreline[i].plot + (size_t)in.shoreline[i].d] = (int32_t)i;
+        }
+    }
+    const std::vector<int32_t>* shore = shoreAt.empty() ? nullptr : &shoreAt;
     std::vector<Vec2> poly;
     auto drawCells = [&](ListKind kind, int ownerSel, Tex t, float scale, int alphaMode, const float* tint) {
         auto sh = worldPass(t, scale, alphaMode, tint);
-        PolyBuilder pb{in, grid, kind, vr.curvePoints};
+        PolyBuilder pb{in, grid, kind, vr.curvePoints, shore};
         for (int row = r0; row <= r1; ++row)
             for (int col = c0; col <= c1; ++col) {
                 Cell c = grid.at(col, row);
@@ -545,7 +585,7 @@ void Minimap::drawBase(const Inputs& in, bool redrawUnder)
     {
         const Texture& ft = tex_.t[kTexFog];
         float rho = std::max((float)ft.mips[0].w / (float)P.drawnWidth, (float)ft.mips[0].h / (float)P.height);
-        PolyBuilder pb{in, grid, kListFog, vr.curvePoints};
+        PolyBuilder pb{in, grid, kListFog, vr.curvePoints, nullptr};
         auto f = [&](int x, int y, float, float, float) {
             float u = ((float)x + 0.5f - (float)P.paddingX) / (float)P.drawnWidth, v = ((float)y + 0.5f) / (float)P.height;
             float s[4];

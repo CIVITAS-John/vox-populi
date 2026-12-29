@@ -10,12 +10,15 @@
 //  - one read of the process's memory only (ticket 5142): up to 256 pointer-sized slots upward from the faulting thread's
 //    stack pointer, and the frame-pointer chain while it stays inside the stack's readable memory, each read bounded by
 //    VirtualQuery and done under SEH. Of what it reads, the record keeps ONLY values that are addresses inside the code
-//    (an executable, committed image page) of the EXE, the proxy, shell_composite.dll or d3d11.dll, written as module +
-//    offset (and the EXE's VA). No other stack value, no code bytes, no data (D83; the MC's ruling of 2026-12-02 in
-//    ticket 5115's log). Otherwise VirtualQuery and the mapped file's name only. The EXE's preferred ImageBase (for the
-//    VA form) is read from the EXE's file header at Install.
+//    (an executable, committed image page) of a module, written as module + offset (and the EXE's VA): those of the
+//    EXE, the proxy, shell_composite.dll or d3d11.dll on the "return:" lines, those of every other module on the
+//    "foreign:" lines (ticket 5683). No other stack value, no code bytes, no data (D83; the MC's ruling of 2026-12-02 in
+//    ticket 5115's log). Otherwise VirtualQuery and the mapped file's name only (also for the "overlays:" line, ticket
+//    5683: which known overlay or hook modules are mapped, by file name). The EXE's preferred ImageBase (for the VA form)
+//    is read from the EXE's file header at Install.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "proxy_crash_filter.h"
+#include "proxy_addrspace.h"  // ticket 5781: the newest address-space sample under Wine
 
 namespace ProxyCrashFilter
 {
@@ -31,11 +34,12 @@ const DWORD kWaitMs = 5000;            // how long another faulting thread waits
 char g_recordPath[MAX_PATH * 2] = "";
 wchar_t g_recordPathW[MAX_PATH * 2] = L"";  // ticket 0920: what the filter opens (made at Install)
 HANDLE g_log = INVALID_HANDLE_VALUE;
+LogSink g_logSink = NULL;              // ticket 5785: writes the filter's line after the log's queued lines
 DWORD g_bootThread = 0;
 double (*g_now)() = NULL;
 MappedNameFn g_mappedName = NULL;
-char g_record[6144];     // the record (static: the filter may run on the last pages of an overflowed stack); 5142: was 2048
-                         // (the code addresses add up to about 3 KB)
+char g_record[16384];    // the record (static: the filter may run on the last pages of an overflowed stack); 5142: was 2048
+                         // (the code addresses add up to about 3 KB); 5683: was 6144 (the foreign lines add up to 6 KB)
 char g_logLine[1024];
 char g_nameBuf[MAX_PATH * 2];
 
@@ -207,6 +211,7 @@ const char* const kFpName = "ebp";
 const int kScanSlots = 256;   // slots read upward from the stack pointer
 const int kMaxReturns = 24;   // code addresses listed from them
 const int kMaxFrames = 16;    // frames of the frame-pointer chain
+const int kMaxForeign = 96;   // code addresses of other modules named from them (ticket 5683)
 
 ULONG_PTR g_selfBase = 0;     // this image (the proxy): the allocation base of Filter's code
 struct SeenBase
@@ -219,6 +224,8 @@ int g_nSeen = 0;
 char g_codeName[MAX_PATH * 2];
 ULONG_PTR g_retSlot[kMaxReturns];
 ULONG_PTR g_retVal[kMaxReturns];
+ULONG_PTR g_forSlot[kMaxForeign];
+ULONG_PTR g_forVal[kMaxForeign];
 
 bool SameNameI(const char* a, const char* b)
 {
@@ -382,10 +389,81 @@ void AppendAddressSpace(Out& o)
 	o.s(", ");
 	o.dec(regions);
 	o.s(" regions");
+	ProxyAddrSpace::AppendWineNote(o);  // nothing on Windows
+	o.nl();
+	// Ticket 5781: the true figure under Wine, from the sampler's newest sample (proxy_addrspace.h). It is not counted
+	// here: under Wine that opens a file and takes the heap's lock, which a fault inside the heap would still hold.
+	if (!ProxyAddrSpace::UnderWine()) return;
+	o.s("address space left: ");
+	ProxyAddrSpace::AppendSample(o, ProxyAddrSpace::Newest(), GetTickCount());
 	o.nl();
 }
 
-// The lines "stack: ", "return: " (up to kMaxReturns) and "frame: " for one context.
+// Ticket 5683: the line "overlays: ": which of the known overlay and hook modules are mapped in the process, by the
+// mapped file's name, from one VirtualQuery walk (the image regions whose base is their allocation base). Why: a stack
+// overflow of the boot thread (5545-P1c J3) where the Steam overlay's hook recursion of
+// research/05-graphics-composition/hooks-overlays-and-ceg.md section 1 was a candidate. No memory is read.
+#ifdef _WIN64
+const char* const kOverlays[] = {"gameoverlayrenderer64.dll", "RTSSHooks64.dll", "DiscordHook64.dll", "graphics-hook64.dll"};
+#else
+const char* const kOverlays[] = {"gameoverlayrenderer.dll", "RTSSHooks.dll", "DiscordHook.dll", "graphics-hook32.dll"};
+#endif
+const int kNumOverlays = (int)(sizeof(kOverlays) / sizeof(kOverlays[0]));
+char g_ovName[MAX_PATH * 2];
+
+void AppendOverlays(Out& o)
+{
+	bool loaded[kNumOverlays];
+	for (int i = 0; i < kNumOverlays; ++i) loaded[i] = false;
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	ULONG_PTR at = reinterpret_cast<ULONG_PTR>(si.lpMinimumApplicationAddress);
+	const ULONG_PTR top = reinterpret_cast<ULONG_PTR>(si.lpMaximumApplicationAddress);
+	unsigned long long regions = 0;
+	while (g_mappedName && at < top && regions < 1000000)
+	{
+		MEMORY_BASIC_INFORMATION mbi;
+		if (VirtualQuery(reinterpret_cast<LPCVOID>(at), &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.RegionSize == 0) break;
+		++regions;
+		if (mbi.Type == MEM_IMAGE && mbi.AllocationBase && mbi.BaseAddress == mbi.AllocationBase)
+		{
+			const DWORD k = g_mappedName(GetCurrentProcess(), mbi.AllocationBase, g_ovName, (DWORD)sizeof(g_ovName));
+			if (k && k < sizeof(g_ovName))
+			{
+				g_ovName[k] = 0;
+				const char* f = FileNamePart(g_ovName);
+				for (int i = 0; i < kNumOverlays; ++i)
+					if (SameNameI(f, kOverlays[i])) loaded[i] = true;
+			}
+		}
+		const ULONG_PTR next = reinterpret_cast<ULONG_PTR>(mbi.BaseAddress) + mbi.RegionSize;
+		if (next <= at) break;
+		at = next;
+	}
+	o.s("overlays: loaded: ");
+	int n = 0;
+	for (int i = 0; i < kNumOverlays; ++i)
+		if (loaded[i])
+		{
+			o.s(n++ ? ", " : "");
+			o.s(kOverlays[i]);
+		}
+	if (!n) o.s("none");
+	o.s("; not loaded: ");
+	n = 0;
+	for (int i = 0; i < kNumOverlays; ++i)
+		if (!loaded[i])
+		{
+			o.s(n++ ? ", " : "");
+			o.s(kOverlays[i]);
+		}
+	if (!n) o.s("none");
+	o.s(g_mappedName ? " (by the mapped file's name, ticket 5683)" : " (no K32GetMappedFileNameA: names could not be read)");
+	o.nl();
+}
+
+// The lines "stack: ", "return: " (up to kMaxReturns), "foreign: " (up to kMaxForeign, ticket 5683) and "frame: " for
+// one context.
 void AppendStack(Out& o, const CONTEXT* ctx)
 {
 	if (!ctx)
@@ -407,7 +485,7 @@ void AppendStack(Out& o, const CONTEXT* ctx)
 	}
 	ULONG_PTR lim = sp + kScanSlots * ps;
 	if (lim < sp || lim > end) lim = end;
-	int listed = 0, code = 0, other = 0, slots = 0;
+	int listed = 0, code = 0, other = 0, slots = 0, named = 0;
 	bool cut = false;
 	for (ULONG_PTR a = sp; a + ps <= lim; a += ps)
 	{
@@ -419,7 +497,16 @@ void AppendStack(Out& o, const CONTEXT* ctx)
 		}
 		++slots;
 		const int k = CodeKind(v);
-		if (k == 2) ++other;
+		if (k == 2)
+		{
+			if (named < kMaxForeign)
+			{
+				g_forSlot[named] = a - sp;
+				g_forVal[named] = v;
+				++named;
+			}
+			++other;
+		}
 		if (k != 1) continue;
 		if (listed < kMaxReturns)
 		{
@@ -446,13 +533,26 @@ void AppendStack(Out& o, const CONTEXT* ctx)
 	}
 	o.s("; ");
 	o.dec(other);
-	o.s(" hold code addresses of other modules (not listed); no other value is written");
+	o.s(" hold code addresses of other modules (named on the foreign lines");
+	if (other > named)
+	{
+		o.s(", the first ");
+		o.dec(named);
+	}
+	o.s("); no other value is written");
 	o.nl();
 	for (int i = 0; i < listed; ++i)
 	{
 		o.s("return: ");
 		SlotText(o, kSpName, g_retSlot[i]);
 		CodeText(o, g_retVal[i]);
+		o.nl();
+	}
+	for (int i = 0; i < named; ++i)  // ticket 5683
+	{
+		o.s("foreign: ");
+		SlotText(o, kSpName, g_forSlot[i]);
+		CodeText(o, g_forVal[i]);
 		o.nl();
 	}
 	// the frame-pointer chain: [fp] the caller's fp, [fp + ps] the return address; only while it stays inside [sp, end)
@@ -485,8 +585,13 @@ void AppendStack(Out& o, const CONTEXT* ctx)
 		SlotText(o, kSpName, fp + ps - sp);
 		if (k == 1)
 			CodeText(o, ret);
+		else if (k == 2)
+		{
+			o.s("a code address of another module: ");  // ticket 5683: named (was "(not listed)")
+			CodeText(o, ret);
+		}
 		else
-			o.s(k == 2 ? "a code address of another module (not listed)" : "not a code address (not written)");
+			o.s("not a code address (not written)");
 		o.nl();
 		if (k == 0)
 		{
@@ -560,7 +665,10 @@ void Record(EXCEPTION_POINTERS* ep)
 		o.s(g_prev && g_prev != &Filter ? "; handed on to the previous filter"
 		                                : "; no previous filter: the system's default handling follows");
 		o.ch('\n');
-		WriteAll(g_log, g_logLine, o.n);
+		if (g_logSink)
+			g_logSink(g_logLine, (DWORD)o.n);
+		else
+			WriteAll(g_log, g_logLine, o.n);
 		FlushFileBuffers(g_log);
 	}
 }
@@ -767,10 +875,11 @@ size_t FormatRecord(const EXCEPTION_RECORD* er, DWORD threadId, DWORD bootThread
 	if (er->ExceptionRecord) o.s("; a nested exception record follows (not read)");
 	o.nl();
 	AppendAddressSpace(o);  // ticket 5352
+	AppendOverlays(o);      // ticket 5683
 	AppendStack(o, ctx);  // ticket 5142
-	o.s("written by: the proxy's chained unhandled-exception filter (tickets 0419, 5142); no code bytes and no memory "
-	    "content of the process: of its stack only addresses inside the code of the EXE, the proxy, shell_composite.dll "
-	    "and d3d11.dll, as module + offset (D83)");
+	o.s("written by: the proxy's chained unhandled-exception filter (tickets 0419, 5142, 5683); no code bytes and no "
+	    "memory content of the process: of its stack only addresses inside the code of a module, as module + offset "
+	    "(D83)");
 	o.nl();
 	return o.n;
 }
@@ -842,11 +951,17 @@ bool Install(const char* recordPath, HANDLE log, DWORD bootThread, double (*now)
 	return true;
 }
 
+void SetLogSink(LogSink sink)
+{
+	g_logSink = sink;
+}
+
 bool Uninstall(char* line, size_t lineCap)
 {
 	Out o(line, lineCap);
 	if (!g_installed) return false;
 	g_log = INVALID_HANDLE_VALUE;  // the proxy closes its log after this
+	g_logSink = NULL;
 	g_installed = false;
 	LPTOP_LEVEL_EXCEPTION_FILTER cur = SetUnhandledExceptionFilter(g_prev);
 	if (cur == &Filter)

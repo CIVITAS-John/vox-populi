@@ -180,7 +180,9 @@ So no K row: stock does not crash (MC-B #25125 agreed, 01:5x).
   Vox Populi's unit art (a mod made for another VP version, or one that fails to load with it); Logs/Database.log names
   the failing statement`; then one line per type, every type: `units: pre-check: no art in the database: <type> style
   '<suffix>' era '<era>': <what it shows>`. These types are not counted as warnings.
-- **Still D125's route** (exit 5, `render-units`): every other failed entry (`ModelNotFound`, `BadModel`,
+- **Still D125's route** (exit 5, `render-units`) *(corrected 2026-12-20 by ticket 5859, section 9: one such entry is now
+  left out with one LOUD line; this route stays only for every entry with art failing, or at least 8 that are more than
+  half; was: "every other failed entry")*: every other failed entry (`ModelNotFound`, `BadModel`,
   `TooManyBones`, `UnknownLayout`, `CurveUnsupported`, `ClipNotFound`, `TextureNotFound`, `ProgramNotFound`,
   `PlacementFailed`, `BadInput`), even beside database gaps (the gaps are still named first); a database whose every
   entry fails for a gap ("no art row reached: all T unit types lack art in the database", a broken read, not a mod
@@ -229,3 +231,67 @@ So no K row: stock does not crash (MC-B #25125 agreed, 01:5x).
 - Side effect seen on both test instances: starting a new game makes the EXE move the folder's older autosaves to
   `ModdedSaves/single/auto/prev/0ldAutoSave_*` (the game's own rotation; on `c5h-55-c` 48 files of the auto folder
   went or moved). A live arm that starts a new game on a shared instance should expect that.
+
+## 9. One failed art row is left out, not the game's end (ticket 5859; 2026-12-20, impl-5859, branch task-5859-unit-row-left-out)
+
+*(Replaces 8.2's "Still D125's route" for single rows from the build that carries 5859 on. Found by impl-5827 while
+reading the code for 5857 (desk #52224); no player report names it. D377 and 5858 (K90) are the model: one bad entry
+costs that entry, with one LOUD line; D118/D125 stay for an install or reader that is broken.)*
+
+### 9.1 The fault `[C]` (source, main 53cff34b7)
+
+`UnitsHost::evaluate()` (`server/src/units/srv_units_scene.cpp`) ended the game (`fail()` -> `UnitsFatalStep` -> exit 5,
+`render-units`, the D118 popup) for ONE pre-check entry that failed for anything but a database gap: a model or
+`.fxsxml` a mod's art row names that is in neither the install nor the mods (`ModelNotFound`), a `.gr2` or `.fxsxml` the
+reader refuses (`BadModel`), more than 32 bones, an unknown vertex layout, a curve or clip the pose step cannot use, a
+texture that is nowhere or does not decode (`TextureNotFound`; a texture the material names that is missing is only the
+`TextureFallback` warning), a program hash not in the EXE. One row with one wrong file name in one mod was enough, and
+every unit, not only that one, went with the game. Stock goes on with such a row (not tried live; what it draws there is
+not known `[I]`).
+
+### 9.2 The rule since 5859 `[C]`
+
+- **Left out.** Each such entry is collected; when the bound below is not reached, the pre-check passes and the rows are
+  left out: `prepare` refuses every unit whose row failed, as it already did for any failed row in play (the row cache
+  of 4464 keeps the failure, so it is loaded once: `LOUD: units: UnitRefused: unit (p, id) <type>: <code>: ...: not
+  drawn (logged once per type and code)`); the controller skips it the same way. Such a unit is invisible (the server
+  does not draw it and the EXE's draw of it stays dropped, as for `NoMembers` and `unit-combat-server.md` N3); no
+  substitute is drawn. Every other unit is drawn.
+- **The lines.** The pre-check line says `N failed and left out` (`units: pre-check of generation G: R art rows, N
+  failed and left out[, T types without art ...], W warnings ..., MS ms`; the parsers' `failed.*?, MS ms` still match);
+  then ONE LOUD line, the one a report's reader finds: `LOUD: units: pre-check: N art rows failed and are left out
+  (their units are not drawn); the game goes on and draws every other unit: <type> (<row>, style '<s>', era '<e>'):
+  <code>: <text>; ... [first five]; and K more; all listed below. Likely cause: an active mod's unit art names a file
+  that is in neither the install nor the mods' folders, or one that cannot be read (ticket 5859)`; then one line per
+  row: `units: pre-check: left out: <type> <row> style '<s>' era '<e>': <status>`. 5080's database-gap LOUD line is
+  unchanged and comes before it.
+- **The bound (D125's route kept):** every entry the database has art for failed (`bad == entries - gap entries`: no
+  unit could be drawn), or at least 8 failed and more than half of those entries (a lost pack or a broken reader, not a
+  mod's slip; VP 5.5's database has about 231 entries, 8.4). The end's text keeps its old head, `pre-check: B of R art
+  rows failed: <first>`, and adds `; every art row the database has failed` or `; at least 8 and more than half of the
+  E art rows the database has failed`, then `: a broken install or reader, not one bad row (ticket 5859)`; the first 20
+  rows are named before it as before. Exactly half is still left out. The other ends are unchanged: database unreadable,
+  art tables missing, the module's open, no entry, every entry a database gap.
+- **Not changed:** the pre-check itself (`render/src/units/precheck.cpp`), what counts as a warning (`ClipMissingInInstall`,
+  `ClipUndecodable`, `FxsEntryWithoutFile`, `ArtRowDefault`), prepare, the controller, the header.
+
+### 9.3 Tests `[L]` (2026-12-20, workstation, the render_game_dir install, WARP)
+
+`server/tests/units/test_units_missing_art.cpp`: `broken_row_still_fatal` turned round into `broken_row_left_out` (a
+ModelNotFound row beside a missing row and the warrior: passes, one LOUD line, the row listed, a frame draws the warrior
+and refuses the broken unit once over two frames, no fatal), and three new cases: `broken_rows_named_and_listed` (seven:
+five named, "and 2 more", all listed), `broken_rows_most_fatal` (8 of 10 ends; 8 of 16 is left out; 9 of 17 ends),
+`every_row_broken_fatal` (the only row with art fails: ends). `test_scene_units.cpp`'s `TestDb(bad)` now drops the
+warrior's and trireme's art rows, so `precheck_fail_route` still sees its one failing row as every row with art and
+keeps its asserts. Runner `run_units_missing_art_test.py` (N >= 9). Builders and runs: `server/evidence/5859/allb5859.sh
+rl|ff|u|asan`; results in `server/evidence/5859/acceptance.txt` and 9.4.
+
+### 9.4 Results `[L]` (2026-12-20 06:22-06:48 EST, workstation, DESK OVERRIDE #52799)
+
+- Failing-first (units built from a `git archive` of the tests-only commit eaaebc34f, main's `evaluate()`): the four 5859
+  cases 0 of 4, each at its first verdict assert; `precheck_fail_route` with the narrowed `TestDb(bad)` passes there too.
+- Branch: `test_units_missing_art` 9 of 9, its runner 3 of 3 checks; `test_scene_units` 268 of 268; `test_units_extras`
+  19 of 19; `build_trigger_scene` OK; ASan (own ASan c5render, memcap 8 GB) `test_units_missing_art` 9 of 9 and
+  `precheck_fail_route unit_refused` 2 of 2, no report.
+- Not done: a live game; a case for a row failing in the clip check (`CurveUnsupported`, `ClipNotFound`): it takes the
+  same branch of `evaluate()` and prepare refuses the unit at its pose step `[I]`.

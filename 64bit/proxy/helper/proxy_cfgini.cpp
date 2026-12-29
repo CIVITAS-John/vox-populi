@@ -454,6 +454,21 @@ std::wstring SidePath(const std::wstring& configIni)
 	return (s == std::wstring::npos ? std::wstring() : configIni.substr(0, s + 1)) + L"vp64-config-side.ini";
 }
 
+namespace
+{
+FolderPathFn g_testFolderPath = NULL;  // ticket 5815: set by the unit test only
+}  // namespace
+
+void SetFolderPathForTest(FolderPathFn fn) { g_testFolderPath = fn; }
+
+FolderPathFn FolderPath()
+{
+	if (g_testFolderPath) return g_testFolderPath;
+	// SHGetFolderPathW through GetProcAddress, as proxy_rt_logic.cpp does (no shell32 import).
+	HMODULE sh = LoadLibraryW(L"shell32.dll");
+	return sh ? (FolderPathFn)GetProcAddress(sh, "SHGetFolderPathW") : NULL;
+}
+
 bool ConfigIniPath(std::wstring* out)
 {
 	int source = 0;
@@ -479,10 +494,7 @@ bool ConfigIniPath(std::wstring* out, int* source)
 		*out = std::wstring(env) + L"\\My Games\\Sid Meier's Civilization 5\\config.ini";
 		return true;
 	}
-	// SHGetFolderPathW(CSIDL_PERSONAL) through GetProcAddress, as proxy_rt_logic.cpp does (no shell32 import).
-	typedef HRESULT(WINAPI * PFN)(HWND, int, HANDLE, DWORD, LPWSTR);
-	HMODULE sh = LoadLibraryW(L"shell32.dll");
-	PFN f = sh ? (PFN)GetProcAddress(sh, "SHGetFolderPathW") : NULL;
+	const FolderPathFn f = FolderPath();
 	wchar_t w[MAX_PATH];
 	if (!f || f(NULL, 0x0005 /* CSIDL_PERSONAL */, NULL, 0, w) != S_OK) return false;
 	*out = std::wstring(w) + L"\\My Games\\Sid Meier's Civilization 5\\config.ini";

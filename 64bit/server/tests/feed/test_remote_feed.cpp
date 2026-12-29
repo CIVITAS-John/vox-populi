@@ -702,7 +702,7 @@ static void TestCombat()
 	c.members[0].m_iID = 2001; c.members[0].m_iDamage = 40; c.members[0].m_iFinalDamage = 40;
 	c.members[0].m_iMaxHitPoints = 100; c.members[0].m_iX = 3; c.members[0].m_iY = 4; c.members[0].m_eEra = (EraTypes)2;
 	c.members[1].m_iID = 2002; c.members[1].m_bfFlags = 1;
-	g_game.quick = true;
+	g_game.quick = true;   // ticket 5806: turned on after the DLL's decision (the strategic view): still a fight, as the EXE shows it
 	g_game.activePlayer = 0;
 	g_players[0].turnActive = true;
 	d.damage = 60;   // the defender's damage after the combat as the DLL holds it at the call
@@ -721,8 +721,7 @@ static void TestCombat()
 		      r.defenderCity == -1 && r.finalDamage[0] == 30 && r.finalDamage[1] == 60 && r.returned == 17 &&
 		      r.nMembers == 2 && r.firstMember == 0 && r.nuclearLevel == 0);
 		CHECK(r.flags == (SrvFeed::kCombatAttackerAdvances | SrvFeed::kCombatRanged | SrvFeed::kCombatVisualize |
-		                  SrvFeed::kCombatReturnedKnown | SrvFeed::kCombatQuickOption | SrvFeed::kCombatActiveTurn |
-		                  SrvFeed::kCombatGameRead));
+		                  SrvFeed::kCombatReturnedKnown | SrvFeed::kCombatActiveTurn | SrvFeed::kCombatGameRead));
 		CHECK(b.combatMembers.size() == 2 && b.combatMembers[0].player == 2 && b.combatMembers[0].id == 2001 &&
 		      b.combatMembers[0].damage == 40 && b.combatMembers[0].x == 3 && b.combatMembers[0].y == 4 &&
 		      b.combatMembers[0].era == 2 && b.combatMembers[1].flags == 1);
@@ -1490,6 +1489,83 @@ static void TestConnectionAnyOwner()
 	g_context.map = nullptr;
 }
 
+// Ticket 5670 (live options, part S; live-options.md 5.3): [Extras] RoadConnectionAnyOwner changed in a running game.
+// RetakeConnectionAnyOwner gives every plain-route plot of the table (route state 0 / 1, a layout seen) its bit 5 again,
+// exactly as OnPlotStateChange gives it with the new value (the fresh-start rule: a game started with that value lays every
+// plot out that way); a changed record is marked for the renderer's next Drain; switched off, no DLL call; a pillaged
+// road, no route and a plot without a layout are not asked; other flags bits stay; no map with the value on: -3.
+static void TestRetakeConnectionAnyOwner()
+{
+	g_test = "retake-connection-any-owner-5670";
+	RollStart(7, 5, 0);
+	SrvFeed::PlotRecord r;
+	MapPlot& a = g_map.plots[9];    // a road on player 5's connection
+	MapPlot& b = g_map.plots[10];   // a railroad of player 1's land on player 0's connection
+	MapPlot& c = g_map.plots[11];   // a plain road on no connection
+	MapPlot& d = g_map.plots[12];   // a pillaged road (state 2) on a connection: never asked
+	MapPlot& e = g_map.plots[13];   // on a connection, but no layout seen for it: not looked at
+	a.connections = 1ull << 5;
+	b.owner = 1;
+	b.connections = 1ull << 0;
+	d.connections = 1ull << 3;
+	e.connections = 1ull << 3;
+	g_map.plots[10].river = true;   // flags bit 0 from a getter read: kept by the retake
+	SrvRemoteFeed::OnPlotChangedMessage(10);
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	g_connAnyOwner = false;         // the start's value: off
+	SrvRemoteFeed::OnPlotStateChange(&a, -1, -1, 0, 0, 0);
+	SrvRemoteFeed::OnPlotStateChange(&b, -1, -1, 0, 1, 1);
+	SrvRemoteFeed::OnPlotStateChange(&c, -1, -1, 0, 0, 0);
+	SrvRemoteFeed::OnPlotStateChange(&d, -1, -1, 0, 0, 2);
+	Drained();
+	CHECK(SrvFeed::GetPlot(9, r) && r.flags == 0);
+	CHECK(SrvFeed::GetPlot(10, r) && r.flags == 1);
+	// on, live: the bits a layout with the value on gives, marked for the renderer
+	g_connAnyOwner = true;
+	int changed = -1;
+	const int dReads = d.tradeReads, eReads = e.tradeReads;
+	CHECK(SrvRemoteFeed::RetakeConnectionAnyOwner(&g_context, true, &changed) == 3 && changed == 2);
+	CHECK(SrvFeed::GetPlot(9, r) && r.flags == SrvFeed::kPlotFlagConnectionAnyOwner && r.routeState == 0);
+	CHECK(SrvFeed::GetPlot(10, r) && r.flags == (SrvFeed::kPlotFlagConnectionAnyOwner | 1) && r.routeState == 1);
+	CHECK(SrvFeed::GetPlot(11, r) && r.flags == 0);
+	CHECK(SrvFeed::GetPlot(12, r) && r.flags == 4 && r.routeState == 2);   // pillaged: bit 2 only
+	CHECK(SrvFeed::GetPlot(13, r) && !(r.flags & SrvFeed::kPlotFlagConnectionAnyOwner));
+	CHECK(d.tradeReads == dReads && e.tradeReads == eReads && a.tradeBad == 0 && b.tradeBad == 0 && c.tradeBad == 0);
+	SrvFeed::Batch bt = Drained();
+	CHECK(Changed(bt, 9) && Changed(bt, 10) && !Changed(bt, 11) && !Changed(bt, 12));
+	// the fresh-start rule: the same records as the layouts a game started with the value on gives (the DLL lays every
+	// plot out again at a load: OnPlotStateChange with the value on)
+	SrvFeed::PlotRecord live[4], fresh[4];
+	for (int i = 0; i < 4; ++i) SrvFeed::GetPlot(9 + i, live[i]);
+	SrvRemoteFeed::OnPlotStateChange(&a, -1, -1, 0, 0, 0);
+	SrvRemoteFeed::OnPlotStateChange(&b, -1, -1, 0, 1, 1);
+	SrvRemoteFeed::OnPlotStateChange(&c, -1, -1, 0, 0, 0);
+	SrvRemoteFeed::OnPlotStateChange(&d, -1, -1, 0, 0, 2);
+	for (int i = 0; i < 4; ++i)
+	{
+		SrvFeed::GetPlot(9 + i, fresh[i]);
+		CHECK(fresh[i].flags == live[i].flags && fresh[i].routeState == live[i].routeState && fresh[i].route == live[i].route);
+	}
+	CHECK(!Changed(Drained(), 9));   // the layouts found nothing to change
+	// again with nothing changed: nothing marked
+	CHECK(SrvRemoteFeed::RetakeConnectionAnyOwner(&g_context, true, &changed) == 3 && changed == 0);
+	// off, live: every bit cleared without a DLL call; the river bit stays
+	g_connAnyOwner = false;
+	const int aReads = a.tradeReads, bReads = b.tradeReads, cReads = c.tradeReads;
+	CHECK(SrvRemoteFeed::RetakeConnectionAnyOwner(&g_context, false, &changed) == 3 && changed == 2);
+	CHECK(a.tradeReads == aReads && b.tradeReads == bReads && c.tradeReads == cReads);
+	CHECK(SrvFeed::GetPlot(9, r) && r.flags == 0);
+	CHECK(SrvFeed::GetPlot(10, r) && r.flags == 1);
+	bt = Drained();
+	CHECK(Changed(bt, 9) && Changed(bt, 10));
+	// no map with the value on: -3, nothing changed; off needs no map
+	g_context.map = nullptr;
+	CHECK(SrvRemoteFeed::RetakeConnectionAnyOwner(&g_context, true, &changed) == -3 && changed == 0);
+	CHECK(SrvRemoteFeed::RetakeConnectionAnyOwner(&g_context, false, &changed) == 3 && changed == 0);
+	CHECK(SrvRemoteFeed::RetakeConnectionAnyOwner(nullptr, false, &changed) == 3);
+	Balanced("retake-connection-any-owner-5670");
+}
+
 // Ticket 5173 (fork #44; research/05 extras.md X3.19): the city mark (PlotRecord flags bit 4) for the road layout's hub
 // rule. Off (RoadLayout 0): no IsCity call, no bit, the records as before. On: a snapshot marks every revealed city plot
 // (visible or fogged) and never an unexplored one; in play a visible plot's read sets or clears the mark, a fogged plot
@@ -2028,6 +2104,86 @@ static void TestLoadSnapshotNotReached()
 	g_cfgRoll = INT32_MIN;
 }
 
+// Ticket 5891 (server-host.md 22.7): OnNewGame (ICvGame1::Init or ::Read, before it is forwarded) marks the feed's table
+// stale: the new map's plot notifications do not reach the previous game's table; a load whose snapshot never came gets
+// one at the first Update, ONE per mark (the next Updates do not snapshot again); a grid that cannot be read keeps the
+// mark until an Update can; the load's own snapshot under the load screen ends it too. Every check fails in the
+// FEED_STALE_TODAY build or holds in both.
+static void TestNewGameMark()
+{
+	g_test = "new-game-mark [5891]";
+	RollStart(7, 5, 8);
+	g_game.turn = g_rollTurn;
+	g_inUpdate = true;
+	g_log.clear();
+	std::vector<SrvFeed::PlotRecord> recs;
+	const uint32_t gen0 = TableGen(&recs);
+	const int8_t feature3 = recs.size() == 35 ? recs[3].feature : 0;
+	CHECK(recs.size() == 35 && feature3 != 0);
+	SrvRemoteFeed::OnNewGame("ICvGame1::Init");
+	CHECK(LogCount("feed: a new game or a load begins at ICvGame1::Init: the 7 x 5 plot table is the previous game's and is "
+	               "marked stale") == 1);
+	CHECK(SrvFeed::TableStale());
+	// the new map's ice (feature 0) at plot 3, as the map script sets it: the old table keeps its record
+	Plot p;
+	p.idx = 3;
+	SrvRemoteFeed::OnFeatureChanged(&p, 0);
+	CHECK(TableGen(&recs) == gen0 && recs.size() == 35 && recs[3].feature == feature3);
+	CHECK(!Changed(Drained(), 3));
+	// the load's snapshot never came (no SetupGraphical sequence): the first Update takes one, on the same turn and grid
+	g_map.reads.clear();
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	char want[160];
+	snprintf(want, sizeof(want), "feed: snapshot 7 x 5 at turn %d (35 plots read", g_rollTurn);
+	CHECK(LogCount(want) == 1 && TableGen() == gen0 + 1 && !SrvFeed::TableStale());
+	CHECK(LogCount("feed: the new game's snapshot (7 x 5, at an Update) ends the stale mark: cleared; since the start 1 marks") == 1);
+	const uint32_t loadGen0 = SrvFeed::LoadSnapshotGen();   // ticket 5895: an Update's snapshot is not a load's
+	CHECK(loadGen0 != TableGen());
+	// one snapshot per mark: the next Updates of the same turn are the rolling refresh only
+	for (int i = 0; i < 3; ++i)
+	{
+		g_map.reads.clear();
+		SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+		CHECK(g_map.reads.size() == 8);
+	}
+	CHECK(LogCount("feed: snapshot ") == 1 && TableGen() == gen0 + 1);
+	// a mark whose grid cannot be read at the first Update: kept, and the next Update that can read it snapshots once
+	g_test = "new-game-mark no grid [5891]";
+	SrvRemoteFeed::OnNewGame("ICvGame1::Read");
+	g_context.map = nullptr;
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	CHECK(SrvFeed::TableStale() && LogCount("feed: snapshot ") == 1);
+	g_context.map = &g_map;
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	CHECK(!SrvFeed::TableStale() && LogCount("feed: snapshot ") == 2 && TableGen() == gen0 + 2);
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	CHECK(LogCount("feed: snapshot ") == 2);
+	// the load's own snapshot under the load screen ends the mark; the first Update re-reads, no second snapshot
+	g_test = "new-game-mark load [5891]";
+	SrvRemoteFeed::OnNewGame("ICvGame1::Init");
+	g_inUpdate = false;
+	LoadCalls(0, 63);
+	CHECK(!SrvFeed::TableStale() && LogCount("feed: snapshot ") == 3 && TableGen() == gen0 + 3);
+	CHECK(LogCount("feed: the new game's snapshot (7 x 5, under the load screen) ends the stale mark: cleared") == 1);
+	g_test = "new-game-mark load gen [5895]";
+	CHECK(SrvFeed::LoadSnapshotGen() == TableGen() && SrvFeed::LoadSnapshotGen() != loadGen0);   // published with its table
+	g_test = "new-game-mark load [5891]";
+	g_inUpdate = true;
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	CHECK(LogCount("feed: snapshot ") == 3 && LogCount("re-read at the first Update") == 1);
+	CHECK(SrvFeed::LoadSnapshotGen() == TableGen());   // ticket 5895: the first Update's re-read is no snapshot
+	Balanced("new-game-mark");
+	// the feed off: no mark, no line
+	g_test = "new-game-mark feed off [5891]";
+	SrvFeed::SetEnabled(false);
+	g_log.clear();
+	SrvRemoteFeed::OnNewGame("ICvGame1::Init");
+	SrvFeed::SetEnabled(true);
+	CHECK(!SrvFeed::TableStale() && g_log.empty());
+	g_context.map = nullptr;
+	g_cfgRoll = INT32_MIN;
+}
+
 // the sequence reaches 63 but the snapshot is not taken there: inside an Update (not a load), the switch off (the behaviour
 // before 0529), no active team, no grid, no context, the feed off. One line each; with the lock held (no team, no grid)
 // the first Update takes the snapshot whatever the turn says; otherwise nothing changes
@@ -2156,12 +2312,14 @@ int main()
 	TestRollingOffAndNegative();
 	TestStatePath();                // MC #9712: MarkDirty in OnPlotStateChange
 	TestConnectionAnyOwner();       // ticket 5146: flags bit 5 from IsTradeRoute(p)
+	TestRetakeConnectionAnyOwner(); // ticket 5670: the bit taken again after a live change
 	TestCityMarks();                // ticket 5173: flags bit 4 from IsCity, the road layout's hub rule
 	TestMessagePath();              // ticket 0656: the DLL's plot message (render-event kind 1002)
 	TestLayoutRelay();              // ticket 0907: the EXE's landmark laid again after a plot-type change
 	TestLoadSnapshot();             // ticket 0529: the plot snapshot under the load screen
 	TestLoadSnapshotNotReached();
 	TestLoadSnapshotRefused();
+	TestNewGameMark();               // ticket 5891: the stale mark at a new game or a load
 	TestRollingTiming();
 #ifdef FEED_TEST_INJECT_FAIL
 	g_test = "injected";

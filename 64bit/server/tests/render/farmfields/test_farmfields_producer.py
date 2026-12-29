@@ -18,7 +18,10 @@ CASES = ["settle_busy", "not_threaded", "ids_wait_loud", "ids_by_name", "reveale
          "buildings_follow_the_fields", "buildings_threaded", "buildings_rows_and_height",
          "buildings_restored_span",   # ticket 0653
          "building_points",   # ticket 0657
-         "field_look_latch"]   # ticket 0891
+         "field_look_latch",   # ticket 0891
+         "fields_under_routes",   # ticket 5175
+         "coast_source",   # ticket 5660
+         "smaller_table_before_field"]   # ticket 5919
 
 
 def exe():

@@ -27,6 +27,7 @@
 // objects, renderer tables, real IMMUTABLE D3D11 buffers of known content) in this DLL's memory and runs the same code
 // on it. A file `shell_composite.waterload` next to the DLL simulates a new load in test mode (deleted when seen).
 #include "water_tap.h"
+#include "log_lines.h"   // ticket 5949: how many lines this module may write
 #include "exe_camera.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,7 +123,7 @@ static float g_copyMs;
 static uint32_t g_systems;
 static uintptr_t g_refVt[3];   // vtables of a D3D11 vertex buffer, index buffer and staging buffer made by this file
 static void (*g_log)(const char*, ...);
-static uint32_t g_logs, g_costLogs;
+static vplines::ModuleLog g_lines = { "water_tap", 400 };
 static double g_qpcMs;
 static int g_test;
 static uint32_t g_testBump;
@@ -146,7 +147,8 @@ static const char* kTestNames[T_COUNT] = { "", "ok", "noriver", "badhandle", "ba
 static const char* kFailNames[] = { "NONE", "REFUSED", "EXCEPTION", "LAYOUT", "SECTION", "D3D", "TOO_BIG", "ACK_TIMEOUT",
                                     "CHANGED", "KILLED" };
 
-#define WLOG(...) do { if (g_log && g_logs < 400) { g_logs++; g_log(__VA_ARGS__); } } while (0)
+#define WLOG(...) do { if (g_lines.Ordinary(g_log)) g_log(__VA_ARGS__); } while (0)
+#define WLOUD(...) g_lines.Loud(g_log, (double)GetTickCount64(), __VA_ARGS__)   // a fault: LOUD, FAILED, REFUSED
 
 static int64_t Qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
 static double Ms(int64_t d) { return d * g_qpcMs; }
@@ -323,7 +325,7 @@ static bool CheckPatterns(int build, uint32_t base)
 	char why[256] = "";
 	if (VPExeCheckSigs(build, base, kWtSigs, (int)(sizeof(kWtSigs) / sizeof(kWtSigs[0])), WtRead, &fault, why, sizeof(why)) < 0)
 		return true;
-	WLOG("water_tap: REFUSED: %s%s - the tap never reads this EXE", why, fault ? " (fault)" : "");
+	WLOUD("water_tap: REFUSED: %s%s - the tap never reads this EXE", why, fault ? " (fault)" : "");
 	return false;
 }
 
@@ -338,7 +340,7 @@ static bool InitDevice(ID3D11Device* dev)
 	d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 	ok = ok && SUCCEEDED(dev->CreateBuffer(&d, nullptr, &b[2]));
 	for (int i = 0; i < 3; ++i) if (b[i]) { g_refVt[i] = *(uintptr_t*)b[i]; b[i]->Release(); }
-	if (!ok) WLOG("water_tap: D3D11 reference buffers could not be created");
+	if (!ok) WLOUD("water_tap: D3D11 reference buffers could not be created");
 	return ok;
 }
 
@@ -415,7 +417,8 @@ static void Fail(uint32_t fail, const char* why, bool forGood)
 	g_phase = PH_IDLE;
 	g_fail = fail;
 	SetState(VPWTAP_FAILED);
-	WLOG("water_tap: FAILED %s (load %u copy %u): %s%s", fail < 10 ? kFailNames[fail] : "?", g_curLoad, g_copySeq, why,
+	if (forGood && !g_dead) g_lines.OffForGood();
+	WLOUD("water_tap: FAILED %s (load %u copy %u): %s%s", fail < 10 ? kFailNames[fail] : "?", g_curLoad, g_copySeq, why,
 		forGood ? " - DISABLED for the life of the process" : "");
 	if (forGood) g_dead = true;
 }
@@ -834,7 +837,7 @@ void WaterTap_OnPresent(const WaterTapEnv& env)
 		}
 		else
 		{
-			if (!env.exeValidated) WLOG("water_tap: REFUSED: the composite did not validate the EXE image - the tap never reads it");
+			if (!env.exeValidated) WLOUD("water_tap: REFUSED: the composite did not validate the EXE image - the tap never reads it");
 			const int build = VPCamBuild();   // the build the composite validated (ticket 4964)
 			g_patternsOk = env.exeValidated && env.exeBase && CheckPatterns(build, env.exeBase);
 			if (!g_patternsOk) { Fail(VPWTAPF_REFUSED, "EXE refused", true); Publish(env.hdr); return; }
@@ -888,7 +891,7 @@ void WaterTap_OnPresent(const WaterTapEnv& env)
 	g_workMs += ms; g_workN++; if (ms > g_workMaxMs) g_workMaxMs = ms;
 	if (g_workN >= 10000)
 	{
-		if (g_log && g_costLogs++ < 200) g_log("water_tap: cost over %u Presents: mean %.4f ms, max %.3f ms per Present (render thread); state %u, %u copies so far",
+		if (g_log && g_lines.Periodic((double)GetTickCount64())) g_log("water_tap: cost over %u Presents: mean %.4f ms, max %.3f ms per Present (render thread); state %u, %u copies so far",
 			g_workN, g_workMs / g_workN, g_workMaxMs, g_state, g_copySeq);
 		g_workMs = 0; g_workMaxMs = 0; g_workN = 0;
 	}
@@ -897,6 +900,7 @@ void WaterTap_OnPresent(const WaterTapEnv& env)
 
 void WaterTap_Shutdown(const char* why)
 {
+	g_lines.End(g_log);
 	// A copy on staging buffers dies with the device; a READY section does not depend on it and keeps waiting for its ack.
 	if (g_phase == PH_MAP)
 	{

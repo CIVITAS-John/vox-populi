@@ -364,7 +364,7 @@ read at server start). Pictures in the Visual Checks feed (issue 5512), not in g
   notready=0 decisions=8 noclass=0 max_shift=128.0` (128 = the 2R-to-2R corner jump of the Pyramids). The model files:
   class 2: 28, class 4: 11, none excluded; wooded features 2 (forest, jungle).
 - The pictures: the Pyramids stand on the lake shore with the option off and on open land north of the city with it on;
-  Petra and Stonehenge the same way. **The terrain shadow stays at the stock spot `[L]`** (7.6's first point confirmed):
+  Petra and Stonehenge the same way. **The terrain shadow stays at the stock spot `[L]`** (7.6's first point confirmed; since ticket 5547, 2026-12-20, it goes along: 7.10.9):
   a faint dark outline of the Pyramids and a faint ring of Stonehenge remain where the EXE put them.
 - Pass 1 (05:20-05:27, the Pyramids in a city whose stock corner was on land, so kept) gave the same decisions per city
   for the same wonders (Zeus at (61, 37) moved by the same offset), i.e. the EXE's corner depends on the city and the
@@ -666,6 +666,372 @@ vertex form with a t0 of one alpha (0.8, 1.0, 0.25), an orthographic ShadowMatri
   the new `ModelsScene` methods) 37 cases, exit 0.
 - Not run here (5547's RULE A): R13's builders and suites (`server/build_server.py`, the render host tests, scenebundle,
   offline-equals-live) and any live picture.
+
+#### 7.10.8 The hook as rebased for 5547 `[C]` (2026-12-17, impl-5547, reading of main 5049f5d2e; no build yet)
+
+- **5529's `hunk-5547.diff` no longer applies** on main of 2026-12-17: `srv_render_scene.h` moved (about 190 lines) and
+  tickets 5553/5554 (record ahead on deferred contexts, then as frame jobs) took the shadow prediction out of
+  `recordStep2` into `recordTerrain`, which runs on the render thread at the record point before `unitShadowStep`.
+- **The rebased hunk** (`server/evidence/5547/hunk-5547-v2.diff`): `srv_render_scene.cpp` only, no header change, 34 added
+  lines and none changed. (1) In `draw()`, right after `unitShadowStep` and before the `terrain` pass mark:
+  `m_models->wonderShadow(ctx, op.shadow.srv, quality, rawW, rawH, matrices[0], f.cam.wrapPeriod, why)`; a returned map is
+  bound as the units' merged map is (`op.shadow.srv`, `m_lastShadow.srv`, `WaterSceneShadow`). (2) In `recordTerrain`,
+  right after the `raPredictShadow` block: `wonderShadowPredict` on the units' predicted map with `m_raIn.f.cam.wrapPeriod`;
+  false counts `noPrediction` and leaves T to be drawn inline, as an unpredictable units step does.
+- **Threads** `[C, reading]`: both calls run on the render thread; the wonder step uses the immediate context before T's
+  join. The record-ahead jobs own the terrain renderer (T), the fog and path models (E), the arc, extras, forest and terrain
+  (M), and the units' job draws no model, so no frame job enters `m_models` meanwhile. **No longer true since ticket 5708
+  (corrected 2026-12-20): the module's poll is a frame job itself; 7.10.9.**
+- **A gate the design lacked: `m_wonderOn`** `[C, reading of srv_model_layer_c5r.cpp and srv_render_host.cpp]`.
+  WonderPlacement became a live option with ticket 5670 (`kRenderLiveIds`, `ch.models`). A live switch-off reaches
+  `Scene::configureModels`, which calls `setWonderWorld(nullptr)`; the layer's `placeWonders` then returns at `if(!w)`
+  without clearing `m_wsJobs` or `m_wonderWorld`, so `wonderShadow` would go on subtracting the shadow at the stock spot
+  and adding it at the moved spot while the wonder is drawn back at the stock spot. The hook therefore acts only while
+  `m_wonderOn` is true (the Scene's own "extra in effect" flag), in both the step and the prediction. Switching it back on
+  in the same load reuses the jobs; they match because the placer's decisions are kept per city for the load.
+
+#### 7.10.9 The shadow ends with its wonder, and the hook joins the model poll `[C, L]` (2026-12-20, impl-5547)
+
+- **The poll is a frame job since ticket 5708** (2026-12-18): the hook of 7.10.8 merged without a conflict, but read the list
+  of moved wonders while the job could be adding to it. Both places now take the module through
+  `modelsJoined(ModelsPollJob::kAtBegin)`, the module's first use in the drawing pass; with the extra off the join stays at
+  `beginFrame`. `server/evidence/5547/test_hook_5547.py` demands it and fails on the old hook and on main.
+- **A fault of 7.10.6 that the hook would have switched on** `[C, reading; T]`: a shadow job lived until a load or until its
+  **city** was gone. The game shows a world wonder in production as a half-built model, a part of its own (1.1, 1.2), and takes
+  it away when the production is changed or a rival finishes the wonder (`WONDER_REMOVED`, `CvCity.cpp` 31723), and when
+  the wonder is finished. So (a) a cancelled or lost wonder left its shadow on the ground at the moved spot for the rest of
+  the session with nothing standing there, and (b) a finished wonder had the half-built part's shadow added to its own.
+- **The rule now** (`ShadowJobs::beginTap`, `add` / `see`, `endTap`; `endWonderTap` in the model layer): a job goes once
+  `kJobAbsentTaps` = 3 whole taps in a row lack its part while its stock origin is on screen (clip x, y within 0.98 of the view
+  and z between the planes, in any wrap copy). This is the model store's rule R3 with a narrower test of the place: the
+  store asks for the camera's ground box, which is wider than the screen, the job for the screen itself, because a job lost
+  by mistake would leave the game's own shadow at the stock spot until the part is seen again. A cut tap, a tap with a family
+  draw passed without a record, a tap that did not hold the class, a tap without a camera and a spot off screen say nothing:
+  the count neither grows nor is cleared. A world without its plot table (the placer moves nothing then) is not read either.
+- **No gap at the change from half built to finished**: the first tap with the finished part adds its job; the old one goes two
+  taps later, so for two frames both shadows lie on the ground and never none. In fog the game goes on drawing a wonder
+  once seen `[I]`, so the tap holds its part and the shadow stays; a part that the EXE drew itself counts as held too.
+- The models line has ` gone=` (jobs dropped by the rule) beside ` pruned=`.
+
+**The live pair `[L]`** (2026-12-20 09:15-11:06 EST, SLOT #53076, c5h-551-b, VP 5.5.1, EXE 26577625, save copy S5547LIVE at turn 0; two servers
+from 927256972, B as it is, A with main's `srv_render_scene.cpp`; 11 coastal cities with 19 wonders, 4 of them moved: Stonehenge and the Taj
+Mahal of (9, 11), the Red Fort of (18, 4), Prora of (21, 3)). Numbers: `server/evidence/5547/slot-results.txt`; pictures on the Visual Checks feed.
+
+- **On open ground the arms differ only by the shadows**: without the hook the shadows of Stonehenge, the Taj Mahal and the Red Fort lie at the
+  stock spots and none under the moved models; with it the other way round. B's step: refused 0, off 0, mispredicted 0, at most 0.43 ms over
+  the whole run, no LOUD line; switched off in the running game it stops at once (`applied` stands still), on again it goes on.
+- **The shadow ends with its wonder, live**: wonders taken away, jobs 4 to 0 (`gone` 1 to 5), each when its place comes on screen; `applied`
+  then stood at 15142 for 20 minutes. Given back, the jobs are there again. **Not shown live**: a half-built wonder. The kit's step put it into
+  production, but no part of it was drawn (`added` did not move), so that case rests on the unit tests (`taken_away`, `finished`).
+- **The automatic rule written before the run FAILED on both views** (`view5547.py judge`). Its baseline was "the wonders taken away", and that also
+  takes away the painted ground and brings back the cleared trees; besides, the trees differ between two loads and one camera was still settling.
+  The measure `view5547.py ab` was **chosen after the run**: only ground on which both sessions agree without the wonders. Red Fort, stock spot: 5172
+  pixels darker without the hook, 0 with it; Stonehenge, new spot: 337 darker with the hook, 0 without.
+- **The judge's "A SHADOW IS LEFT" was taken after the jobs had gone** `[L]` (arm B's render.log against the shot times, 2026-12-20): the
+  wonders were taken away with the camera on the Red Fort; jobs 4 to 2 (`gone` 1 to 3) at 09:57:04.8, 2 to 0 (`gone` 3 to 5) at 09:57:26.0, one
+  second after the camera came to (9, 11) at 09:57:25 (which job was which is `[I]`, from the camera). Every "wonder gone" picture is later:
+  B-0-N dumps from 09:57:26.5 (a 1.5 s wait before each) to 09:57:37, B-1-N 09:57:39 to 09:57:59, B-x-N2 09:59:53 to 10:04. `applied` stood
+  at 15142 from 09:57:26.0 to 10:16:59, so the step drew no shadow into any of them: the darker pixels are the two loads' trees (B minus A
+  differs only on trees), not a shadow left behind. A wonder's shadow that stayed after its jobs went would be a fault; this run shows none.
+- **Two faults of main (5512) found beside it**, for a ticket of their own. (a) The painted ground (Stonehenge's rings, the Red Fort's yard, Prora's base)
+  and the clearing stay at the old spot, in both arms. (b) In the first frames after a freeze the compositor lets the EXE draw the models itself,
+  at the stock spot, while the server's picture has the moved one: the wonder stands at both spots for a frame or a few. In main this is read from
+  the logs (arm A, 10:48:19: 27 models seen, 0 dropped), not shown by a picture of main; one picture of arm B shows it, and 5547 alters no draw record.
+  *(Ticket 5878, 2026-12-20: (a) where they come from and a design, 7.10.10; (b) accepted, its cause in the compositor, 7.10.11.)*
+- **The checks `[C]`** (2026-12-20): the suites on 927256972 + main (GAP #53245: five scene suites 44 tests, the wonder shadow test 18 cases plain and ASan,
+  failing first exactly `taken_away` and `finished`, models_test, units 268, units extras 19, three builders) and RULE A on c27876f3f, main with 5676
+  merged (#53525: render-host 418, scenebundle-programs 5, scenebundle-py 42, offline-equals-live 19; 0 failed), all with 0.
+- **Trap: a screenshot can cause what it shows.** Writing a back-buffer dump to a loaded disk froze the game for 4 to 36 s, dumps of over 5 s are thrown
+  away, and so most of the kept dumps of one picture came from the frames right after a freeze. The kit now waits 1.5 s before each dump.
+
+#### 7.10.10 The moved wonder's painted ground and tree clearing: where they come from and a design (ticket 5878 part 1, 2026-12-20)
+
+Written 2026-12-20 15:55-16:30 EST by impl-5878 (account B), branch `task-5878`. Reading of code and knowledge base only: no
+build, no game. A design for the MC; no product code yet. The same text with the estimate table: `server/evidence/5878/DESIGN.md`.
+The fault itself is 7.10.9's (a) `[L]`.
+
+**Where they come from.**
+- The wonder's file carries both: meshes of shader set `LandmarkShader` (Stonehenge: `decal`, BaseTextureMap
+  `Stonehenge_Decal_D.dds`, and the half-built `HB decal`, `HB_Stonehenge_Decal_D.dds`) and one of `LandmarkShader_Stencil`
+  (Stonehenge's `TreeCut`: 28 vertices, 26 flat triangles) `[C, landmarks-and-models.md 4.7, evidence/9012/gr2summary.out.txt]`.
+  The model library lists them as not packed (`c5r/landmarks/library.h` `packedMesh`); the model tap never sees them.
+- cvWonderVis `0x65A150` (from `0x76EBA0`) makes a TerrainDecalSystem record of each decal mesh at the wonder's spot
+  (AddDecal, priority 0, pass 0) and stamps the tree-cut polygon into the plot mask grid `0xBA392C` through `0x62AE50`
+  `[C for the calls: terrain-decals.md 2.2, 14.6; trees.md 2.3, 14.1]`, bit 0x02 `[I: cities-and-landmarks.md 2.7's row; only
+  the route stamp's 0x02 was read live]`. When the wonder goes, both go (the ground clean, the trees back) `[L, 7.10.9]`.
+- **Both reach the picture through the server already** `[C]`: the ground through the decal tap (`srv_decal_tap.h`), whose set
+  `Scene::composedDecals` (`srv_render_scene.h`) passes through roads, farm, field cap and forest to
+  `ResidencySource::setDecals` and the server's tile bake; the clearing through the cut tap (`srv_cut_tap.h`), whose
+  `CutTapReader::bitsAt` = `(exe & ~CutOverlay::clearAt) | CutOverlay::bitsAt` hides the server's trees (`render_forest = 1`).
+  5512 and 5547 move only the model rows and the shadow. So the ticket's "[I] the server could move or drop the decal in the set
+  it gets from the EXE" holds for the decal tap's set (not the model set), and the clearing can be moved in the cut overlay, as
+  4853 (farm fields) and 4934 (roads: clear and add) already do. Neither needs the EXE or the compositor.
+
+**Design A, recommended: the ground and the clearing go with the wonder** `[I, design]`.
+1. At the layer's open, per wonder file of class 2 or 4: the albedo names of its `LandmarkShader` meshes and the flat triangles
+   of its `LandmarkShader_Stencil` meshes (through `c5m`).
+2. The model layer publishes, after `placeWonders` and `endWonderTap`, a snapshot of the moves (file, stock origin, moved origin,
+   city, ring; one per (file, stock origin), taken from 5547's session jobs, so the lifetime rule of 7.10.9 applies) with a
+   version; `ModelsScene::wonderMoves()` defaults to null.
+3. A synchronous decal stage after the field cap and before the forest (as `FieldPriorityCap`): a record whose albedo name is one
+   of the file's and whose rectangle centre lies within the file's ground radius of the stock origin has its rectangle moved by
+   (dx, dy x 1.1547344) samples (`c5r/forest/cut.h`'s frame); vertices (normalised to the rectangle), priority, pass and names
+   stay; a new content hash; its walk entry in its new cell at rank 0, as the forest's merge adds decals
+   (`render/src/forest/shadows.cpp`). A rectangle moved past the world rectangle (the seam) is left out and counted. No moves:
+   the set it was given, the same pointer.
+4. `Scene::wonderGroundPoll()` beside the farm's and roads' polls: on a new version, `setDecals(composed)` and `decalChanges` with
+   the old and new rectangles; with the extra switched off in a running game one more pass without moves.
+5. The clearing: the stencil triangles at the stock and at the moved rows, rasterised by 4853's rule (`c5r/farmfields/footprint.h`);
+   clear = the stock cells grown by one cell, on plots without a route and an improvement (4934's rule; `srvwonders::Cell` gains
+   both fields); add = the moved cells, bit 0x02; `CutOverlay::setWonders(add, clear)`, `bitsAt` = `(exe & ~(clearRoads |
+   clearWonders)) | farm | roads | addWonders`; the forest rebuilds and its Tree_Shadow decals follow.
+6. Counters on the models line and one line per load with the tapped cells of each bit under the stock footprints (settles the
+   0x02 `[I]` live).
+
+What the player sees: the old spot plain, with its trees; the moved wonder on its own ground with its trees cleared, at the
+model's turn. **Off = main byte for byte**: no snapshot while `m_wonderOn` is false (7.5), the stage returns its input pointer and
+the overlay's wonder sources are null; one scene test and RULE A. **Named risks** `[I]`: (a) on the first sight of a moved wonder
+after a load its ground can stand at the old spot until the decision's poll and the tile re-bake (about 0.6 s,
+`city-renderer.md`'s bridges note); remedy if the pair shows it: decide from the decal tap at the load (2-3 h, wonders with a ground
+only); (b) the tie order with the city's ground at priority 0 on a class-2 corner (rank 0 draws first, under); (c) that the tap's
+albedo name is the file's BaseTextureMap name (8.2's pattern; the first step checks one recorded `.dtap`); (2026-12-21, ticket 5885: as built, (a) measured, (b) not met, (c) confirmed: 7.10.12 is current for all three); (d) our raster against
+the EXE's `0x6287A0` differs by a cell at the edges (hence the grown clear). **Tests first** (failing on main as 5529's
+`C5_WS_TEST_BEFORE`): the decal stage on a synthetic set with a walk (only the wonder's ground moves; cell, rank, hash; the seam; two
+wonders at one stock corner; no moves = the same pointer); the cut raster, the clear and add and `bitsAt`'s order; the scene's off and
+live-switch cases; plain and ASan, R13's builders, RULE A. **Live**: the 5547 kit on a copy of S5547LIVE (Stonehenge of (9, 11), the
+Red Fort of (18, 4)), arms B (5878) and A (main) with `WonderPlacement = 1`, the rule fixed before the run and read within one
+session, because trees differ between loads (7.10.9): at the stock spot the picture with the wonders equals the one with them taken
+away in B and differs by ground and clearing in A; at the new spot B shows the ground under the model. **Estimate: 12-17 h** (the
+ticket's 4 h does not cover it); files outside 5878's touches: `srv_model_layer_c5r.cpp`, `srv_models_scene.{h,cpp}`,
+`srv_wonder_place.{h,cpp}`, `srv_render_scene.{h,cpp}`, `srv_cut_tap.{h,cpp}`, a new `srv_wonder_ground.{h,cpp}`, the wonderplace tests.
+
+**Alternative B: left out on purpose**: the moved wonder's ground records are dropped (at both spots), the clearing as in A. The old
+spot is clean; the moved Stonehenge loses little, the moved Red Fort stands without its yard. Off as A. **10-14 h**; only if A's pair
+shows (a) or (b) as worse than no ground.
+
+#### 7.10.11 The wonder at both spots for a moment after a freeze: accepted (ticket 5878 part 2, 2026-12-20)
+
+**Correction (ticket 5886, 2026-12-20, `[L]` from 5547's kept compositor log):** the cause is not the heartbeat rule below but the
+control thread's 1-s clear of the latch (`UnitFilter_ControlTick`, "no Present of the target for 1 s: the latch is cleared", logged at
+10:48:10.880 during the dump that held Present D 10.6 s; `ignored_stale=0` throughout). The frame after the freeze is drawn by both
+sides, then one frame by the EXE alone (the 0788 hold). Cause, classes and a design: `shared-texture-and-compositor.md` section 19.
+Replaced: "the cause is the compositor's shared liveness rule ... (the latch, about line 4540) sets the mode word to 0 when the server's
+heartbeat is older than `stale_ms`". The text below is kept as written; its cause is superseded.
+
+Accepted as it is (the MC, 2026-12-20; the ticket's recommendation), and **not small to fix** `[C, reading]`: the cause is the
+compositor's shared liveness rule. `shell/composite/unit_filter.cpp` (the latch, about line 4540) sets the mode word to 0 when the
+server's heartbeat is older than `stale_ms` (1000 ms by default: `shell_composite.ini`, `Config::staleMs` in `shell_composite.cpp`;
+`unit-draw-filter.md` 0); with the word 0 the filter drops nothing, so at the first Present after a freeze of more than a second the
+EXE draws its own models, and the wonder at its stock spot appears over the server's picture with the moved one, for that frame or a
+few, until the heartbeat is fresh again. That 7.10.9's logged frames are this case is `[I]` (arm A 10:48:19.360: one frame after 10.65 s,
+27 models seen, 0 dropped, 0 held; the hold of `lategame-model-flash.md` is ruled out by held 0). The rule exists so that a stopped
+server never leaves the world without models, and it is the same for every class: in such a frame everything the server draws other
+than the EXE shows the EXE's form (RoadLayout's moved bridges too). A wonder-only exception would need the compositor to know the moved
+wonders' keys and would weaken the rule; a fix, if ever wanted, belongs to that shared rule, not to WonderPlacement. The player sees a
+second wonder for a frame or a few right after a stall of over a second, which is itself far more visible. How short a freeze is
+enough was not measured; by the rule, any over `stale_ms`.
+
+#### 7.10.12 The painted ground goes with its wonder: 7.10.10's design A, the decals, as built (ticket 5885, 2026-12-21)
+
+Written 2026-12-21 by impl-5885 (account A), branch `task-5885-wonder-ground-decals`. The clearing (design A's point 5) is
+ticket 5887; this section is the decals only. Marks as above; `[T]` = checked by this ticket's unit test.
+
+**Risk (c) settled first `[C]`** (2026-12-21, offline, no game): the decal tap's albedo name of a wonder's ground is the
+file name of its `.gr2` material's BaseTextureMap, as written there. The recorded bundle
+`C:/c5-64bit-work/scene-library/bundles/C5H-0301-HUGE_0350_20261211-122643_workstation/decals/load0003.dtap` lists
+`Stonehenge_Decal_D.dds`, `Red_Fort_Ground_Diff.dds`, `petra_grnd_DIFF.dds`, `Alhambra_grnd.dds`, `Artemis_Ground_DIFF.dds`,
+`Chichen_Itza_Decal_D.dds`, `Machu_Picchu_Decal_D.dds`, `Terracotta_Army_grnd.dds`, `borobudur_ground.dds` (and their
+`_H` height maps); Stonehenge's `.gr2` names `BaseTextureMap=Stonehenge_Decal_D.dds` for its `decal` material
+(`evidence/9012/gr2summary.out.txt`). On that load the Red Fort's record is 51.6 x 59.7 samples at priority 0.0, Petra's 35.3 x 42.4
+at priority **0.0717** (not 0: the stage does not look at the priority), both pass 0, with 32 and 72 vertices (more than the
+mesh's two triangles: the EXE's record carries its own triangle list). The match is made on the name without folder, case
+or extension (`GroundNameKey`).
+
+**What runs** `[C]`:
+- `server/src/render/landmarks/srv_wonder_ground.h` (header only: `srv_render_scene.cpp` includes it and is also built without
+  `landmarks/*.cpp`): `MoveWonderGrounds` and its one-entry cache `WonderGroundStage`, the frame conversion `GroundMovesFor`, the
+  name key. A record of pass 0 whose albedo key is one of a moved wonder's ground names, and whose rectangle reaches the wonder's
+  stock origin (the origin within the rectangle's half diagonal + `kGroundSlack` = 8 samples of its centre, x by the map's period on
+  a wrapping map; the nearest such move when two qualify), moves by the wonder's move in samples (x: dx / sx, y: dy / sy, sy = 0.866).
+  Vertices, priority, pass, names and list order stay; the hash is mixed with the move; the walk entry goes to the cell of its moved
+  point, first in that cell (moved records in index order), every cell's ranks numbered again from 0; a large record keeps its place
+  in the large list; the tiles under the moved rectangle are marked in the area block. A moved rectangle outside the set's world
+  rectangle is left out of the set (counted `left`). No record matched: the input pointer.
+- `srv_wonder_ground.cpp` (built with the model layer only): `ReadWonderGroundNames` reads each class 2 or 4 wonder file's `.gr2`
+  (the install's string databases loaded once) and keeps the BaseTextureMap keys of its `LandmarkShader` materials, not
+  `LandmarkShader_Stencil` (the tree cut) and never a shared name (`CityBase_*`, `Generic_*`, `blank*`, `FX_Blk*`, `Tree_Shadow*`).
+  The model layer does it once, at the first moved wonder of the layer's life; with the extra off it never runs.
+- The model layer (`srv_model_layer_c5r.cpp` `publishWonderMoves`, after `endWonderTap` and at `clearScene`): one `WonderMove` per
+  (file, stock origin) of 5547's session shadow jobs, so 7.10.9's lifetime rule is the ground's too (a wonder the game took away, or
+  one the EXE draws itself, has no job and no move); a new `WonderMoves` snapshot with a new version whenever the list changes, read
+  through `ModelsScene::wonderMoves()` (defaults return null).
+- The scene: the stage runs in `composedDecals` between the fields' priority cap and the forest; `Scene::wonderGroundPoll` (in
+  `poll()` right after `wonderWorldPoll`, the model job joined) turns a new snapshot into moves with the height field's frame,
+  hands the residency the composed set again, and raises the tiles of every moved rectangle, old and new spot, of the stage's
+  current and previous lists in a band of its own (`kWonderGroundGenBase` 0xC0000000 + n). It also raises when only the tap's set
+  changed what the stage moves (a wonder's ground appearing in a later set: the tap's own change names the stock rectangle only).
+  WonderPlacement switched off in a running game: the snapshot is no longer read, the stage loses its moves and the same step puts
+  the grounds back. One log line per snapshot (`models: wonder ground (ticket 5885): snapshot N: ...`), one per layer for the
+  names (`... ground names of N wonder files read ...`), a totals line `wonder ground totals: ...`.
+- **Off is main byte for byte** `[C]`: no shadow job, so no snapshot (`wonderMoves()` null), `wonderGroundPoll` returns at its first
+  test, the stage has no moves and returns its input pointer; no name is read and no line is written.
+
+**Tests** `[T]` (2026-12-21 12:3x EST, workstation, desk GAP #54248): `server/tests/render/wonderplace/test_wonder_ground.cpp`
+(`build_wonder_ground.py`, runbook 2.5): 12 cases (name key, same pointer, moves only, walk, area, seam, two wonders, wrap, no
+walk, the stage's cache, the frame conversion, the names of a synthetic `.gr2`), **12 of 12 pass plain (clang-cl) and under MSVC
+ASan**; with `C5_WG_TEST_BEFORE=1` (the stage as the identity: the picture before this ticket) exactly the eight failing-first
+cases fail and the four others pass (`build_wonder_ground.py --before` checks the set).
+
+**GAP and RULE A** `[L]` (2026-12-21, workstation, `server/evidence/5885/gap5885.sh`, servers B = HEAD 9c4997f9a and A = its merge base
+with main eeab00745 on DLL pin 90095357a): `check build suites` exit 0, 12:48-13:40 EST (the five scene suites, the wonder ground's
+12 cases and its failing-first set, wonderplace, models, units, units extras 19/19, unitfeed, farm, sceneshot); the arms differ in
+`VP64Server.exe` only. A first run stopped at server B's `/WX`: clang-cl refuses a braced list of a `T*` and a `const T*` in a
+range-for (`deduced conflicting types ... for initializer list element type`); a plain array fixed it. RULE A 0:0 (render-host
+428, scenebundle-programs 5, scenebundle-py 42, offline-equals-live 19; `--no-window`; 13:42-14:40).
+
+**The live pair `[L]`** (2026-12-21 14:43-15:24 EST, desk SLOT #54318/#54319, copy c5h-551-b, VP 5.5.1, EXE 26577625, save S5670LIVE
+`f758c757` as S5885LIVE with 5547's `wonders5547.lua`; `server/evidence/5885/slots5885.sh` setup, B, A, B2, judge, end; arms differ in
+`VP64Server.exe` only, both WonderPlacement 1; records in `C:/c5-64bit-work/5885/slot`, out of git). Four wonders moved (Stonehenge
+and the Taj Mahal of (9, 11), the Red Fort of (18, 4), Prora of (21, 3)); 39 wonder files read, 20 with a painted ground, 35 names; three
+of the three moved wonders with a ground matched a record, none left out, no LOUD line of the ground; main's server writes no line of it.
+- **The ground leaves the stock spot.** Main (A) leaves the moved Stonehenge's ring and the Red Fort's walled yard on the ground at the
+  stock spot, without their models; with this ticket that spot is plain (Red Fort window: 10645 px differ from the wonder-less
+  picture in main, 811 here). Visual Checks `vc-20261221-145918-workstation-8860` (A, Stonehenge) against `vc-20261221-144717-workstation-4133` (B),
+  `vc-20261221-145938-workstation-ada2` against `vc-20261221-144737-workstation-e6de` (the Red Fort).
+- **At the new spot it is drawn, under the trees.** Both new spots of this save are in forest, which the game clears only at the stock
+  spot (the clearing at the new spot is ticket 5887): there the two arms' pictures differ by 9 to 38 px. A diagnostic written before it
+  ran (phase B2: forest and jungle taken off within 3 plots of the cities by Lua, `clear5885.lua`) shows the Red Fort's yard with its
+  paths and green halo, and Stonehenge's pale ring, under the moved models, as they are at the stock spot with the extra switched off
+  (`vc-20261221-151728-workstation-ef5e` / `...151908-workstation-e5a9`, `vc-20261221-151707-workstation-8546` / `...151846-workstation-b557`).
+- **Switched off in the running game** the ground goes back to the stock spot with the model (B W0 against A W0: 14 to 65 px for the
+  two named wonders).
+- **The rule written before the run does not hold**, for reasons of the measure: "ground at the new spot" needs a visible ground there,
+  which the trees prevent in this save; Stonehenge's windows hold idle-animating Warriors (W1b against W1: 59826 px; drift 4.2 px), and B2
+  against B compares two loads whose trees differ. The pictures were judged by eye: never worse than no ground (main shows a yard
+  without a wonder at the stock spot; this ticket shows none there, and the same trees at the new spot), so design B was not asked for.
+- **A frame held 457 ms, fixed** (2026-12-21): reading the ground names on the model poll held that poll once per layer for 454 ms
+  (`max_copy_ms=456.94` in B; main 4.15). Since commit 48ec28464 the read runs on a thread of its own (`std::async`, the future
+  declared after `m_files`), the moves go out without names until it ends: B2 read them in 602 ms "off the model poll", its longest
+  copy at most 50 ms (gate), models suite and `test_left_out.py` pass, the server builds under `/WX`.
+
+**The named risks:**
+- (a) **First sight** `[L]`: the ground follows 5547's session job in the same poll (B: shadow on 14:46:23.625, snapshot and the band's
+  raise 14:46:23.635). The job itself comes 1.1 to 1.2 s after the model's decision in both arms (5547's own lifetime, unchanged).
+  Left: the first moved wonder of a layer's life waits for the name read, 0.45 to 0.6 s on the workstation, its yard at the stock spot
+  meanwhile (the ticket's "about 0.6 s"); later wonders follow in the same poll.
+- (b) **Tie order with the city's ground** `[C]`, not seen: a moved record goes first in its new cell, so a decal already listed there (a
+  city's ground, a road, a farm field) draws over it. No new spot of this save meets a city's ground (both are two radii out); left.
+- (c) **Texture-name match** `[C]` offline (above) and `[L]`: 3 of 3 moved wonders with a ground matched a record.
+
+**Not verified here:** a new spot without forest in an unchanged save (the trees' clearing is 5887); the tie with a city's ground (b);
+other wonders' grounds than the Red Fort's and Stonehenge's by eye (Prora's moved too, by its lines).
+
+#### 7.10.13 The tree clearing goes with its wonder: 7.10.10's design A, the clearing, as built (ticket 5887, 2026-12-21)
+
+Written 2026-12-21 by impl-5887 (account A), branch `task-5887-wonder-clearing-moves`. The decals are 7.10.12 (5885); this
+section is design A's point 5 (the clearing) and point 6 (the census). Marks as above; `[T]` = checked by this ticket's unit test.
+
+**The frame the stencil is read in** `[C, reading of code]`: a wonder file is laid out by the model library as a landmark of vertex
+form Half20 (`render/src/landmarks/layout.cpp` `layoutFile`: Float32 only for city blocks), whose vertices are the file's basis at the
+art define's scale (`c5m::unit_basis(fi, scale)`; `repackFile`), and the tapped colour-pass rows put them into the world with row
+vectors (`world = x row0 + y row1 + z row2 + row3`, as `srv_wonder_shadow.cpp` reads `ShadowJob::stock`). So the tree cut's triangles
+are read with the same basis and scale (`srvwonders::StencilTrianglesOf`, beside 5885's ground names in the same thread, the scale
+from `ModelLibrary::files()[f].scale`) and put through the session job's stock rows and moved rows (`StencilToWorld`). That the
+EXE's own stamp (`0x65A150` -> `0x62AE50`) uses the same rows is `[I]`; the census below measures it.
+
+**What runs** `[C]`:
+- `server/src/render/landmarks/srv_wonder_cut.h` (header only, as the ground stage): `RasterCut` (4853's rule, per triangle: a
+  cell of 2 x 2 samples is set when its low corner (2 col, 2 row) lies inside, even-odd, in `c5r::forest::cutCell`'s frame;
+  x wraps by `samplesX / 2` cells on a wrapping map; a triangle with a corner not finite or a span over 4096 cells is refused and
+  counted), `CellMask` (a sorted cell list as a `CutSource`), `BuildWonderCut`: **add** = the moved triangles' cells, bit 0x02;
+  **clear** = the stock triangles' cells grown by one cell (3 x 3), each kept to the EXE when its sample point (2 col, 2 row)
+  lies on a plot with a route, an improvement or a city (`PlotAtWorld`, the nearest plot centre in the world frame), bit 0x02;
+  no plot table: nothing cleared (`noWorld`); a hash over both lists and the frame.
+- `CutOverlay::setWonders(add, clear)` (`srv_cut_tap.h`): `bitsAt` ORs the add in beside the farm's and the roads', `clearAt` ORs
+  the clear in beside the roads'; the reader's rule stays `(exe & ~clearAt) | bitsAt`, so an EXE bit 0x01 under a stock spot
+  (a river, a farm curve) is never cleared. `CutTapReader::exeBitsAt` gives the EXE's own grid without the overlays (the census).
+- `srvwonders::Cell` gains `route` and `improvement` (the feed's `PlotRecord`, filled in `Scene::wonderWorldPoll`);
+  `WonderMove` gains `cutStock` and `cutMoved` (world x, y, six floats per triangle), filled in `publishWonderMoves` once the
+  stencils are read (until then the moves go out without them and nothing is cut).
+- `Scene::wonderCutPoll` (in `poll()` after `wonderGroundPoll`): on a new snapshot version or a new plot table builds the masks,
+  hands the overlay a new pair only when the hash moved (the forest rebuilds its trees on the overlay's generation, so an
+  unchanged clearing rebuilds no tree), logs `models: wonder cut (ticket 5887): snapshot ...` and, a few times per session,
+  `models: wonder cut census (ticket 5887): the EXE's grid ... under the N stock cells: bit 0x01 on, 0x02 on, ...; the one-cell
+  ring around them: 0x02 on K of M`. A snapshot of an earlier load (its `loadSeq` not the scene's), no moves, or none with a
+  stencil drop the pair (`... the tree clearing is the game's again`); a load drops it at once. A totals line
+  `wonder cut totals: ...` beside the ground's.
+- **Off is main byte for byte** `[C]`: with WonderPlacement never on there is no snapshot and no plot table in the scene, so
+  `wonderCutPoll` returns at its first test, `setWonders` is never called and the overlay's wonder sources stay null: `bitsAt`
+  and `clearAt` return main's values (`x | 0`), its generation is main's; the stencil is read only beside the ground names, which
+  are read only at the first moved wonder.
+
+**Tests** `[T]`: `server/tests/render/wonderplace/test_wonder_cut.cpp` (`build_wonder_cut.py`): 12 cases (the raster against 15
+hand-counted cells in two frames, the cell mask, `PlotAtWorld`, `StencilToWorld`, `StencilTrianglesOf` on a synthetic file, no
+masks without a stencil, the grown clear, the plot rule for a route, an improvement and a city, the add, the seam of a wrapping map,
+the hash, and `CutOverlay` with the farm's, the roads' and the wonders' sources under the reader's rule); with
+`C5_WC_TEST_BEFORE=1` (no masks, no wonder sources: the state before this ticket) the six failing-first cases (`clear_grown`,
+`plot_rule`, `add_moved`, `wrap`, `hash`, `overlay`) must fail and only they. **12 of 12 pass plain (clang-cl) and under MSVC
+ASan, and `--before` fails exactly the six** (2026-12-21 17:11 EST, workstation, desk GAP #54476, `F:/c5-64bit-work/5887/gap2`);
+5885's ground tests still 12 of 12 and their failing-first 8/4 (`srv_wonder_ground.cpp` changed), the cut tap reader's test passes
+(`srv_cut_tap.cpp` changed). The first run found a fault in `PlotAtWorld` that reading had missed: the nearest centre among the
+map's own plots gives an edge plot for a point beyond its hexagon (34 units east of the last column is inside the corner radius
+36.95 but outside the hexagon, whose side lies 32 out); the nearest centre of the whole lattice, off the map included, is the rule.
+
+**GAP** `[L]` (2026-12-21 17:02-18:19 EST, workstation, desk GAP START #54476 under DESK OVERRIDE #54495, END #54673;
+`server/evidence/5887/gap5887.sh check unit build suites` into `F:/c5-64bit-work/5887/gap2`, C: being at 43 GB free): every step 0.
+Servers B (this ticket, 951c49d0) and A (main's merge base 5e1c9b919, 75514678) build under `/WX` in 178 and 196 s; the five scene
+suites (forest's included, `srv_forest_scene.h` changed), wonderplace, models, units 268/268, units extras 19/19, unitfeed, farm,
+sceneshot and `run_extras_test.py` (a builder of `srv_cut_tap.cpp`: roads producer 738, map margin 64) pass.
+
+**RULE A** `[L]` (2026-12-22 09:17-10:34 EST, workstation, desk RULE A START #55749 under DESK OVERRIDE #55743, END #55862;
+`NOWINDOW=1 G=F:/c5-64bit-work/5887/rulea2 bash server/evidence/5887/gap5887.sh rulea` on 39ccd2de0, the branch with main cc14c4b90
+merged, through `tools/queue/desk_turn.py`): rc 0, 76 min. render-host 441 passed, scenebundle-programs 6, scenebundle-py 42,
+offline-equals-live 18 passed and 1 xfailed, the xfail being main's own KNOWN_GAPS entry of 5576 (the RIDERKILL bundle from
+frame 1509), so every library bundle is byte-equal offline and live with 5887's server; 0 failed, 0 skipped in every suite.
+
+**Live, arm B** `[L]` (2026-12-21 18:39-18:57 EST, desk SLOT START #54693 under DESK OVERRIDE #54687, copy c5h-551-b, VP 5.5.1,
+EXE 26577625, save S5670LIVE `f758c757` as S5887LIVE with 5547's `wonders5547.lua`, server 951c49d0; records
+`C:/c5-64bit-work/5887/slot`, out of git): 39 wonder files read beside the ground names, **31 with a tree cut, 336 triangles**, 536 ms off
+the model poll; four wonders moved (Stonehenge and the Taj Mahal of (9, 11), the Red Fort of (18, 4), Prora of (21, 3)); the snapshot
+with all four: 919 stock cells, 1148 cleared, 72 kept (a route, an improvement or a city on the plot), 925 added, 0 triangles refused.
+- **The census settles bit 0x02 and the frame** `[L]`: on every grid generation that carries the wonders' stamps the EXE's bit 0x02
+  lies under **all** our stock cells (818 of 818, 919 of 919 twice, 444 of 444), and the one-cell ring round them holds 0x02 on 9 of
+  241 / 301 cells (3-4 %; 0 of 151 for the Red Fort and Prora): our raster of the stencil through the tapped rows is the EXE's stamp
+  to within a cell, on the inside. So the tree cut writes bit 0x02 (cities-and-landmarks.md 2.7's `[I]` row is now `[L]` for
+  `0x65A150`), the file's basis at the art define's scale and the colour-pass rows are its frame, and the clear's growth by one cell
+  covers the edge. The EXE's bit 0x01/0x08 (the river) lies under 72-169 of the cells, as expected never cleared.
+- Three census lines ran on a grid without the stamp and read 0x02 on 0-2.5 %: generation 4, before the EXE stamped the wonders
+  at the load, and generation 6, after the Lua had taken the wonders away (the EXE removes its stamp at once, while 5547's job
+  lifetime keeps the moves until three taps without the part: for that time the server still clears the stock cells, where the
+  trees have come back anyway, and keeps the new spot cleared). The census is logged when the masks change, not when the EXE's
+  grid does, so it can meet such a grid; the gate written before the run ("every census line at least 80 %") therefore misses
+  (3 of 7), for the measure's timing, not the geometry.
+- Switched off in the running game: `no moves (WonderPlacement off): the tree clearing is the game's again`; on again, the same
+  masks (snapshot 4, the same cells).
+- **Pictures** `[L]` (arm A: main 5e1c9b919's server 75514678, the same copy and save, 18:58-19:16; sheets
+  `F:/c5-64bit-work/5887/pair-stonehenge.png` and `pair-red_fort.png`, Visual Checks vc-20261221-192432-workstation-4423 and -4640,
+  out of git): at Stonehenge's stock spot main leaves the bare patch of the game's clearing, 5887 has the trees back as in the picture
+  without the wonder; at the Red Fort's new spot (a forest) main draws the fort with trees standing through its walls, 5887 clears
+  its footprint and the whole fort shows; at the Red Fort's stock spot 5887 gives back the trees that main leaves bare. Stonehenge's
+  new spot is on plains, so nothing to clear there. Arm A logs no wonder-cut line.
+- **The picture rule written before the run judged no view** `[L]` (negative result about the measure): `view5887.py`'s pixels
+  count only where A N and B N agree, and swaying trees never agree between two sessions, so the mask (grown by 6 px) takes out the
+  tree crowns and leaves the static ground, the same in both arms: cA = cB to the pixel (684/683 for the Red Fort, 112/112 for the
+  Taj Mahal), and "B W1 against A W1" at the Red Fort's new spot reads 9 px for a footprint the pictures show cleared. A share of
+  textured pixels (7x7 luma deviation above 6) does not separate the arms either: grass is textured too (80-98 % in every picture).
+  A tree measure needs the server's own instance list (how many trees the forest draws in the ellipse), not pixels; not built.
+  The live acceptance of 5887 rests on the server's gates and the census above and on the pictures as looked at.
+
+**Named differences and limits** `[I unless marked]`:
+- The one-cell edge: our raster against the EXE's `0x6287A0` (not read) may differ by a cell at a footprint's edge; the clear is
+  grown by one cell for it, the add is not (a moved footprint may be a cell smaller or larger than the EXE's would be there).
+  *Measured 2026-12-21 `[L]` (census above): ours lies inside the EXE's, 0-9 ring cells per wonder short of it (3-4 % of the ring);
+  left as is.*
+- A stock cell on a plot with a route, an improvement or a city keeps the EXE's clearing (4934's rule; the bit cannot be told
+  apart from the road's or the improvement's stamp).
+- Two wonders of one city whose stock footprints touch: the grown clear of a moved one can reach a cell of a kept one's
+  clearing (that cell's trees come back). Not met in the 5547 save; left.
+- The trees follow only with the server's forest (`render_forest = 1`, the default); the EXE's own trees (forest off) are the EXE's.
 
 #### 7.10.5 Rejected
 

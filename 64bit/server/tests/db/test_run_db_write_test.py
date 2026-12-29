@@ -2,9 +2,11 @@
 
     python -I -m unittest discover -s server/tests/db -p "test_run_db_write_test.py"
 
---bin is the pinned layout's bin (deps/dll.lock `release`); the database the test makes has the integer-ID tables the
-C++ test needs; the import library's export list is read correctly from a PE32+ file (the pinned CvGameDatabase_x64.dll
-when it is present, skipped otherwise)."""
+--bin is the pinned layout's bin (deps/dll.lock `release`, its <pins_dir> the setting of that name); the database the
+test makes has the integer-ID tables the C++ test needs; the import library's export list is read correctly from a PE32+
+file: CvGameDatabase_x64.dll of the folder C5_DB_TEST_BIN names (stage servertests names the take's, ticket 5830), else
+the pinned one when it is present (skipped otherwise)."""
+import os
 import re
 import sqlite3
 import sys
@@ -14,20 +16,37 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(REPO / 'tools' / 'release')]
 import run_db_write_test as t  # noqa: E402
+import settings  # noqa: E402
 
 
 class Defaults(unittest.TestCase):
-    def test_bin_is_the_dll_lock_release(self):
-        text = (REPO / 'deps' / 'dll.lock').read_text(encoding='utf-8')
-        m = re.search(r'^release\s*=\s*([A-Za-z]:/\S+)', text, re.M)
-        self.assertIsNotNone(m, 'deps/dll.lock has no release path on its first line')
-        self.assertEqual(t.DEFAULT_BIN, Path(m.group(1).rstrip('/')) / 'bin')
+    LOCK = REPO / 'deps' / 'dll.lock'
 
-    def test_lock_release_dir_missing(self):
+    def test_bin_is_the_dll_lock_release(self):
+        """The lock's own line, read here without the script's reader: `release = <pins_dir>/dlls/<layout> (...`."""
+        m = re.search(r'^release\s*=\s*<pins_dir>/(dlls/x64-[0-9a-f]{8}-p[0-9a-f]{7}(?:-[a-z]+)?)(?=\s)',
+                      self.LOCK.read_text(encoding='utf-8'), re.M)
+        self.assertIsNotNone(m, 'deps/dll.lock has no line "release = <pins_dir>/dlls/x64-<pin>-p<tools>[-<kind>]"')
+        pins = settings.get('pins_dir')                                   # this machine's
+        self.assertEqual(t.DEFAULT_BIN, pins / m.group(1) / 'bin' if pins else None)
         with tempfile.TemporaryDirectory() as d:
+            none = {'C5_SETTINGS_FILE': str(Path(d) / 'no-such.ini')}
+            self.assertEqual(t.lock_release_dir(self.LOCK, {**none, 'C5_PINS_DIR': 'D:/pins'}), Path('D:/pins') / m.group(1))
+            self.assertIsNone(t.lock_release_dir(self.LOCK, none))        # no setting: no guess
+
+    def test_lock_release_dir_forms(self):
+        with tempfile.TemporaryDirectory() as d:
+            lk = Path(d) / 'x.lock'
             self.assertIsNone(t.lock_release_dir(Path(d) / 'missing.lock'))
+            lk.write_text('release = none\nnext = C:/a/b\n', encoding='utf-8')
+            self.assertIsNone(t.lock_release_dir(lk))
+            lk.write_text('# c\nrelease = SHA-256 ABC (1 B)\n   (C:/a/b-1/, built ...)\nnext = 1\n', encoding='utf-8')
+            self.assertEqual(t.lock_release_dir(lk), Path('C:/a/b-1'))
+            lk.write_text('release = %T5830_ROOT%/x64-1 (DLL ...)\n', encoding='utf-8')
+            self.assertEqual(t.lock_release_dir(lk, {'T5830_ROOT': 'E:/root'}), Path('E:/root/x64-1'))
+            self.assertIsNone(t.lock_release_dir(lk, {}))
 
 
 class MadeDatabase(unittest.TestCase):
@@ -53,10 +72,11 @@ class MadeDatabase(unittest.TestCase):
 
 
 class Exports(unittest.TestCase):
-    def test_pinned_database_dll(self):
-        dll = (t.DEFAULT_BIN or Path('-')) / (t.DB_LIB + '.dll')
-        if not dll.exists():
-            self.skipTest(f'{dll} not present')
+    def test_database_dll(self):
+        named = os.environ.get('C5_DB_TEST_BIN')
+        dll = Path(named or t.DEFAULT_BIN or '-') / (t.DB_LIB + '.dll')
+        if not named and not dll.exists():
+            self.skipTest(f'{dll} not present and C5_DB_TEST_BIN names no folder')
         name, exports = t.pe_exports(dll)
         self.assertEqual(name.lower(), (t.DB_LIB + '.dll').lower())
         names = {n for n, _ in exports}

@@ -4,7 +4,8 @@ fork before anyone can download the installer.
 
     python -I tools/release/publish_check.py <release> --installer <exe> [--record <build-record.json>]
         [--fork URL] [--clone DIR] [--branch NAME] [--release-dir DIR] [--offline] [--gh gh]
-        [--package DIR] [--keep-tip-outside PATH ...] [--descriptor FILE]
+        [--package DIR] [--keep-tip-outside PATH ...] [--descriptor FILE] [--require-package]
+    python -I tools/release/publish_check.py <release> --package-out DIR [--require-package]
 
 <release> is the GitHub release's tag on the fork (for example 0.1b5h3). The installer's build record (default:
 build-record.json beside the installer, as tools/installer/build_installer.py writes it) gives the source tag the
@@ -44,6 +45,22 @@ when every check passes, 1 when one fails, 2 on a usage error):
                   release-config line is no declaration: the profile is checked
   sums            SHA256SUMS.txt is an asset, has a matching line for every other asset and names no file that is not one
   body            the release body names the source tag
+  package         (ticket 5725, release-builds.md 37) for a release with vp64-package.json: the json is format 1 and
+                  passes tools/release/package_reader.py's checks of the json for each of its packages; each package's
+                  zip is an asset with the size and SHA-256 the json names, and its entries are exactly the json's
+                  files and file_changes, each with its SHA-256 (package_reader.read_zip); the json's installer is the
+                  release's one VP64-Patch-*.exe asset (name, size, SHA-256); the json, the installer, each zip and
+                  each profile the json names have a line in the sums file of 37.1 (SHA256SUMS.txt, and also
+                  VP64-PACKAGE-SHA256SUMS.txt when that asset is there: the second form 37.1 first allowed) with the
+                  same SHA-256; the json's release.label is <release>. Every disagreement names the asset and both
+                  values. A release without the json: a NOTE line, not counted, while PACKAGE_REQUIRED (this file) is
+                  False and --require-package is not given; else a FAIL. Set PACKAGE_REQUIRED to True in the change
+                  that ships the first release with the package.
+
+--package-out DIR runs the package check alone, offline, on an installer --out folder (build_installer.py --out, which
+runs tools/release/package.py): the folder's files stand for the release's assets; --installer, --clone and the record
+are not needed. There a profile the json names without a sums line is a NOTE (the profile and its line are added at
+publishing, D338); on a release it is a FAIL.
 
 Where the facts come from:
   fork    online (default): `git ls-remote` on --fork (default: the release setting fork_url) for the tag and branch,
@@ -109,6 +126,13 @@ KEPT_LINE_RE = re.compile(r"^kept-tip-outside\t(.+?)  \(the tip's (?:([0-9a-f]{7
 KEPT_ANY = 'any'                # a path named by --keep-tip-outside alone: no recorded entry to compare
 DESCRIPTORS = 'tools/release/releases'  # under 64bit/: the release descriptors (<VP tag>.json), exported
 HEX40_RE = re.compile(r'^[0-9a-f]{40}$')
+# Ticket 5725 (release-builds.md 37): the package manifest, the second sums file 37.1 first allowed, the installer's
+# asset name as the launcher takes it (37.2a: prefix VP64-Patch-, suffix .exe), and the switch that makes a release
+# without the manifest a FAIL: False until the first release that ships vp64-package.json (that change sets it True).
+PACKAGE_JSON = 'vp64-package.json'
+PACKAGE_SUMS = 'VP64-PACKAGE-SHA256SUMS.txt'
+EXE_ASSET_RE = re.compile(r'^VP64-Patch-.+\.exe$')
+PACKAGE_REQUIRED = False
 
 
 class Usage(Exception):
@@ -372,6 +396,7 @@ class Release:
         self.tag_name, self.is_draft, self.body = tag_name, is_draft, body or ''
         self.assets = assets            # {name: {'size': int|None, 'sha256': str|None}}
         self.sums_text = sums_text      # None when SHA256SUMS.txt is not an asset or could not be read
+        self.path_of = lambda name: None   # ticket 5725: an asset's file (read only), None when it cannot be had
 
 
 def _assets_from_json(items, files_dir: Path = None) -> dict:
@@ -398,7 +423,9 @@ def release_from_dir(d: Path, name: str) -> Release:
         raise Usage(f'--release-dir: release.json is not JSON ({e})')
     assets = _assets_from_json(rel.get('assets'), d)
     sums = (d / SUMS).read_text(encoding='utf-8', errors='replace') if (SUMS in assets and (d / SUMS).is_file()) else None
-    return Release(rel.get('tagName', name), bool(rel.get('isDraft')), rel.get('body'), assets, sums)
+    r = Release(rel.get('tagName', name), bool(rel.get('isDraft')), rel.get('body'), assets, sums)
+    r.path_of = lambda n: (d / n) if n in assets and (d / n).is_file() else None
+    return r
 
 
 def run_gh(gh: str, args: list) -> subprocess.CompletedProcess:
@@ -421,7 +448,19 @@ def release_from_gh(gh: str, repo: str, name: str, tmp: Path) -> Release:
             raise Usage(f'gh release download {name} --pattern {w} failed: {d.stderr.strip()[:300]}')
     assets = _assets_from_json(items, tmp)
     sums = (tmp / SUMS).read_text(encoding='utf-8', errors='replace') if (tmp / SUMS).is_file() else None
-    return Release(rel.get('tagName', name), bool(rel.get('isDraft')), rel.get('body'), assets, sums)
+    r = Release(rel.get('tagName', name), bool(rel.get('isDraft')), rel.get('body'), assets, sums)
+
+    def path_of(n):
+        """Ticket 5725: the asset downloaded on demand (read only: gh release download into the temporary folder)."""
+        if n not in assets:
+            return None
+        if not (tmp / n).is_file():
+            d = run_gh(gh, ['release', 'download', name, '--repo', repo, '--pattern', n, '--dir', str(tmp), '--clobber'])
+            if d.returncode != 0 or not (tmp / n).is_file():
+                return None
+        return tmp / n
+    r.path_of = path_of
+    return r
 
 
 # ------------------------------------------------------------------------------------------------- the checks
@@ -772,6 +811,152 @@ def check_body(rep: Report, rel: Release, tag):
         rep.add(False, 'body', f'the release body does not name the source tag {tag}')
 
 
+def package_reader_mod():
+    sys.path.insert(0, str(HERE))
+    import package_reader  # noqa: E402 (tools/release/package_reader.py: the reader's json and zip checks, 5723)
+    return package_reader
+
+
+def check_package(rep: Report, label, assets: dict, path_of, sums_text, required: bool, out_folder: bool):
+    """Ticket 5725: vp64-package.json, the package zips and the sums file(s) agree (module doc, check `package`).
+    assets {name: {'size', 'sha256'}}; path_of(name) the asset's file or None; sums_text SHA256SUMS.txt's text or
+    None."""
+    if PACKAGE_JSON not in assets:
+        if required:
+            rep.add(False, 'package', f'no {PACKAGE_JSON} among the assets, and the package is required ('
+                                      + ('--require-package' if not PACKAGE_REQUIRED else 'PACKAGE_REQUIRED') + ')')
+        else:
+            print(f'NOTE package: no {PACKAGE_JSON} among the assets: not checked, not counted (a FAIL once '
+                  'PACKAGE_REQUIRED in tools/release/publish_check.py is True, or with --require-package)',
+                  file=rep.out)
+        return
+    pr = package_reader_mod()
+    p = path_of(PACKAGE_JSON)
+    if p is None:
+        rep.add(False, 'package', f'{PACKAGE_JSON} could not be read (not downloaded, not in the folder)')
+        return
+    raw = Path(p).read_bytes()
+    json_sha = hashlib.sha256(raw).hexdigest()
+    try:
+        j = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError) as e:
+        rep.add(False, 'package', f'{PACKAGE_JSON} is not UTF-8 JSON ({e})')
+        return
+    fmt = j.get('format') if isinstance(j, dict) else None
+    if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt != 1:
+        rep.add(False, 'package', f'{PACKAGE_JSON}: format {fmt!r}, this check reads format 1')
+        return
+    variants = [x.get('variant') for x in j.get('packages') or [] if isinstance(x, dict)]
+    ms, problems, notes = {}, [], []
+    for v in variants or [None]:
+        try:
+            ms[v] = pr.load_manifest(raw, v)
+        except pr.Refused as e:
+            problems.append(e.text)
+    if problems:
+        rep.add(False, 'package', '; '.join(problems))
+        return
+    first = ms[variants[0]]
+    if label and first['label'] != label:
+        problems.append(f'{PACKAGE_JSON}: release.label {first["label"]}, the release is {label}')
+    named = {PACKAGE_JSON: ('the file', json_sha)}   # name: (what says it, SHA-256) for the sums lines
+    inst = j['release'].get('installer')
+    exes = sorted(n for n in assets if EXE_ASSET_RE.match(n))
+    if (not isinstance(inst, dict) or not isinstance(inst.get('asset'), str) or not pr.is_hex(inst.get('sha256'))
+            or not pr.is_int(inst.get('size'))):
+        problems.append(f'{PACKAGE_JSON}: release.installer {inst!r:.200} is not {{asset, sha256, size}}')
+    else:
+        if exes != [inst['asset']]:
+            problems.append(f'{PACKAGE_JSON} names the installer {inst["asset"]}, the release\'s VP64-Patch-*.exe '
+                            f'assets are {", ".join(exes) or "none"}')
+        ia = assets.get(inst['asset'])
+        if ia is not None and (ia['sha256'] != inst['sha256'] or (ia['size'] is not None and ia['size'] != inst['size'])):
+            problems.append(f'{inst["asset"]}: {PACKAGE_JSON} names size {inst["size"]}, SHA-256 {inst["sha256"]}; '
+                            f'the asset has size {ia["size"]}, SHA-256 {ia["sha256"]}')
+        named[inst['asset']] = ('the json', inst['sha256'])
+    profiles = {}
+    for v, m in ms.items():
+        pkg = m['pkg']
+        name = pkg.get('asset')
+        if not isinstance(name, str) or not pr.plain_name(name):
+            problems.append(f'{PACKAGE_JSON}: package {v} has no asset name ({name!r})')
+            continue
+        a = assets.get(name)
+        if a is None:
+            problems.append(f'{name} ({v}): {PACKAGE_JSON} names it, it is not an asset')
+        else:
+            if a['sha256'] != pkg['sha256'] or (a['size'] is not None and a['size'] != pkg['size']):
+                problems.append(f'{name}: {PACKAGE_JSON} names size {pkg["size"]}, SHA-256 {pkg["sha256"]}; the asset '
+                                f'has size {a["size"]}, SHA-256 {a["sha256"]}')
+            else:
+                zp = path_of(name)
+                if zp is None:
+                    problems.append(f'{name}: could not be read to check its entries')
+                else:
+                    try:
+                        pr.read_zip(str(zp), m)
+                    except pr.Refused as e:
+                        problems.append(f'{name}: {e.text.replace(str(zp), "the zip")}')
+        named[name] = ('the json', pkg['sha256'])
+        prof = pkg.get('profdata')
+        if prof is None:
+            continue
+        if not isinstance(prof, dict) or not isinstance(prof.get('asset'), str) or not pr.is_hex(prof.get('sha256')):
+            problems.append(f'{PACKAGE_JSON}: package {v} profdata {prof!r:.200} is not {{asset, sha256}} or null')
+            continue
+        if profiles.get(prof['asset'], prof['sha256']) != prof['sha256']:
+            problems.append(f'{prof["asset"]}: the packages name two SHA-256 values for it')
+        profiles[prof['asset']] = prof['sha256']
+        pa = assets.get(prof['asset'])
+        if pa is None:
+            (notes if out_folder else problems).append(
+                f'{prof["asset"]}: {PACKAGE_JSON} names it, it is not ' + ('in the folder (attached at publishing, '
+                                                                          'D338)' if out_folder else 'an asset'))
+        elif pa['sha256'] != prof['sha256']:
+            problems.append(f'{prof["asset"]}: {PACKAGE_JSON} names SHA-256 {prof["sha256"]}, the asset has '
+                            f'{pa["sha256"]}')
+    # the sums: SHA256SUMS.txt, and the second file when it is an asset (37.1's first form)
+    sums, form = {}, SUMS
+    if sums_text is None:
+        problems.append(f'{SUMS} is not there or could not be read')
+    else:
+        s, bad = parse_sums(sums_text)
+        sums.update(s)
+        problems += [f'{SUMS}: {b}' for b in bad]
+    if PACKAGE_SUMS in assets:
+        form = f'{SUMS} and {PACKAGE_SUMS}'
+        sp = path_of(PACKAGE_SUMS)
+        if sp is None:
+            problems.append(f'{PACKAGE_SUMS} could not be read')
+        else:
+            s2, bad2 = parse_sums(Path(sp).read_text(encoding='utf-8', errors='replace'))
+            problems += [f'{PACKAGE_SUMS}: {b}' for b in bad2]
+            for n, h in s2.items():
+                if n in sums and sums[n] != h:
+                    problems.append(f'{n}: {SUMS} says {sums[n]}, {PACKAGE_SUMS} says {h}')
+                sums.setdefault(n, h)
+    for n, (who, h) in list(named.items()) + [(n, ('the json', h)) for n, h in profiles.items()]:
+        if n not in sums:
+            if n in profiles and out_folder:
+                notes.append(f'{n}: no line in {form} yet (its line is added at publishing, D338)')
+            else:
+                problems.append(f'{n}: no line in {form}')
+        elif sums[n] != h:
+            problems.append(f'{n}: {form} says {sums[n]}, {who} {"is" if who == "the file" else "names"} {h}')
+    if problems:
+        rep.add(False, 'package', '; '.join(problems))
+        return
+    if j['release'].get('live_fields') is False:   # epic 5672 (MC #54422): build_installer --no-live-fields
+        notes.append(f'{PACKAGE_JSON}: built with --no-live-fields ({j["release"].get("live_fields_why")!s:.200}): the '
+                     'options carry no live and multiplayer fields')
+    zips = ', '.join(v + ' ' + ms[v]['pkg']['asset'] for v in ms)
+    rep.add(True, 'package', f'{PACKAGE_JSON} format 1 ({first["label"]}): {len(ms)} packages '
+                             f'({zips}) with every zip entry, the '
+                             f'installer {inst["asset"]}, and {len(named) + len(profiles)} lines of {form} agree')
+    for n in notes:
+        rep.note('package', n)
+
+
 # ------------------------------------------------------------------------------------------------- main
 
 def default_fork_url():
@@ -787,7 +972,8 @@ def run(argv=None, out=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('release', help='the release\'s tag on the fork, e.g. 0.1b5h3')
-    ap.add_argument('--installer', required=True, type=Path, help='the installer .exe that is (to be) attached')
+    ap.add_argument('--installer', type=Path, help='the installer .exe that is (to be) attached (required except with '
+                                                   '--package-out)')
     ap.add_argument('--record', type=Path, help='its build record (default: build-record.json beside the installer)')
     ap.add_argument('--fork', help='the fork\'s URL (default: the release setting fork_url)')
     ap.add_argument('--clone', type=Path, help='a local clone of the fork (online: objects are fetched into it under '
@@ -806,16 +992,47 @@ def run(argv=None, out=None) -> int:
                                                     f'(default: {PART}/{DESCRIPTORS}/<the record\'s VP tag>.json at '
                                                     f'the tag, else {DESCRIPTORS}/<VP tag>.json here at the record\'s '
                                                     'tools_commit)')
+    ap.add_argument('--package-out', type=Path, metavar='DIR',
+                    help='ticket 5725: the package check alone, offline, on an installer --out folder')
+    ap.add_argument('--require-package', action='store_true',
+                    help=f'a release without {PACKAGE_JSON} fails the package check (as PACKAGE_REQUIRED does)')
     a = ap.parse_args(argv)
     out = out or sys.stdout
     try:
+        if a.package_out is not None:
+            return _run_package_out(a, out)
         return _run(a, out)
     except Usage as e:
         print(f'USAGE {e}', file=out)
         return 2
 
 
+def _run_package_out(a, out) -> int:
+    """Ticket 5725: the package check on an installer --out folder; its top-level files stand for the assets."""
+    d = a.package_out
+    if not d.is_dir():
+        raise Usage(f'--package-out {d}: not a folder')
+    files = {p.name: p for p in sorted(d.iterdir()) if p.is_file()}
+    assets = {n: {'size': p.stat().st_size, 'sha256': sha256_file(p)} for n, p in files.items()}
+    sums_text = files[SUMS].read_text(encoding='utf-8', errors='replace') if SUMS in files else None
+    rep = Report(out)
+    print(f'publish_check {a.release}: the package check alone, offline, on the installer --out folder {d}', file=out)
+    check_package(rep, a.release, assets, files.get, sums_text, a.require_package or PACKAGE_REQUIRED, True)
+    if not rep.rows:
+        print(f'RESULT PASS: 0 checks (package: no {PACKAGE_JSON}, not checked)', file=out)
+        return 0
+    if rep.passed():
+        print(f'RESULT PASS: 1 check (package)' + (' (with a note)' if rep.noted else '') + f'; {a.release}\'s '
+              f'{PACKAGE_JSON}, package zips and sums agree', file=out)
+        return 0
+    print(f'RESULT FAIL: 1 of 1 checks failed (package); {a.release}\'s {PACKAGE_JSON}, package zips and sums '
+          'disagree: do not attach them', file=out)
+    return 1
+
+
 def _run(a, out) -> int:
+    if a.installer is None:
+        raise Usage('--installer is required (except with --package-out)')
     if not a.installer.is_file():
         raise Usage(f'no installer file {a.installer.name}')
     if a.clone is None or not (a.clone / '.git').exists() and not (a.clone / 'HEAD').is_file():
@@ -858,15 +1075,19 @@ def _run(a, out) -> int:
         else:
             rep.add(False, 'profile', 'not checked: no pin')
         check_body(rep, rel, tag)
+        check_package(rep, a.release, rel.assets, rel.path_of, rel.sums_text, a.require_package or PACKAGE_REQUIRED,
+                      False)   # ticket 5725
 
     failed = sum(1 for ok, _, _ in rep.rows if not ok)
+    failed_names = ', '.join(c for ok, c, _ in rep.rows if not ok)
     if rep.passed():
         n = len(set(rep.noted))
         print(f'RESULT PASS: {len(rep.rows)} checks'
+              + (' including package' if any(c == 'package' for _, c, _ in rep.rows) else '')   # ticket 5725
               + ((' (1 with a note)' if n == 1 else f' ({n} with notes)') if n else '') + '; '
               + (f'{a.release} may be published' if rel.is_draft else f'{a.release} is complete on the fork'), file=out)
         return 0
-    print(f'RESULT FAIL: {failed} of {len(rep.rows)} checks failed; '
+    print(f'RESULT FAIL: {failed} of {len(rep.rows)} checks failed ({failed_names}); '
           + (f'keep {a.release} a draft' if rel.is_draft else f'{a.release} is already public: fix it on the fork'),
           file=out)
     return 1

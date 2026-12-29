@@ -91,6 +91,7 @@ class StageFixture(unittest.TestCase):
         self.work = self.tmp / 'work'
         self.calls = self.tmp / 'calls.txt'
         self.env_keys = []
+        self.addCleanup(self._restore_env)   # ticket 5700: also when a subclass's setUp fails (no tearDown then)
         self.setenv(FAKE_CALLS=str(self.calls), FAKE_QL_HELD=str(self.tmp / 'held'))
         self.make_fork()
         self.make_deps()
@@ -98,10 +99,13 @@ class StageFixture(unittest.TestCase):
         self.tools = {**tr.default_tools(), **{n: [PY, '-I', str(FAKE), n] for n in TOOL_NAMES}}
         self.lines = []
 
-    def tearDown(self):
+    def _restore_env(self):
         for k in self.env_keys:
             os.environ.pop(k, None)
         self._td.cleanup()
+
+    def tearDown(self):
+        pass   # ticket 5700: _restore_env, a cleanup registered in setUp, runs after this whether or not setUp passed
 
     def setenv(self, **kv):
         for k, v in kv.items():

@@ -13,6 +13,9 @@ numbers of `StagingRoom.lua` are those of Vox Populi Release-5.5.1's modpack cop
 `Assets/DLC/VP_MODPACK/Mods/(1) Community Patch/Core Files/Overrides/StagingRoom.lua` (2,128 lines) on test copy
 `c5h-551-mpk`.
 
+**Built 2026-12-23 (ticket 5436, part 1): section 11 says what stands in the code and where it differs from the text below.
+Where the two disagree, section 11 is current.**
+
 ## 1. Result
 
 - **Five fields, each its own hash** (section 2): (1) the VP64 build: the patch's own files; (2) the game DLL in use (the
@@ -57,7 +60,7 @@ numbers of `StagingRoom.lua` are those of Vox Populi Release-5.5.1's modpack cop
 
 ### 2.2 The hash construction (one rule for fields 1-3)
 
-- Walk the folder recursively; regular files only; a reparse point (link or junction) is not followed and is listed as
+- (Replaced by 11.2: links are read through, and paths are hashed in lower case.) Walk the folder recursively; regular files only; a reparse point (link or junction) is not followed and is listed as
   `<path>\tlink\t-` (the project never makes them, AGENTS.md section 4; a player's is still visible).
 - Relative path with `/`, case as stored; sorted by the UTF-8 bytes of the lower-cased path (Windows paths are
   case-insensitive), the original bytes breaking a tie.
@@ -142,6 +145,8 @@ These change the interface, not the simulation [I]; the epic note's 5.9 already 
 
 ### 3.4 No persistent cache (a correction of the epic note's 5.9)
 
+(Accepted by the MC, #39102. As built: nothing on the disk; a cache in memory for the session, 11.2.)
+
 The note proposed caching by file sizes and times. **Rejected:** the patch's installer gives every payload file one fixed
 time stamp (`FIXED_MTIME`, [C, by `installer-notes.md` 12.4b]), so two builds whose proxy (or any file) has the same size
 would look unchanged to such a cache; a cache would also need a file of its own in My Games and a removal step. The whole
@@ -167,6 +172,8 @@ over by this design (the epic note says so for T6a); `design-2026-12-08-mp-real-
 (not in this ticket's touches; asked of the MC, section 9).
 
 ### 4.2 The line
+
+(As built: one more field, `u=`, before `x=`; 11.3.)
 
 ```
 [VP64 setup v1] <label> b=<16 hex> d=<16 hex> m=<16 hex> o=<16 hex or -> x=<EXE build>
@@ -293,6 +300,9 @@ differs, is `off`, `error`, or has sent no line; "no line" is named after 20 s [
 
 ## 7. The log lines (all in `vpproxy.log` of the run folder)
 
+**This is the design's form, not the built one: the lines part 1 writes are in 11.1** (2026-12-23). The launch and backstop
+lines below are 5437's and not built.
+
 `vpproxy.log` is copied into the diagnostic report (every `*.log` and `*.txt` of the newest run folder, up to 256 KB
 whole, else head and tail) and its last 64 KB into the error report [C, by `diagnostic-report.md` 3]. Lines (no
 nicknames, no paths outside the scrubbed forms; slots are numbers):
@@ -313,7 +323,8 @@ a multiplayer report is worked on when all players' `setup: fingerprint` lines a
 
 ## 8. Tickets 5436 (T6a-2) and 5437 (T6a-3), refined
 
-**5436, compute, log and carry** (8 h): touches `proxy/src/proxy_setup_fp.cpp`, `proxy/src/proxy_setup_fp.h` (new),
+(Split 2026-12-23 by MC-B: 5436 part 1 = compute, log, compare, section 11; the sending and reading Lua file and the
+installer's edits come with 5437.) **5436, compute, log and carry** (8 h): touches `proxy/src/proxy_setup_fp.cpp`, `proxy/src/proxy_setup_fp.h` (new),
 `proxy/src/proxy_lua.cpp` (the `VP64Setup` table), `proxy/tools/rt_tests/setup_fp_unit.cpp` and
 `proxy/tools/test_proxy_setup_fp.py` (new; the pattern of `test_proxy_pack.py` / `pack_unit.cpp`, the proxy's
 toolchain and MSVC ASan), `proxy/lua/VP64SetupCheck.lua` (new: the send and read half and the per-player state; no
@@ -363,3 +374,123 @@ call), 3 (kick only the differing joiner, with the loud line), 4 and 6; for 5, f
   had the patch installed).
 - The first-pass times as "cold": the files may have been read since the 15:10 restart by another job.
 - A player's machine: other disks, other virus scanners; the 2.1-6.6 s range is this workstation's.
+
+## 11. As built, part 1 (ticket 5436, 2026-12-23, impl-5436)
+
+`proxy/src/proxy_setup_fp.h/.cpp`; tests `proxy/tools/test_proxy_setup_fp.py` with `rt_tests/setup_fp_unit.cpp`; outputs and
+the desk place's script in `server/evidence/5436/`. **No game was started with it.** Marks as above;
+`[L]` here means measured on the workstation outside a game.
+
+### 11.1 What stands and what does not
+
+- Built: the walk, the hashes, the background thread, the line, the compare, the log lines, the file list.
+- **The wiring** is in proxy_rt.cpp, proxy_rt_internal.h, proxy_update.cpp and proxy_lua.cpp. It does three things: the table
+  `VP64Setup` with `Start()`, `Line()` and `Compare(slot, text)`; one walk per process started from the update hook in the first
+  network game, so that the log names the setup even without any staging-room script; the stop in Shutdown and at the unload.
+- **That walk starts only while the real sync checks are on** (MC-B, 2026-12-23; `ProxySetupFp::SyncChecksOn`): this boot's
+  `server.cfg` says so with an `mp_sync_send` line (the last wins), or, without a line, the option `[Multiplayer] SyncCheck` is on
+  (6046, looked up by name): the server's own rule (`SwitchOn`, 5440). An
+  option that counts from the next start of the game is taken as it was at this start, here and in `o=` and `u=`. Off by
+  default: a default network game reads no file of the pack and its log has no setup line. **The price: two default players'
+  logs cannot be compared by their setup.** `VP64Setup.Start()` is not behind the condition; only 5437's script calls it.
+- **The lines it writes** (`LogLines`, `PeerLine`), in place of section 7's first two:
+  ```
+  setup: fingerprint [VP64 setup v1] <label> b=<16> d=<16> m=<16> o=<16> u=<16> x=<EXE build>; <n> files (<n> bytes, <n> read) in <s> s
+  setup: modpack parts: <part>=<8>; <part>=<8> ...
+  setup: options that must be the same: <Key>=<value> ...
+  setup: options that may change timing: <Key>=<value> ...
+  setup: LOUD: <build | dll | modpack>: <why, with the path inside the pack>
+  setup: player <slot>: <verdict> (EXE <the same build | another build>, timing options <the same | different>)
+  ```
+  The last one comes only from `VP64Setup.Compare()`, so from no released script yet. A field that could not be made says `error`.
+- Merged to main in 656e686091 (with 5440 and 6046), off by default. Its proofs: 5436's own place on 9d1bb55d1a
+  (`server/evidence/5436/gap1-summary.txt`) and, on the joined head 09026c2db2, R1's third place of 2026-12-23
+  (`server/evidence/5440/gap-results.txt`): this test 11/11, 15 planted faults 46/46, `test_proxy_rt` 376/376,
+  `test_proxy_session` 272/272. No game yet.
+- Not built: `VP64SetupCheck.lua`, the installer's edits, the sending, the refusal (5437).
+- **Unproven, needs one single-client run:** that `VP64Setup` reaches the front end's staging room (5.4.1). The run: a client
+  with the patched proxy, the multiplayer staging room opened, `type(VP64Setup)` asked in the `StagingRoom` state through the
+  Lua channel; then the same in the in-game copy.
+
+### 11.2 Where the walk differs from section 2 and 3, and why
+
+- **Paths are hashed in lower case** (2.2 said as stored). Windows keeps the old case of a name when an installer writes over
+  a file, so two equal installs with a different history could differ in case only.
+- **Links are followed** (2.2 listed them as `link`, which would call two different targets equal). What the game reads is
+  hashed. By the code `[C]`, not by a test (no agent makes links): a junction in the pack counts as a plain folder and a file
+  link as a plain file, with the target's content under the link's path; a target that is gone makes the field `error`; a folder
+  loop ends as `error` at 32 levels or 50,000 files. A linked file is read again at every walk.
+- **The session's cache** (in memory only): a second walk (the next lobby) reads the folder listings and takes a file as
+  unchanged when size, modification time **and the file system's change time** are the same. The change time closes 3.4's hole
+  (the installer's one fixed modification time): the test puts the old times back after a change of the same size and the
+  change is found. Where the file system gives no change time the file is read again.
+- An unreadable file: the field is `error`, the log names the path **below the pack** and Windows' error number, at most five
+  per field. No path above the pack, no user name and no machine name is in the line or the log.
+- The parts of field `m` are logged with 8 digits per mod folder, so that two logs name the folder that differs.
+- The thread runs below normal priority, opens files with every sharing right, and stops between two reads of 256 KB. When the
+  process ends in the middle nothing is left behind and no line is logged (test `cut`).
+
+### 11.3 Which options count
+
+The options table's own field `multiplayer` decides (`options/include/vp64_options.h`; 5434 owns the sorting), so a new key is
+in the right list as soon as its row is right. Two hashes: `o=` must be the same (another value is the verdict `options`);
+`u=` may change how long the game waits (the table's `unknown`): another value is **said** beside the verdict and is no
+reason by itself, so neither a false "equal" nor a needless refusal. 5437 or 5434 may turn it into a reason.
+
+(The MC confirmed on 2026-12-23, #57699, that field `o` is filled from the table now; it replaces #39102 point 5's `-` until 5434.)
+
+**5434's finding on the ten keys the table calls unknown** (`../03-dll-engine-boundary/mp-options-audit.md` 3 and 4, 2026-12-23,
+`[C]` with one premise open, `[I]`: only network messages change the DLL's state from outside): none of them must match by the code;
+`ServerRenderer` is picture only outright, the other nine wait for a live run. So `u=` stays a thing that is said, and field `o` needs no key of the ten. A key moves to `o=` only if its live arm (5434's section 5)
+shows a difference and the lead takes the host's value for it: then its row in the options table changes, no code here. The keys
+of `o=` were not judged there; they stay until they have live runs of their own. `DeferAIDiplomacy` changes nothing in a network
+game there too, so leaving it out stands.
+
+**The value that acts is hashed, not the line in the file**: an extra whose category is off counts as 0.
+
+| Option | List | Why |
+|---|---|---|
+| HiddenEmbarks | `o` | the DLL leaves out calls to the EXE; meant to be the same result, not proven in a network game |
+| AiSkipVisualDrain | `o` | when the next AI player's turn starts on this machine |
+| AiDrainUnordered | `o`, 0 while AiSkipVisualDrain is 0 | does nothing alone (docs/OPTIONS.md) |
+| GameEventsOneCrossing, PlotYieldsOneCrossing, LeanLuaCrossing | `o` | same answers by design, other order or form of the calls; the table says must match until 5434 |
+| ServerRenderer, ServerUnits, ServerCombat | `u` | the server's fights may hold the game; ServerCombat 0 without ServerUnits, that 0 without ServerRenderer |
+| QuickCombatAnimations, AirAnimationMaxSeconds, FixHitlessCityStrike | `u`, 0 unless the server plays the fights and their category is on | length of a fight |
+| ExperimentBriefMovement | `u` | length of a walk |
+| AiUpdateTickMs | `u` | how often the AI's moves are asked for |
+| DeferAIDiplomacy | **left out**, though the table says must match | the DLL never does it in a network game (`VP64DeferAIDiplomacy.inl` `IsDeferred`, pins 90095357a and 197833007) `[C]` |
+| EnableBugfixes, EnableVisualAdditions, EnableGameplayChanges | **left out** | they act only through their members, and each member that counts is in with its acting value; else a player with one picture extra would differ |
+| SyncCheck (6046, id 75) | `o` | the table says must match |
+| all others (49 rows, and 5645's five new keys, ids 70 to 74) | left out | the table says picture only |
+
+Not covered by field 4: keys of `vpproxy.ini` and `server.cfg` that no player sets, `mp_sync_send` among them.
+
+### 11.4 The cost `[L]`
+
+2026-12-23 13:54 EST, workstation, other jobs running (6039's suite, builds), read-only on test copies plus 0.1b9h3's `VP64`
+folder: 2,755 files, 319,265,960 bytes. One run each, no statistics; not a speed claim.
+
+| Copy | First walk | The same in a new process, files in memory | Second walk in the session |
+|---|---|---|---|
+| `c5h-551-mpk`, `-mpk2` (VP 5.5.1, F:) | 3.0 s, 3.0 s (processor 1.4, 1.3 s) | 0.7 s, 0.7 s | 0.05 to 0.07 s |
+| `c5h-55-mpk` (VP 5.5, C:) | 3.1 s (processor 1.5 s) | 1.2 s | 0.07 to 0.09 s |
+
+The two 5.5.1 copies gave the same line. Whether the first pass was cold is not known. **Not measured:** the effect on a
+running game, a slow disk, a virus scanner that checks each file.
+
+### 11.5 For 5437 and the MC
+
+- **The installer's Lua-fixes box changes field `m`.** Two players with the same patch and the same VP, one with the box
+  unticked, are different, and that is right: the fixes include rules files (`AssignStartingPlots.lua` in 5.4.8's list). The
+  player text must name the box.
+- The kept 32-bit DLL (`CvGameCore_Expansion2_x86.dll`) is in field `m` as section 2.3 says, though it never plays. The manifest
+  accepts several (`x86_dlls`); a player with another accepted one would be refused for a file that does not matter. **Decided
+  (the MC, 2026-12-23, #57699): 5437 leaves it out of field `m`**, with the test that a pack with another such file is equal; the
+  line's version goes up if a build with part 1 has reached players by then. Part 1 still has it in.
+- Decided in the same post: field `o` is filled now from the options table's multiplayer field (it replaces #39102 point 5's
+  empty field until 5434).
+- **The test's place in a release take is stage `proxytests`** (offline, nothing of the build), not `proxysuites`, whose suites
+  need a default tool each and whose own tests name the list. One `HostSuite` line there and the script's name in
+  `tools/release/tiers/store.py`'s `proxytests` sources.
+- A test program must not be called `setup...exe`: Windows asks for administrator rights for a 32-bit program of that name
+  (error 740).

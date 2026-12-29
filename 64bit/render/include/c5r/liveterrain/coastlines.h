@@ -104,6 +104,11 @@ struct CoastPolyline {
 // word per plot (heightfield::patternCellFlags; W x H of the frame, y * W + x). Their points are the points
 // buildCoastCurves's step 7 starts from. Errors: BadLayout (sizes, a plot outside the grid), Unsupported (> 256 plots).
 Status coastPolylines(const MapFrame& frame, const std::vector<uint32_t>& plotFlags, uint32_t seed, std::vector<CoastPolyline>& out);
+// Ticket 5946 (minimap-server.md 8): the same walk and jitter, per land/coast edge between two plots of the map (across the
+// seam too on a map that wraps; an edge at the map's rim gives none). Plot (x, y) and its direction d (0 NE, 1 W, 2 SE); the
+// edge's two points relative to the plot's centre, in samples, the end next to F(d) first (2.4 step 1's order).
+struct CoastEdge { int x = 0, y = 0, d = 0; CoastPoint p[2]; };
+Status coastEdgePoints(const MapFrame& frame, const std::vector<uint32_t>& plotFlags, uint32_t seed, std::vector<CoastEdge>& out);
 // 0x566AA0: for every type-0 polyline of n points (in order), two Chaikin rounds (n -> 4n - 6 points), then 4n - 6
 // points of the 3-point quadratic B-spline through them at parameters spaced evenly over [0, 4n - 8], each moved 5
 // samples along the left normal (-t.y, t.x) / |t| of the 3-point derivative there. Type-1 lines give nothing.

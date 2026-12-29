@@ -5,7 +5,7 @@ is shown, and does no refresh while it is hidden. Own code (GPL-3.0-or-later), i
     python -X utf8 tools/installer/tests/test_vp_own_fixes_techpanel.py -v     (plain python: lupa is in the user site)
 
 Not `python -I`: lupa (Lua 5.1 for Python) is in the user site; a missing lupa is a failure, not a skip. The release's
-file is read from the Community-Patch-DLL clone (C5_VP_CLONE, default ~/Documents/GitHub/Community-Patch-DLL), read only;
+file is read from the Community-Patch-DLL clone (C5_VP_CLONE, no default since ticket 5625), read only;
 a missing clone or tag is a failure too.
 
 Both whole files run under Lua 5.1 on stand-ins for the game's functions, with the same random orders of events (game
@@ -38,7 +38,7 @@ sys.path.insert(0, str(INST))
 import vp_own_fixes  # noqa: E402
 import vp_lua_fixes  # noqa: E402
 
-CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'))
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 FIX_ID = 'techpanel-hidden'
 FIX = vp_own_fixes.by_id(FIX_ID)
 PROVEN = '03e22fdd9e817df86f2b183742b678d710096b3660e0ae54bddd8e1704276dc4'   # 0750's candidate, proven equal live

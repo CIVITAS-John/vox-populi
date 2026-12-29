@@ -4360,6 +4360,37 @@ Written 2026-11-29 14:2x EST by impl-0908s2 (branch `task-0908s2-uprez-changed-f
   **RULE A [C, 2026-12-15 03:29:38-03:39:44 EST, same SLOT #43862/#43863, alone]:** `oel5602.sh all` on the checked C:
   copy with main's test file (`KNOWN_GAPS` empty, nothing added): **18 passed, 0 failed, 0 xfailed, 0 skipped, 605 s, rc
   0**. From now on an offline-equals-live failure on OVERTAKE_0009 is not 5561's move: the reference is main 3be1bd9ea.
+- **Moved by 5596, recorded again (ticket 5613, W359 and W359b, account B, 2026-12-15/16) [C].**
+  5596 (8021a6d47, merged 2026-12-15: Route S, the fight rule `striker_own_target`) moves 5602's
+  20261215-031616 bundle's replay on purpose from frame 1407 on: frame 1357 colour and depth EQUAL, 1407..1757 DIFFER
+  (59,486-82,343 of 3,603,694 pixels; `server/evidence/0042/5596/p2/rulea-oel.txt`, 17 passed 1 failed); the same
+  replay with a sceneshot built with the rule off gives 9 of 9 frames EQUAL at 0 px (`p2/rulea-oel-off.txt`; MC #44147),
+  so the move is the rule's. From 5596's merge every RULE A on main fails this bundle against its own live reference, a
+  recording of main 3be1bd9ea. No `KNOWN_GAPS` entry was added. Recorded again on main after 5596 by 5602's route
+  (`server/evidence/5613/`: 5602's scripts with the owner, the ticket and `W=C:/c5-64bit-work/0042/w359/5613` changed;
+  README there; numbers in `results.txt`). **Build [C, 2026-12-16 12:14:20-12:25:56 EST, plain GAP #45006/#45015]:**
+  `build5613.sh all` from 8ecd9ff4c (main bc586ee7e + the scripts), EXE tables into a private copy (507 of 507):
+  VP64Server.exe `57562d8b7f131436...`, x64 DLL `230916393e858e28...` (the same pin bytes as 5505's and 5602's),
+  sceneshot `c963caa5e9a061b8...`. **Recording [L, c5h-a (mods548, EXE 4390913), 2026-12-16 12:39:29-12:46:18 EST,
+  SLOT #45016, retry #45027]:** prep, run, stim rc 0 (damage A 10 / B 74 / C 13 / D 45 as before), restore and
+  `provision.py verify` rc 0, no box, autosaves back by hash. **`C5H-0742-OVERTAKE_0009_20261216-123929_workstation`**:
+  format 12, 489 members, 4,204,245,394 B, 450 frames from 1462, 9 dumps 1462..1862; scene.json SHA-256 after
+  `notes5613.py` `8561d2cc15d1681df0cdbd4d74c1fb7127ec0735c1d6052c5fa98ac809e4d103`. **Checks [C, 12:47-12:50]:**
+  checker OK; sceneshot `--dumped --compare` 9 of 9 frames colour and depth EQUAL (0 px); `oel5613.sh new` 2 passed.
+  **A failed first take (12:27-12:34) [L]:** 87 frames into the span the server's render loop stalled 33.8 s inside the
+  recorder's frame (pass bucket "other" 33,778 ms; the bundle's 8 MB `shadow/*.shtx` writes paused 12:30:12-12:30:45);
+  the composite's lockstep saw no frame for 33.8 s with the heartbeat alive and ended the EXE as designed (exit 3, ticket
+  0697), no box, no bundle (`.partial` only). No other job ran and the System event log shows no disk event; C: was 96 %
+  full. Cause of the pause not found [I: a storage stall; the recorder writes synchronously in the render loop, a
+  test-only path]. The retry, once, on the same layout and SLOT had none (5 min lost in all). **Master write [C, 2026-12-16
+  12:50:34-12:55:29 EST, SLOT #45036, no RULE A open]:** `swap5613.py` through `quietlock.py run`: the 20261215-031616
+  bundle to `retired/` (RETIRED.log line, kept), the new one in `bundles/`, `index-before-5613.json` kept;
+  `baselines5613.sh`: scenerun pass 1 and pass 2 OK (9 shots each), `scenelib.py sync` (4.27 GB read, 61 s) and `check`
+  OK: F: and C: `index.json` `7b9b67bab1388d1c0a4ed51ebdf9f5433bb7f6cde19340a43eab553ed7e62066`, 17 bundles, 13.53 GB.
+  **RULE A [C, 2026-12-16 12:55:30-13:09:28 EST, same SLOT, alone]:** `oel5613.sh all` on the checked C: copy with
+  main's test file (`KNOWN_GAPS` empty, nothing added): **18 passed, 0 failed, 0 xfailed, 0 skipped, 834 s, rc 0**.
+  From now on an offline-equals-live failure on OVERTAKE_0009 is not 5596's move: the reference is main bc586ee7e
+  (after 5596 8021a6d47).
 
 ## 46. HUGE_0350 recorded again after 5461's work pose from the load (ticket 5492, 2026-12-11)
 
@@ -4424,3 +4455,76 @@ bundle's scene.json SHA-256: `2c50a32ad6e3db402cc27d7a4640b3547fa4756f8e94f790bb
 GO #40790, runs on 5486's branch, whose test file differs from this one only in the entry of a retired bundle). No
 oldpc replay. The worker's pose is read from a picture by eye, not by a tool (no screen-to-plot tool). From now on an
 offline-equals-live failure on HUGE_0350 is not 5461's gap.
+
+## 47. The rider-kill bundle C5H-5678-RIDERKILL_0009 (ticket 5678, recorded 2026-12-20)
+
+Written 2026-12-17 by impl-5678 (account B, branch `task-5678` from main 286a3fcd3). Files: `server/evidence/5678/`
+(README with the commands and the places; `results.txt`). Why: no library bundle held a rider kill, so
+RULE A could not show 5600's switch and its D211 guard on a live kill (unit-combat-server.md 18.126 (7)).
+
+- **The bundle** `[L]` (2026-12-20, c5h-a, VP 5.4.8, EXE 4390913, server of main 340b6e67a): C5H-5678-RIDERKILL_0009_20261220-113010,
+  150 frames from 1484, every 5th dumped, 2.1 GB. Main's player 30 of 30 dumped frames byte-equal to live; the player with
+  5600's switch off differs in 13 of 30 (1499 to 1559). End live = main's player = OFF: Knight 4.608 s, Horseman 5.748 s.
+  Added 2026-12-20 14:38 EST (17 -> 18 bundles, 15.95 GB; F: and C: `index.json`
+  `3737fd1663b0d76515d3a77bddd83b9f9b75a3bfad061332bf5de5aaf145f72a`, before it `7b9b67ba...`, kept as
+  `index-before-5678.json`); offline-equals-live on it from the C: copy 1 passed. The whole suite now has 19 cases.
+- **The case.** 5613's route (section 45) with a new save case and stimulus: the copy `C5H-5678-RIDERKILL_0009` of the
+  instance's Tiny save `C5H-0167-TINY_0008` (OVERTAKE_0009's save); four free flat plots near the human capital; a
+  Knight attacks a barbarian Warrior at 50 damage (6 of 12 standing; no attacker planned death) and a Horseman attacks a barbarian Spearman (a Warrior
+  if no Spearman case fits; with an attacker planned death), both ordered in one Lua chunk at the span's start
+  (`--after 1500 --frames 150 --dump every:5`). The bundle is ADDED (17 -> 18 bundles; offline-equals-live
+  then 19 passed with the missing-bundle case); `add5678.py` keeps `index-before-5678.json` and has `--undo`.
+- **The outcome is chosen before the span** `[C]` (the 5.4.8 pin 40f92d7b6's source): VP 5.4.8's unit-on-unit melee
+  damage (`CvUnitCombat::GenerateMeleeCombatInfo` -> `CvUnit::getMeleeCombatDamage`) draws its random part from a
+  `CvSeeder` mixed from the attacker plot's pseudo-random seed, the unit id and the two strengths (`bIncludeRand =
+  !isGameMultiPlayer()`), so it is a pure function of the setup; Lua's `Unit:GetMeleeCombatDamage(atk, def, true,
+  defender)` returns (damage to defender, damage to attacker) from that same function, with the strengths from
+  `Unit:GetMaxAttackStrength(from, to, defender)` and `Unit:GetMaxDefenseStrength(to, attacker, from)` as the combat
+  reads them. `Unit:GetCombatDamage` returns 0 in this DLL (its body is commented out): do not use it for a prediction.
+  `GetMaxDefenseStrength`'s sixth argument (iAssumeExtraDamage) gives the defence of the unit as if w more damaged
+  (`GetDamageCombatModifier(getDamage() + w)`), so a stimulus can try defender start damages without a `SetDamage`
+  each (each one is a damage record the EXE and the server see). Live agreement of the prediction with the combat is
+  `[L]` (2026-12-20: four fights of four in two takes, the AFTER step).
+- **The span, and a trap of every long recording** `[C]` (2026-12-20, read from `frames.bin` of the OVERTAKE_0009 bundles, the
+  clock of each frame record). The recorder draws about 12 frames a second (80 ms a frame: one 8 MB shadow map is written
+  for each, synchronously in the render loop). In the bundle of 2026-12-16 the orders reach the server 7 and 21 frames into
+  the span and both fights have ended by frame 83 of 450, so at `every:50` one dumped frame (1512) lies inside the fights,
+  and RULE A compares dumped frames only. Take 1 therefore recorded 200 frames dumped every 15th, take 2 150 dumped
+  every 5th: 13 dumps that see the rule, about half OVERTAKE's size. The same bundle has ONE frame of 22.2 s at span index 87 (frame 1549), the index at
+  which ticket 5613's first take stood still for 33.8 s and was lost to the composite's hang limit; the seven takes
+  before them (2026-11-25 to 2026-12-15) have no frame over 0.6 s. Same index, about 730 MB written: `[I]` Windows holds
+  the writer back when its unwritten file data reaches its limit and the drive is slow to take it. `diskprobe5678.py`
+  writes the same load before a launch and refuses a drive whose longest write stands over 2 s.
+- **The End per kill against main's rule.** The live End is render.log's `units: fight end (5117): seq S event E <why>
+  after X s` line; sceneshot prints the same lines for the replay (5613's OVERTAKE_0009: live 4.816 and 5.542 s, replay
+  the same) `[C]`. Main's rule before 5600 is a sceneshot built from a git archive of the branch with the switch's
+  default false (`build5678.sh off`, 5600's `src5600.sh` flip, never committed); `ends5678.py` pairs the three logs by
+  (seq, event).
+- **A hotfix tree of 0.1b9 against this library** (2026-12-20). The cut 51ff1e4a6 is older than two fight rules the library's
+  recordings hold, so its offline-equals-live is red without a fault of the hotfix:
+  - now, C5H-0742-OVERTAKE_0009_20261216-123929 `[L]` (impl-5857's RULE A, desk #53122: frame 1462 equal, the eight later
+    dumped frames differ): the cut does not hold 5596 (8021a6d47). Compare such a tree with the retired recording
+    `retired/C5H-0742-OVERTAKE_0009_20261215-031616_workstation`, made before 5596.
+  - since 2026-12-20 14:38 EST, C5H-5678-RIDERKILL_0009: the cut does not hold 5600 (0fc62b7f7 on main)
+    `[C]` by ancestry, and the player with 5600's switch off differs in 13 of 30 frames `[L]`, so the cut is expected red
+    there `[I]` (the cut itself was not run). There is no older recording of a rider kill: run the hotfix tree against a
+    library folder without this bundle (`C5_SCENE_LIBRARY`).
+- **A recording must be able to fail** (2026-12-20) `[L]`: the first take (111040, bundle not kept) had the Warrior at full strength, where 5600's guard
+  plays main's result; the player with 5600's switch off replayed all 14 dumped frames byte-equal, so the bundle would
+  have passed with the rule broken. Replay a new bundle with a player that lacks the rule it was recorded for and require
+  a difference before the add (`oel5678.sh off` exits 1 when no dumped frame differs). `--dump every:N` must fit the
+  difference: here one figure's death moves by about 1 s, 12 frames.
+- **Maintenance** `[I]`: as OVERTAKE_0009 (section 45's rule), a merged change that moves a rider's figure in a
+  recorded kill moves this bundle; it is recorded again by `server/evidence/5678/`'s route.
+
+## 48. Naming the unit behind a differing frame: what a rule must count (ticket 5591, 2026-12-23)
+
+From RULE A of 5591 (`unit-combat-server.md` 18.143): 20 frames of OVERTAKE differed by intent, and two rules that should name the units failed, both by a fault of the rule.
+- **A region rule for a moving figure counts body, shadow AND reflection.** Before writing it, list every pass that draws a unit. (1) Body: the figures' places through the frame's camera (`cameras.bin`, block of 712 bytes: projection at
+  byte 48, view 0 at 112). (2) Shadow: in a bundle whose maps have the EXE's unit mask dropped (`shadow.bin` flag 8) the server draws the units' shadows itself from the figures where they stand; the sun is the line that ShadowMatrix0 maps to one
+  point (OVERTAKE: 60 degrees high, a unit of height throws 0.500 to -x and 0.289 to +y), the blur reaches 1.32 units on level ground. (3) Reflection: the same figure mirrored in the water plane (z to 2 x 10.117 - z), at a shore well below its feet.
+  Code: `render/evidence/0042/5591/pixels5591.py` (1, 2), `mirror5591.py` (3). The figure's box there (12 to each side, 24 high) is reasoned: no measured size of a figure is on record.
+- **A unit's frames are those its removal changes, not those in which a call changes its input.** A held view remembers what was laid over it (`HoldView`), so a call that keeps a heading for ten frames changes the input in the first one only.
+- **The sharpest arm is the same program with the suspected change left out for one named unit:** equal to the old picture with the right units, no change with a wrong one. 450 frames take 71 to 86 s a run, one `--frame` 44 to 54 s;
+  `sceneshot` takes ONE `--frame` a call. A frame drawn alone had the hash of the full span's (8 of 8).
+- **A step that compiles new code gets a syntax-only compile first**: each changed file with the build's own flags and `/Zs`, 2.7 s a file. A dry run of the script does not see a C++ fault: a desk place of 5591 ended at the build after 4 minutes for a wrong class member.

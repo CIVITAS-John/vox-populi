@@ -135,10 +135,28 @@ FORMAT_HEADER = '# vp64-purity 1'
 # Moved 2026-12-15 to x64-0.1b9c-pins 0ad1ec653 (ee1082679 + upstream #13876's CvGame.cpp part, CvGame::InitPlayers and
 # two static helpers; ticket 5599): the derivation at 0ad1ec653 keeps all 170 rows, 0 dropped; re-baselined. Was
 # ee108267958c723e3fa31bfa7c1922a6170b698c.
-# Moved 2026-12-15 to x64-0.1b9d-pins cd49e5a20 (0ad1ec653 + K76's fix: the 11 Game.GetGreatWork* Lua bindings refuse an
-# index outside [0, N); ticket 5504's two commits, ticket 5569): the derivation at cd49e5a20 keeps all 170 rows, 0 dropped;
-# re-baselined. Was 0ad1ec65396e48434e5887f74bd232b44e80580a.
-AUDITED_AT ='cd49e5a203c4021648fe344084e3f0b0740e802e'
+# Moved 2026-12-15 to x64-0.1b10a-pins 1ce8dcba5 (0ad1ec653 + upstream #13875 in CvSupportPosition::updateMovePlotsForUnit
+# and its #line commit, + 5397's Wine-only window watch in CvGlobals.cpp (#13825) and its SMALLHEAP #line commit; ticket
+# 5603): the derivation keeps all 170 rows, 0 dropped; re-baselined. Was 0ad1ec65396e48434e5887f74bd232b44e80580a.
+# Moved 2026-12-18 to x64-0.1b10b-pins 5e3ed4743 (1ce8dcba5 + K76's two commits in CvLuaGame.cpp, upstream #13885 in
+# CvPlayerAI.cpp and ticket 5627's removal of TA11; ticket 5652): the derivation keeps all 170 rows, 0
+# dropped; re-baselined. Was 1ce8dcba57375f898b9256f7b5fef32ef35ee701.
+# Moved 2026-12-18 to x64-0.1b10c-pins f3ecf56a4 (5e3ed4743 + ticket 5754's fix in CvTradeClasses.cpp and
+# CvNotifications.cpp with its `#line` commit, and ticket 5748's change of the version scripts; ticket 5757): the
+# derivation keeps all 170 rows, 0 dropped; re-baselined. Was 5e3ed474352c5f54862ea7f05caa497476cf6f84.
+# Moved 2026-12-19 to x64-0.1b10d-pins b44ba16e5 (f3ecf56a4 + the join data's length guard, the Remapper repair, the bridge
+# message, upstream #13914 and #13915 and the save writer in blocks; ticket 5817): the derivation keeps all 170 rows, 0 dropped;
+# re-baselined. Was f3ecf56a4ccc9a852fba60c920f62a3540641d64.
+# Moved 2026-12-19 to x64-0.1b10e-pins e90b3913f (b44ba16e5 + upstream #13917 and its `#line` number, a unit's stored path
+# (5825), the boredom value over a save (5828), the danger cache at a conditional promotion and a city's full damage (5620) and
+# the join data's answer (5836); ticket 5845): re-baselined. Was b44ba16e557aa2f64dcb636265c3f810ba564260.
+# Moved 2026-12-20 to x64-0.1b10f-pins 90095357a (e90b3913f + pin batch 6; ticket 5876): derived with 170 rows kept, 0 dropped, then re-baselined.
+# Was e90b3913fd6e4bd83014187f71cf03d179b91192.
+# Moved 2026-12-23 to x64-0.1b10g-pins 197833007 (90095357a + pin batch 7: #13925's second form, #13933, the city connections after a load; ticket 5998): re-baselined.
+# Was 90095357a7d03de78ee9b65a3174f1101a05e81c.
+# Moved 2026-12-23 to x64-0.1b10h-pins a269947ca (197833007 + pin batch 8; ticket 6045): re-baselined.
+# Was 1978330079593a947f8a075b9cfe2c468be6f9f8.
+AUDITED_AT ='a269947cacfa598daeb1d9372e83e6631add97e6'
 # One-off 9087 (D286): the lists of the VP 5.4.8 builds (proxy/model-vp-5.4.8, C5_VP_RELEASE=5.4.8) are audited at the
 # 5.4.8 pin (deps/vp-5.4.8/dll.lock); --make-baseline there uses this commit. Re-baselined 2026-11-27 at x64-548-backport
 # e11d5b9ef (1b87dd185 + 7 upstream crash fixes): the derivation keeps all 169 rows there, so beta 4's audit (1b87dd185,

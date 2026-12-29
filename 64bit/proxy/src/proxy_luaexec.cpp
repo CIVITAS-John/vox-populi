@@ -554,9 +554,17 @@ int TurnFromRunner(const std::string& strText)
 	return static_cast<int>(lTurn);
 }
 
+// Ticket 5954: the look at luaexec.enabled made by the log's writer thread, so that a disk that does not answer holds no
+// thread of the game. The path is written once, before g_lEnableAsked; each answer is one word.
+wchar_t g_wszEnable[MAX_PATH] = {0};
+volatile LONG g_lEnableAsked = 0;      // the path stands: the writer thread may look
+volatile LONG g_lEnableFound = 0;
+volatile LONG g_lLooksElsewhere = 0;   // the writer thread looks
+
 //! Ported from the fork's IsExternalLuaEnabled @ 440878983. Opt-in. VP_LUAEXEC=1 enables and VP_LUAEXEC=0 disables
 //! for the life of the process; otherwise the channel stays off until luaexec.enabled exists in the cache folder,
-//! checked every couple of seconds, so a session can be switched on without restarting the game.
+//! checked every couple of seconds, so a session can be switched on without restarting the game (ticket 5954: every
+//! 0.5 s by the log's writer thread while it runs, else here every 2 s).
 bool IsExternalLuaEnabled(const wchar_t* wszFolder)
 {
 	static int s_iState = -1;   // -1 undecided, 0 off for good, 1 on
@@ -577,6 +585,21 @@ bool IsExternalLuaEnabled(const wchar_t* wszFolder)
 	}
 
 	const DWORD dwNow = GetTickCount();
+	if (g_lLooksElsewhere)
+	{
+		if (g_lEnableFound)
+		{
+			s_iState = 1;
+			Log("Lua channel: luaexec.enabled found in the cache folder: on");
+		}
+		else if (!g_lEnableAsked && wszFolder[0] != L'\0')
+		{
+			_snwprintf_s(g_wszEnable, MAX_PATH, _TRUNCATE, L"%s%s", wszFolder, LUAEXEC_ENABLE_FILE);
+			InterlockedExchange(&g_lEnableAsked, 1);
+		}
+		s_dwLastCheck = (dwNow == 0) ? 1 : dwNow;   // VP_LUAEXEC was read
+		return s_iState == 1;
+	}
 	if (s_dwLastCheck != 0 && dwNow - s_dwLastCheck < LUAEXEC_ENABLE_RECHECK_MS)
 		return false;
 	s_dwLastCheck = (dwNow == 0) ? 1 : dwNow;
@@ -725,6 +748,18 @@ void ProxyLuaExec::InertImageValues(lua_State* L, void* const* metaKeys, int nMe
 	}
 	lua_settop(L, top);
 	if (counts) *counts = c;
+}
+
+// Outside the unit-test guard: the test of the looks (proxy/tests/periodic_looks) runs these two.
+void ProxyLuaExec::EnabledLook()
+{
+	if (g_lEnableAsked && !g_lEnableFound && GetFileAttributesW(g_wszEnable) != INVALID_FILE_ATTRIBUTES)
+		InterlockedExchange(&g_lEnableFound, 1);
+}
+
+void ProxyLuaExec::LooksElsewhere(bool on)
+{
+	InterlockedExchange(&g_lLooksElsewhere, on ? 1 : 0);
 }
 
 #ifndef VP_LUAEXEC_UNIT_TEST  // the engine parts: thread creation, test chunk, Poll (to the end of the file)

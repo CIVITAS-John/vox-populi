@@ -31,6 +31,7 @@ namespace c5r { namespace heightfield { struct HeightGrid; } }
 namespace c5r { namespace units { class PlacementSource; } }   // render/include/c5r/units/units.h (issue 4983 (d))
 namespace srvrender { struct FeedSource; }   // srv_scene_sources.h (issue 4457 / 4456: the recording port)
 namespace srvrender { class FrameJobOwner; struct FrameJobResult; }   // srv_frame_jobs.h (ticket 0711, J1)
+namespace srvrender { class LiveWorker; }    // srv_live_worker.h (ticket 5801)
 namespace Vp64Opt { struct Options; }        // options/include/vp64_options.h (issue 4981: the unit extras' states)
 
 namespace srvunits {
@@ -177,8 +178,14 @@ struct UnitsOptions
 	bool attackerStepHold = true;        // ticket 0883 (rule A): CombatParams::attacker_step_hold (AnimRunner::
 	                                     // setAttackerStepHold; render_units_attacker_step_hold; sceneshot: absent =
 	                                     // false)
+	bool fightAcrossSeam = true;         // ticket 5978: a fight across the seam of a wrapping map in the attacker's copy of
+	                                     // the map (AnimRunner::setFightAcrossSeam, FightGeometry::setFightAcrossSeam;
+	                                     // render_units_fight_across_seam; sceneshot: absent = false)
 	bool answererHolds = true;           // ticket 0886 (rule A): CombatParams::answerer_holds (AnimRunner::setAnswererHolds;
 	                                     // render_units_answerer_holds; sceneshot: absent = false)
+	bool strikerOwnTarget = true;        // ticket 5596 (wired by 5655): CombatParams::striker_own_target (AnimRunner::
+	                                     // setStrikerOwnTarget). No host key, bundle key or env var (5596's design): the
+	                                     // product and sceneshot always take this default
 	bool unplacedFromTable = true;       // ticket 5079 (rule A): a fight side culled in the frame before its start takes its
 	                                     // start positions from its table input (AnimRunner::setUnplacedFromTable;
 	                                     // render_units_unplaced_from_table; sceneshot: absent = false)
@@ -235,6 +242,39 @@ struct UnitsCamera
 	float wrapPeriod = 0;                // world units between two wrap copies (<= 0 or not finite: no wrap)
 	int64_t frameId = 0;                 // the composite's frame id (the camera block's frameStamp)
 	double nowMs = -1;                   // the frame clock (QpcToMs scale); < 0: read in draw()
+	bool noWorld = false;                // ticket 5819: the EXE ran no world update in this frame (a leader's screen)
+};
+
+// Ticket 5819 (route-s-outer-bound.md 15): the units' clock. It is the frame clock less the time it stood: behind a leader's
+// screen the EXE's world stands, so with a fight open (or queued) it stands here too, and goes on from where it was: no jump
+// and nothing to catch up. Everything the units' frame moves hangs on it: fights, walking and idle figures, their effects
+// and particles, the fight time. One stretch stands for kStandMaxMs at most, then the units go on unseen.
+class UnitsStandClock
+{
+public:
+	static constexpr double kStandMaxMs = 600000;
+	// Once per begun frame: raw the frame clock, noWorld the camera's, fight whether a fight waits. Returns the units' clock.
+	double take(double raw, bool noWorld, bool fight)
+	{
+		const double gap = m_last >= 0 && raw > m_last ? raw - m_last : 0;
+		m_last = raw;
+		m_step = 0;
+		if(!noWorld)
+			m_stretch = 0;
+		else if(fight && m_stretch < kStandMaxMs)
+		{
+			m_stretch += gap;
+			m_stood += gap;
+			m_step = gap;
+		}
+		return raw - m_stood;
+	}
+	double of(double raw) const { return raw - m_stood; }   // the units' clock at another moment (the feed's drain)
+	double step() const { return m_step; }                  // ms the last take stood
+	double stretch() const { return m_stretch; }            // ms of this screen so far; 0 in a map frame
+
+private:
+	double m_last = -1, m_stood = 0, m_stretch = 0, m_step = 0;
 };
 
 class SceneUnits
@@ -293,6 +333,16 @@ public:
 	// After the join, on the render thread: the body's lines written in order, and the job's numbers for the `units 1s`
 	// line (jobs, job_ms, join_wait_ms, inline).
 	virtual void beginJoined(const srvrender::FrameJobResult& r) { (void)r; }
+	// Ticket 5806: a frame without a picture (the strategic view), on the render thread. fightWaits: a fight is open or queued
+	// (AnimFeed::fightWaits) and needs the frame. closeUnseen: the whole begin of a frame with cam (the last map camera, this
+	// frame's id and clock), so that the fights, their ends, sounds and effects go on as on the map; nothing is drawn. False:
+	// not closed (not ready, no grid).
+	virtual bool fightWaits() const { return false; }
+	virtual bool closeUnseen(const UnitsCamera& cam, const c5r::heightfield::HeightGrid* grid)
+	{
+		(void)cam, (void)grid;
+		return false;
+	}
 	// R2: the module's owner flag (null: no checks); a frame job that runs beginBody names it.
 	virtual srvrender::FrameJobOwner* jobOwner() { return nullptr; }
 	// Issue 4455 (decision 7 (c), render_units_passes=1): the reflection pass into the water's reflection target
@@ -323,6 +373,45 @@ public:
 	// Ticket 4989: an attached unit extra draws its own particles (UnitsExtras::wantsParticles): the scene then calls
 	// drawParticles while render_particles is 0 as well (it draws only the extras' instances then). False: as before.
 	virtual bool extraParticles() const { return false; }
+	// Ticket 5670 (D426 step 5; research/06-tooling-and-workflows/live-options.md 5.4): a live revision of the options, on
+	// the render thread between frames (Scene::applyLiveOptions). fight: o's quickCombat, airAnimMax and hitlessCityStrike
+	// take effect from the next fight (a fight playing now ends with the values it started with, as it would have in a
+	// session started before the change). extras: the unit extras' effective states in opts changed: the extras are made
+	// again from opts (unitsAreOurs: ServerUnits of the start) and the units placed again from the next frame. Default:
+	// nothing (a scene without live options).
+	virtual void liveOptions(const UnitsOptions& o, const Vp64Opt::Options& opts, bool unitsAreOurs, bool fight, bool extras)
+	{
+		(void)o, (void)opts, (void)unitsAreOurs, (void)fight, (void)extras;
+	}
+	// Ticket 5730 (live-options.md 6.4): ServerUnits switched in the running game, on the render thread between frames with
+	// no begin forked. A parked scene takes every feed batch (the unit table, the figures' seeds, the kept work: they need
+	// the events since the process's start) and does nothing else: no database is opened, nothing is begun or drawn,
+	// ready() is false. park(): also right after the scene is made (a start with ServerUnits = 0); it drops the controller,
+	// the trigger stream and the drawing renderer and keeps the database's environment and its passed pre-check. unpark(o):
+	// o's passes and positionsExe; a load's opening on the units of now; ready() also waits for a frame mark of the EXE's
+	// position records. Default: nothing (a test's scene).
+	virtual void park() {}
+	virtual void unpark(const UnitsOptions& o) { (void)o; }
+	// The fights the scene plays, has queued or has taken from the feed (none may be held when it is parked: ServerCombat's
+	// rule). One may count twice for a moment: only zero or not is asked.
+	virtual size_t fightsHeld() const { return 0; }
+	// Ticket 5731 (live-options.md 6.6): ServerCombat switched in the running game, on the render thread between frames with
+	// no begin forked. section: UnitsOptions::triggerSection from now on. "": the trigger stream goes, with the extras'
+	// particles, the model effects and the props that hang on it, and the fights' tables are the database's again (the caller
+	// asks while no fight is held). Else a new stream
+	// opens, as at a load; its question is answered, and its tap given to the controller, in the first begin of a frame with
+	// no fight held: a fight that runs across the switch never reaches it. A parked scene has none (park() drops it).
+	// triggersWait(): a stream opened so waits for that frame. Default: nothing (a test's scene).
+	virtual void setTriggers(const std::wstring& section) { (void)section; }
+	virtual bool triggersWait() const { return false; }
+	// Ticket 5801 (live-options.md 6.16): the worker on which a switch in the running game reads (srv_live_worker.h), shared
+	// with the scene's overlays; without this call the scene makes one of its own. takeOpened(): true once after something
+	// that was read for a switch came into force (the caller asks for a frame). readsForSwitch(): a read is under way.
+	virtual void setLiveWorker(std::shared_ptr<srvrender::LiveWorker> w) { (void)w; }
+	virtual bool takeOpened() { return false; }
+	virtual bool readsForSwitch() const { return false; }
+	// In place of drawScene in a frame whose units the EXE draws (a hand-over): the frame's begin counts for ready().
+	virtual void skipScene() {}
 	// Ticket 4785 (unit-combat-server.md 9 and 13): the shadow-mask pass (the module's PassKind::ShadowMask: the EXE's pass-1
 	// programs, no depth, blend off) of the frame's plans into rtv (w x h: the EXE's ShadowRaw size; cleared, or at quality 1
 	// the tapped map's copy, by the caller) with cb1 r4-r7 = shadowMatrix0 (the tapped ShadowMatrix0 of view 0, row-major as
@@ -503,6 +592,11 @@ public:
 	virtual bool anyOn() const = 0;   // an extra in effect and not failed (the host drops the module otherwise)
 	virtual size_t inEffect() const = 0;   // how many (the host's attach line)
 	virtual void onBatch(const SrvFeed::Batch& b) = 0;
+	// Ticket 5670 (live options): the same batch for every extra NOT in effect and not failed, so that each keeps the
+	// history a session started with it on would have (FixAirBases' cargo, AirInterceptPatrol's patrols, AirRebaseFlight's
+	// rebases come from events) and a live switch-on (configure again) equals a load with it on. UnitsCore calls it after
+	// onBatch for every batch, also while no extra is in effect. Default: nothing.
+	virtual void track(const SrvFeed::Batch& b) { (void)b; }
 	virtual void beginFrame(const UnitExtrasFrame& f) = 0;
 	// Never throws. An extra that fails (returns false, throws, or gives a value outside the override's ranges) is off for
 	// the session with one line and the unit keeps what the extras before it gave (E6).

@@ -13,12 +13,14 @@
 #include "landmarks/srv_model_r5.h"   // ticket 0845
 #include "cities/srv_models_mode.h"
 #include "feed/srv_feed.h"
+#include "srv_models_poll_job.h"   // ticket 5708
 
 #include <cmath>
 #include <functional>
 #include <limits>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <stdio.h>
 #include <string>
 #include <unordered_set>
@@ -1147,6 +1149,79 @@ static bool Has(const std::vector<std::string>& lines, const char* s)
 	return false;
 }
 
+// Ticket 5784: a standstill is not the open's fault. The stand-in peer is the worker: alive = onOpenProgress at the polls
+// that follow. Before it every gap over 60 s ended the game in the first poll that saw no progress.
+static void CaseModeOpenStandstill()
+{
+	std::string why;
+	const double gaps[] = {40000, 70000, 120000, 8 * 3600 * 1000.0};
+	for(double gap : gaps)
+	{
+		// the whole machine stands still (a sleep, a disk that does not answer): the first polls after it come before the
+		// worker ran again
+		{
+			ModeRig m(true, true);
+			m.frame(false, false);
+			m.w.onOpenBegin(m.t);
+			m.polls(2000, false, false, 100);
+			m.poll(false, false, true, gap);
+			m.polls(50, false, false, 10);
+			CHECK(!m.w.failed(why));
+			m.w.onOpenProgress(m.t);
+			m.w.onOpenEnd(true, nullptr, m.t);
+			m.frame(true, true);
+			CHECK(!m.w.failed(why) && m.w.bits() == (VPMODE_CITIES | VPMODE_LANDMARKS) && m.w.openCounters().stallFatal == 0 &&
+			      m.w.openCounters().maxGapMs >= gap);
+		}
+		// the render thread alone stands still: the worker ran meanwhile, so the module reports its progress in the same poll
+		{
+			ModeRig m(true, true);
+			m.frame(false, false);
+			m.w.onOpenBegin(m.t);
+			m.t += Ms(gap);
+			m.w.onOpenProgress(m.t);
+			m.poll(false, false, true, 1);
+			CHECK(!m.w.failed(why) && m.w.openCounters().stallFatal == 0);
+		}
+		// a standstill, then a worker that really hangs: the bound's full time of steps after it, no more
+		{
+			ModeRig m(true, true);
+			m.frame(false, false);
+			m.w.onOpenBegin(m.t);
+			m.poll(false, false, true, gap);
+			const int64_t back = m.t;
+			m.polls(299000, false, false, 100);
+			CHECK(!m.w.failed(why));
+			m.polls(10000, false, false, 100);
+			CHECK(m.w.failed(why) && m.w.openCounters().stallFatal == 1 && m.t - back < Ms(301000));
+		}
+	}
+	// the worker alone stands in one read of 70 s and 120 s while the server's loop runs: waited for
+	for(double read : {70000.0, 120000.0})
+	{
+		ModeRig m(true, true);
+		m.frame(false, false);
+		m.w.onOpenBegin(m.t);
+		m.polls(read, false, false, 33);
+		// what the player sees meanwhile: the word was never written, so the compositor passes the EXE's own draws
+		CHECK(!m.w.failed(why) && m.w.bits() == 0 && m.block.word == 0 && m.block.changes == 0);
+		m.w.onOpenProgress(m.t);
+		m.w.onOpenEnd(true, nullptr, m.t);
+		m.frame(true, true);
+		CHECK(!m.w.failed(why) && m.w.bits() == (VPMODE_CITIES | VPMODE_LANDMARKS));
+	}
+	// never endless: a server's loop that itself stalls at every step still ends the wait (250 ms a step: 1201 steps)
+	{
+		ModeRig m(true, true);
+		m.frame(false, false);
+		m.w.onOpenBegin(m.t);
+		int n = 0;
+		for(; n < 2000 && !m.w.failed(why); ++n)
+			m.poll(false, false, true, 5000);
+		CHECK(m.w.failed(why) && n >= 1200 && n <= 1202 && m.w.openCounters().stallFatal == 1);
+	}
+}
+
 static void CaseModeOpenBounds()
 {
 	std::string why;
@@ -1202,18 +1277,18 @@ static void CaseModeOpenBounds()
 		ModeRig m(true, true);
 		m.frame(false, false);
 		m.w.onOpenBegin(m.t);
-		m.frame(false, false, true, 30000);
-		m.poll(false, false, true, 29000);
+		m.polls(299000, false, false, 100);   // ticket 5784: 300 s of steps (was 60 s of wall time)
 		CHECK(!m.w.failed(why));
-		m.poll(false, false, true, 1001);
+		m.polls(1200, false, false, 100);
 		CHECK(m.w.failed(why) && why.find("model layer's open") != std::string::npos &&
-		      why.find("render_models_open_stall_ms=60000") != std::string::npos && why.find("D118") == std::string::npos /* no ids in the reason, ticket 0859 */);
+		      why.find("render_models_open_stall_ms=300000") != std::string::npos && why.find("D118") == std::string::npos /* no ids in the reason, ticket 0859 */);
 		CHECK(m.w.openCounters().stallFatal == 1 && m.w.phase(0) == ModelModeWriter::kFailed && m.block.word == 0 &&
 		      m.w.counters(0).installFatal == 0 && m.w.counters(1).installFatal == 0);
 		const uint32_t ch = m.block.changes;
 		m.frame(true, true);   // after the failure nothing more is written
 		CHECK(m.block.changes == ch && m.block.word == 0);
 	}
+	CaseModeOpenStandstill();   // ticket 5784
 	// (b) ticket 0947: a slow open that keeps making progress is never ended by time alone (default ceiling: none)
 	{
 		ModeRig m(true, false);
@@ -1635,6 +1710,7 @@ struct ProductCompositor
 	uint32_t pid = 0, slotBytes = 256u * 1024u;
 	uint64_t seq = 0;
 	uint32_t truncated = 0;   // ticket 0789: the next frames' header truncated (a cut tap)
+	std::function<std::vector<uint8_t>(uint64_t)> image;   // ticket 5857: frame n's tap image (none: an empty one)
 	// ticket 4879: the real compositor's liveness rule (unit_filter.cpp's latch): with a block named here, wantBits and the
 	// identity set are used only while its writerPid is this server's pid, so no frame is tapped and no set read before
 	const VPShellMode* live = nullptr;
@@ -1669,7 +1745,7 @@ struct ProductCompositor
 		if(!isLive())
 			return;
 		const uint64_t n = seq + 1;
-		std::vector<uint8_t> img = FakeCompositor::Image(n);
+		std::vector<uint8_t> img = image ? image(n) : FakeCompositor::Image(n);
 		const int64_t present = 1000 + (int64_t)n;   // the Present that ended EXE frame n (not in the hashed range)
 		memcpy(img.data() + offsetof(VPModelTapFrame, presentCount), &present, sizeof(present));
 		memcpy(img.data() + offsetof(VPModelTapFrame, truncated), &truncated, sizeof(truncated));   // ticket 0789 (header)
@@ -1786,7 +1862,10 @@ static void CaseSceneFullPath()
 	CHECK(block.word == (VPMODE_CITIES | VPMODE_LANDMARKS) && !s->failed(why));
 	// the tap stops being usable (every published frame refused): the bits go at once, then the fatal step past the hold
 	l->acceptSt = c5r::Status::fail(c5r::Err::BadLayout, "refused by the test");
-	SceneLoop(*s, &pc, 30);
+	// by time, not by a count of loops: the bound is 300 ms without an accepted frame (NewScene's noFrameMs), and a loop's
+	// sleeps take 3 to 16 ms, by the timer's resolution (30 loops: 470 ms as a rule, seen at 218 and at 89 ms, ticket 5728)
+	for(const int64_t t0 = srvrender::Qpc(); srvrender::QpcToMs(srvrender::Qpc() - t0) < 450.0;)
+		SceneLoop(*s, &pc, 1);
 	CHECK(block.word == 0);
 	SceneLoop(*s, &pc, 300);
 	CHECK(s->failed(why) && why.find("hold") != std::string::npos);
@@ -1864,10 +1943,13 @@ struct SlowLayer : FakeLayer
 {
 	HANDLE gate = nullptr;   // the open waits on it first (a hung read); null = no wait
 	double workMs = 0;       // then works this long: 2 ms on the CPU, 10 ms waiting, by turns
+	bool die = false;        // ticket 5784: the worker thread ends inside the open, without a result
 	c5r::Status open(const ModelsOptions& o, const std::wstring& db) override
 	{
 		if(gate)
 			WaitForSingleObject(gate, 60000);
+		if(die)
+			ExitThread(0);
 		const int64_t q0 = srvrender::Qpc();
 		volatile uint64_t x = 0;
 		while(srvrender::QpcToMs(srvrender::Qpc() - q0) < workMs)
@@ -1951,6 +2033,39 @@ static void CaseSceneOpenBounds()
 		SetEvent(gate);   // the worker ends; the module joins it when it goes
 		s.reset();
 		CloseHandle(gate);
+	}
+	// ticket 5784: server loop and worker stand still for twice the bound (the worker in a read), then the read returns: no
+	// fatal, both bits (before: the D118 step in the first poll after the standstill)
+	{
+		ProductCompositor pc;
+		VPShellMode block;
+		SlowLayer* l = new SlowLayer();
+		HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		l->gate = gate;
+		std::unique_ptr<ModelsScene> s = NewSlowScene(l, &block, 5000, 2000);
+		s->setExePid(pc.pid);
+		s->setDatabase(L"C:\\nowhere\\db.db", 1);
+		LoopUntil(*s, pc, block, 100);
+		Sleep(4000);
+		LoopUntil(*s, pc, block, 100);   // the server's loop runs again, the read still hangs
+		CHECK(!s->failed(why));
+		SetEvent(gate);
+		LoopUntil(*s, pc, block, 15000);
+		CHECK(!s->failed(why) && block.word == (VPMODE_CITIES | VPMODE_LANDMARKS));
+		s.reset();
+		CloseHandle(gate);
+	}
+	// ticket 5784: a worker that is gone without a result is not waited for: the D118 step at once, under the default bound
+	{
+		ProductCompositor pc;
+		VPShellMode block;
+		SlowLayer* l = new SlowLayer();
+		l->die = true;
+		std::unique_ptr<ModelsScene> s = NewSlowScene(l, &block, 30000, kModelsOpenStallMsDefault);
+		s->setExePid(pc.pid);
+		s->setDatabase(L"C:\\nowhere\\db.db", 1);
+		const double took = LoopUntil(*s, pc, block, 20000);
+		CHECK(s->failed(why) && why.find("worker thread ended without a result") != std::string::npos && took < 10000 && block.word == 0);
 	}
 }
 
@@ -2078,6 +2193,13 @@ static void CaseSceneSetRule()
 			Sleep(2);
 		}
 	};
+	// where the next generation is waited for, by time and not by a count of loops: a set is published at most every 500 ms
+	// (publishIfChanged), and a loop's sleep takes 2 to 16 ms, by the timer's resolution (ticket 5728: 9 of 60 and 13 of 60
+	// runs failed at generation 2 or 3, with and without its last change)
+	auto loopFor = [&](double ms, bool compositorReads) {
+		for(const int64_t t0 = srvrender::Qpc(); srvrender::QpcToMs(srvrender::Qpc() - t0) < ms;)
+			loop(1, compositorReads);
+	};
 	// the compositor does not read the set: generation 1 published, not applied: no bit
 	loop(100, false);
 	CHECK(pc.ctl->setGeneration == 1 && pc.ctl->setGenerationApplied == 0 && block.word == 0);
@@ -2088,7 +2210,7 @@ static void CaseSceneSetRule()
 	// load clears them, and they are not set again although generation 1 had keys of both (setGenerationApplied 1 != 2)
 	l->keys.push_back(Info(9, KeyFamily::Landmark, KeySource::LandmarkRow, false));
 	l->changed = true;
-	loop(10, false);
+	loopFor(600, false);
 	CHECK(pc.ctl->setGeneration == 2 && pc.ctl->setGenerationApplied == 1 && block.word == (VPMODE_CITIES | VPMODE_LANDMARKS));
 	s->onLoadBegin(srvrender::Qpc());
 	loop(40, false);   // well inside the install bound (3 s)
@@ -2099,7 +2221,7 @@ static void CaseSceneSetRule()
 	// live, a generation 3 waiting: the live bits stay
 	l->keys.push_back(Info(10, KeyFamily::CityBlock, KeySource::CitySet, false));
 	l->changed = true;
-	loop(40, false);
+	loopFor(600, false);
 	std::string why;
 	CHECK(pc.ctl->setGeneration == 3 && pc.ctl->setGenerationApplied == 2 && block.word == (VPMODE_CITIES | VPMODE_LANDMARKS) &&
 	      !s->failed(why));
@@ -2515,6 +2637,8 @@ static void CaseSceneFileImage()
 	CHECK(l->draws == 3 && block.word == 0);
 }
 
+#include "models_live_cases.h"   // ticket 5728
+
 // MC #6166: render_units 0 + render_cities 1 = the copy wanted and the unit writers silent; all three 0 = no copy. The
 // copy itself is srv_remote_main.cpp's (UnitDatabaseAtLoad, guarded by DatabaseCopyWanted): not linked here.
 static void CaseFeedFlag()
@@ -2576,7 +2700,13 @@ static void CaseFeedModelLoadBegin()
 	FakeLayer* l = nullptr;
 	std::unique_ptr<ModelsScene> s = NewScene(true, false, &l, &block);
 	s->setDatabase(L"db", 1);
-	SceneLoop(*s, nullptr, 2, false);
+	// the layer opens on a worker and only an open one is cleared: waited for by the clock, not by a count of loops (2 loops
+	// were too few in 9 of 225 ASan runs, before ticket 5728's check too)
+	const ULONGLONG until = GetTickCount64() + 10000;
+	do
+		SceneLoop(*s, nullptr, 2, false);
+	while(!s->counters().layerOpen && GetTickCount64() < until);
+	CHECK(s->counters().layerOpen);
 	const int clears = l->clears;
 	s->onLoadBegin(srvrender::Qpc());
 	CHECK(l->clears == clears + 1);
@@ -3994,7 +4124,199 @@ static void CaseR5CpuPassed()
 	       on.doubles, on.dropDoubles, on.holes, full.doubles, full.holes, off.doubles, off.holes, off.holeFrame);
 }
 
+#include "models_next_cases.h"   // ticket 5774
+#include "models_bad_draw_case.h"   // ticket 5857
+#include "models_early_cases.h"   // ticket 5948
+#include "models_incomplete_cases.h"   // ticket 5979
+
 static void CaseSelftestFail() { CHECK(1 == 2); }
+
+
+// ---- ticket 5708: the module's poll as a frame job (srv_models_poll_job.h) ----
+// The class's rules with stand-in polls: the result and the thread, a throw, a fork over one in flight, 0 workers (inline
+// at the join), the log collector's scope inside the job only, the destructor's join, the counters by site.
+static void CasePollJobRules()
+{
+	using srvrender::FrameJobs;
+	using srvrender::ModelsPollJob;
+	FrameJobs pool;
+	FrameJobs::Options o;
+	o.workers = 1;
+	std::string why;
+	CHECK(pool.start(o, why) && pool.workers() == 1);
+	const DWORD me = GetCurrentThreadId();
+	{
+		ModelsPollJob j;
+		CHECK(!j.inFlight());
+		CHECK(!j.join(pool, ModelsPollJob::kAtBegin).joined);   // nothing in flight: nothing joined, nothing counted
+		CHECK(j.total.joins == 0);
+		DWORD ran = 0;
+		bool collecting = false;
+		HANDLE started = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		HANDLE go = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		j.fork(pool, [&]() {
+			SetEvent(started);
+			WaitForSingleObject(go, 5000);   // held until the render thread has gone on (it does not wait at the fork)
+			ran = GetCurrentThreadId();
+			collecting = srvrender::LogCollecting() != nullptr;
+			return true;
+		});
+		CHECK(j.inFlight());
+		CHECK(srvrender::LogCollecting() == nullptr);   // the render thread writes its own lines meanwhile
+		CHECK(WaitForSingleObject(started, 5000) == WAIT_OBJECT_0);   // a worker took it while this thread went on
+		SetEvent(go);
+		const ModelsPollJob::Joined r = j.join(pool, ModelsPollJob::kAtBegin);
+		CloseHandle(go);
+		CloseHandle(started);
+		CHECK(r.joined && r.changed && !r.failed && !j.inFlight());
+		CHECK(ran != 0 && ran != me);   // a pool worker ran it
+		CHECK(collecting);              // inside the job the module's RNote / RLog go to the collector (W8)
+		CHECK(j.total.forks == 1 && j.total.joins == 1 && j.total.workerRuns == 1 && j.total.inlineRuns == 0 &&
+		      j.total.at[ModelsPollJob::kAtBegin] == 1 && j.total.changed == 1);
+		// unchanged: changed false
+		j.fork(pool, []() { return false; });
+		const ModelsPollJob::Joined r2 = j.join(pool, ModelsPollJob::kAtDecide);
+		CHECK(r2.joined && !r2.changed && j.total.at[ModelsPollJob::kAtDecide] == 1 && j.total.changed == 1);
+		// a throw: reported at the join, never "changed"; the job's slot is usable again
+		j.fork(pool, []() -> bool { throw std::runtime_error("poll threw (test)"); });
+		const ModelsPollJob::Joined r3 = j.join(pool, ModelsPollJob::kAtBegin);
+		CHECK(r3.joined && r3.failed && !r3.changed && r3.why.find("poll threw (test)") != std::string::npos);
+		CHECK(j.total.failures == 1);
+		// a fork over one in flight joins it first (kAtFork) and hands its result back
+		int order = 0, first = 0, second = 0;
+		j.fork(pool, [&]() {
+			first = ++order;
+			return true;
+		});
+		ModelsPollJob::Joined before;
+		j.fork(pool, [&]() {
+			second = ++order;
+			return false;
+		}, &before);
+		CHECK(before.joined && before.changed && first == 1);
+		CHECK(j.total.at[ModelsPollJob::kAtFork] == 1);
+		const ModelsPollJob::Joined r4 = j.join(pool, ModelsPollJob::kAtLine);
+		CHECK(r4.joined && !r4.changed && second == 2);
+		// the 1 s line names every counter
+		const std::string line = ModelsPollJob::line(j.total);
+		printf("  models job: %s\n", line.c_str());
+		CHECK(line.find("forks=5 joins=5 ") == 0 && line.find(" failed=1 changed=2 ") != std::string::npos);
+		CHECK(j.total.workerRuns + j.total.inlineRuns == 5 && j.total.workerRuns >= 1);   // a join may claim a queued job (R4)
+		CHECK(line.find("at_fork=1 at_decide=1 at_begin=2 at_line=1 at_idle=0 at_other=0") != std::string::npos);
+		// the destructor joins a job in flight (R3): the poll has run when the object is gone
+		bool done = false;
+		{
+			ModelsPollJob d;
+			d.fork(pool, [&]() {
+				Sleep(20);
+				done = true;
+				return false;
+			});
+		}
+		CHECK(done);
+	}
+	// no worker: the job runs at its join, on the joining thread
+	{
+		FrameJobs none;
+		FrameJobs::Options o0;
+		o0.workers = 0;
+		CHECK(none.start(o0, why) && none.workers() == 0);
+		ModelsPollJob j;
+		DWORD ran = 0;
+		j.fork(none, [&]() {
+			ran = GetCurrentThreadId();
+			return true;
+		});
+		CHECK(ran == 0);   // not run at the fork
+		const ModelsPollJob::Joined r = j.join(none, ModelsPollJob::kAtBegin);
+		CHECK(r.joined && r.changed && ran == me && j.total.inlineRuns == 1 && j.total.workerRuns == 0);
+	}
+	pool.stop();
+}
+
+// The module itself polled through the job on a pool worker, as the scene does from a prepare pass (poll then idle in the
+// job, joined before the drawing pass's calls), against the same loop inline: the same end state (the layer opened, the set
+// applied, the mode bits, the frames accepted and drawn, the failure past the hold) in both.
+static void ScenePollJobLoop(ModelsScene& s, ProductCompositor* pc, int loops, srvrender::FrameJobs* pool,
+                             srvrender::ModelsPollJob* job, bool frames = true)
+{
+	for(int i = 0; i < loops; ++i)
+	{
+		if(pc && frames)
+			pc->next();
+		const int64_t t = srvrender::Qpc();
+		if(pool)
+		{
+			ModelsScene* m = &s;
+			job->fork(*pool, [m, t]() {
+				const bool changed = m->poll(t);
+				m->idle(1.0);
+				return changed;
+			});
+			Sleep(1);   // the render thread's stages before beginFrame (a worker takes the job meanwhile)
+			job->join(*pool, srvrender::ModelsPollJob::kAtBegin);
+		}
+		else
+		{
+			s.poll(t);
+			s.idle(1.0);
+		}
+		if(pc)
+			pc->readSet();
+		FrameTextures ft;
+		s.drawScene(nullptr, (ID3D11RenderTargetView*)(uintptr_t)1, nullptr, 64, 64, ft);
+		s.frameDone(srvrender::Qpc());
+		Sleep(2);
+	}
+}
+
+static void CaseScenePollJob()
+{
+	srvrender::FrameJobs pool;
+	srvrender::FrameJobs::Options o;
+	o.workers = 2;
+	std::string why;
+	CHECK(pool.start(o, why) && pool.workers() == 2);
+	for(int arm = 0; arm < 2; ++arm)
+	{
+		srvrender::ModelsPollJob job;
+		srvrender::FrameJobs* p = arm ? &pool : nullptr;
+		ProductCompositor pc;
+		VPShellMode block;
+		FakeLayer* l = nullptr;
+		std::unique_ptr<ModelsScene> s = NewScene(true, true, &l, &block, kModelsSourceExe, true);
+		ScenePollJobLoop(*s, &pc, 3, p, &job);
+		CHECK(l->opens == 0 && block.word == 0);
+		s->setExePid(pc.pid);
+		s->setDatabase(L"C:\\nowhere\\db.db", 1);
+		ScenePollJobLoop(*s, &pc, 300, p, &job);
+		CHECK(l->opens == 1);
+		CHECK(pc.ctl->wantBits == (VPMODE_CITIES | VPMODE_LANDMARKS));
+		CHECK(pc.ctl->setGeneration >= 1 && pc.ctl->setGenerationApplied == pc.ctl->setGeneration && pc.ctl->setResult == VPMSET_OK);
+		const ModelsCounters c = s->counters();
+		CHECK(c.layerOpen && c.deviceOk && c.setAcked && c.setKeys == 2 && c.setCities == 1 && c.setLandmarks == 1);
+		CHECK(c.framesAccepted > 100 && c.drawnFrames > 100 && l->draws > 100 && c.framesRefused == 0);
+		CHECK(block.word == (VPMODE_CITIES | VPMODE_LANDMARKS) && s->modeBits() == block.word);
+		CHECK(!s->failed(why));
+		l->acceptSt = c5r::Status::fail(c5r::Err::BadLayout, "refused by the test");
+		uint64_t loops = 3 + 300;
+		for(const int64_t t0 = srvrender::Qpc(); srvrender::QpcToMs(srvrender::Qpc() - t0) < 450.0; ++loops)
+			ScenePollJobLoop(*s, &pc, 1, p, &job);   // by time: scene_full_path has the reason
+		CHECK(block.word == 0);
+		ScenePollJobLoop(*s, &pc, 300, p, &job);
+		loops += 300;
+		CHECK(s->failed(why) && why.find("hold") != std::string::npos);
+		if(arm)
+		{
+			printf("  models job: %s\n", srvrender::ModelsPollJob::line(job.total).c_str());
+			CHECK(job.total.forks == loops && job.total.joins == loops && job.total.failures == 0);
+			CHECK(job.total.workerRuns + job.total.inlineRuns == loops && job.total.workerRuns > 0);
+		}
+		else
+			CHECK(job.total.forks == 0);
+	}
+	pool.stop();
+}
 
 int main(int argc, char** argv)
 {
@@ -4031,6 +4353,29 @@ int main(int argc, char** argv)
 	                   {"scene_set_rule", CaseSceneSetRule},
 	                   {"feed_flag", CaseFeedFlag},
 	                   {"feed_model_load_begin", CaseFeedModelLoadBegin},
+	                   {"live_handover_lookup", CaseLiveHandOverLookup},       // ticket 5728 (models_live_cases.h)
+	                   {"live_database_wish_kept", CaseLiveDatabaseWishKept},
+	                   {"live_handover_rule", CaseLiveHandOverRule},
+	                   {"live_handover_idle", CaseLiveHandOverIdle},
+	                   {"live_mode_switch", CaseLiveModeSwitch},
+	                   {"live_store_forget", CaseLiveStoreForget},
+	                   {"live_scene_switch", CaseLiveSceneSwitch},
+	                   {"live_scene_switch_before", CaseLiveSceneSwitchBefore},
+	                   {"live_scene_quick", CaseLiveSceneQuick},
+	                   {"live_scene_poll_job", CaseLiveScenePollJob},
+	                   {"live_scene_no_switch", CaseLiveSceneNoSwitch},
+	                   {"live_scene_load", CaseLiveSceneLoad},
+	                   {"live_check_records", CaseLiveCheckRecords},
+	                   {"live_check_scene", CaseLiveCheckScene},
+	                   {"live_handover_stall", CaseLiveHandOverStall},
+	                   {"live_tap_obeyed", CaseLiveTapObeyed},
+	                   {"scene_bad_draw_no_hold", CaseSceneBadDrawNoHold},   // ticket 5857 (models_bad_draw_case.h)
+	                   {"next_word_flags", CaseNextWordFlags},   // ticket 5774 (models_next_cases.h)
+	                   {"next_word_store", CaseNextWordStore},
+	                   {"next_word_scene", CaseNextWordScene},
+	                   {"next_word_check", CaseNextWordCheck},
+	                   {"store_no_box_incomplete", CaseStoreNoBoxIncomplete},   // ticket 5979 (models_incomplete_cases.h)
+	                   {"scene_no_box_incomplete", CaseSceneNoBoxIncomplete},
 	                   {"scene_camera_rows", CaseSceneCameraRows},
 	                   {"keep_ground_box", CaseKeepGroundBox},       // ticket 0709
 	                   {"keep_rule", CaseKeepRule},                  // ticket 0709
@@ -4044,6 +4389,15 @@ int main(int argc, char** argv)
 	                   {"store_index_cells", CaseStoreIndexCells},   // ticket 5555
 	                   {"store_index_equal", CaseStoreIndexEqual},
 	                   {"store_index_visits", CaseStoreIndexVisits},
+	                   {"poll_job_rules", CasePollJobRules},     // ticket 5708
+	                   {"scene_poll_job", CaseScenePollJob},     // ticket 5708
+	                   {"early_begun_before_load", CaseEarlyBegunBeforeLoad},   // ticket 5948 (models_early_cases.h)
+	                   {"early_tables_change", CaseEarlyTablesChange},
+	                   {"early_stop", CaseEarlyStop},
+	                   {"early_load_meanwhile", CaseEarlyLoadMeanwhile},
+	                   {"early_failures", CaseEarlyFailures},
+	                   {"early_takeover", CaseEarlyTakeover},
+	                   {"early_recorded_tables", CaseEarlyRecordedTables},
 	                   {"selftest_fail", CaseSelftestFail}};
 	if(argc < 2)
 	{

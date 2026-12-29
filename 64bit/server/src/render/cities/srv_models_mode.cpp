@@ -99,6 +99,8 @@ void ModelModeWriter::step(int64_t lastFrameQpc, int64_t qpc)
 			gap = kModelsStepGapMs;
 		}
 		m_stepMs += gap;
+		if(m_open.state == ModelOpenCounters::kRunning)
+			m_open.idleMs += gap;   // ticket 5784
 	}
 	if(qpc > m_lastStepQpc)
 		m_lastStepQpc = qpc;
@@ -131,6 +133,7 @@ void ModelModeWriter::onOpenBegin(int64_t qpc)
 	m_open.state = ModelOpenCounters::kRunning;
 	m_open.beginQpc = qpc;
 	m_open.lastProgressQpc = qpc;
+	m_open.idleMs = 0;
 	if(anyOn())
 		say("models mode: the model layer's open begins: the install bound waits for its end (open_stall_ms=%.0f "
 		    "open_max_ms=%.0f)",
@@ -145,6 +148,7 @@ void ModelModeWriter::onOpenProgress(int64_t qpc)
 	if(gap > m_open.maxGapMs)
 		m_open.maxGapMs = gap;
 	m_open.lastProgressQpc = qpc;
+	m_open.idleMs = 0;
 	m_open.progress++;
 }
 
@@ -191,13 +195,13 @@ bool ModelModeWriter::checkOpen(int64_t qpc)
 	const double since = ms(m_open.beginQpc, qpc);
 	const double gap = ms(m_open.lastProgressQpc, qpc);
 	char line[768];
-	if(m_openStallMs > 0 && gap > m_openStallMs)
+	if(m_openStallMs > 0 && m_open.idleMs > m_openStallMs)   // ticket 5784: step time, not wall time
 	{
 		snprintf(line, sizeof(line),
 		         "models: the model layer's open (library, art catalogue, wire index, programs) made no progress for %.0f ms, "
-		         "beyond render_models_open_stall_ms=%.0f (%.0f ms since it began, %llu progress samples): the open hangs; the "
+		         "beyond render_models_open_stall_ms=%.0f (%.0f ms by the clock, %.0f ms since it began, %llu progress samples): the open hangs; the "
 		         "server cannot draw the cities or landmarks",   // D118
-		         gap, m_openStallMs, since, (unsigned long long)m_open.progress);
+		         m_open.idleMs, m_openStallMs, gap, since, (unsigned long long)m_open.progress);
 		m_open.stallFatal++;
 	}
 	else if(m_openMaxMs > 0 && since > m_openMaxMs)
@@ -226,6 +230,38 @@ void ModelModeWriter::attach(VPShellMode* block)
 	m_block = block;
 	if(m_block && anyOn() && m_pid && m_block->writerPid != m_pid)
 		m_block->writerPid = m_pid;
+}
+
+// ticket 5728
+void ModelModeWriter::setOn(int i, bool on, int64_t qpc)
+{
+	if(i < 0 || i >= kBits || m_on[i] == on || m_failed)
+		return;
+	if(!on)
+	{
+		write(m_bits & ~BitOf(i), qpc);
+		m_on[i] = false;
+		m_phase[i] = kOff;
+		say("models mode: %s switched off in the running game: bit 0", BitName(i));
+		return;
+	}
+	if(!anyOn())
+	{
+		// no step ran while both were off: that time is no stall, and no frame stamp of before makes the tap fresh
+		m_lastStepQpc = 0;
+		m_seenFrameQpc = 0;
+		m_freshStepMs = m_stepMs - 2 * m_noFrameMs;
+	}
+	m_on[i] = true;
+	m_phase[i] = kStarting;
+	m_haveFirstFrame = false;   // the install bound: from the next drawn frame (or the layer's open, when that is later)
+	m_firstFrame = 0;
+	m_lastDrawnQpc = 0;
+	m_inst = ModelInstallCounters();
+	if(m_block && m_pid && m_block->writerPid != m_pid)
+		m_block->writerPid = m_pid;
+	say("models mode: %s switched on in the running game: the bit stays 0 (the EXE draws them) until the server is ready "
+	    "(install_ms=%.0f of drawn-frame time)", BitName(i), m_installMs);
 }
 
 void ModelModeWriter::write(uint32_t bits, int64_t qpc)

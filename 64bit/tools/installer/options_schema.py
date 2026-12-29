@@ -33,7 +33,11 @@ Rules (installer-notes section 16):
     "option_offers") give an "a to b" radio button's number box the value it shows when the option's value lies
     outside that range (for example 0 = off); choosing the range then writes the box's value. An offer must lie in
     one "a to b" value line of a radio option (not a checkbox, a text option or [Renderer] ServerRenderer), else the
-    build is refused.
+    build is refused;
+  - presets (ticket 6121): the named sets of values of options/include/vp64_presets.h, read by option_presets.py, the
+    same ones the game's options menu has. Each is a button of the page (set_presets). A preset that names a key the
+    page does not have, an option the page does not let the player change, or a value outside the option's range
+    refuses the build.
 Python standard library only.
 """
 from __future__ import annotations
@@ -275,6 +279,7 @@ class Page:
     sections: list          # section names in the default file's order
     opts: list              # Opt, in the schema's (table's) order
     items: list             # [('S', section) | ('O', level, opt index)] in display order
+    presets: list = field(default_factory=list)   # ticket 6121: [(id, name, text, {opt index: value})], set_presets
 
     def by_key(self, key):
         for i, o in enumerate(self.opts):
@@ -433,6 +438,31 @@ def build_page(schema_text: str, ini_text: str, option_set: dict, config: str, o
     return Page([s for s in order if any(o.section == s for o in opts)], opts, items)
 
 
+def set_presets(page: Page, presets: list) -> None:
+    """Ticket 6121: the page's preset buttons from option_presets.presets() (module doc). SchemaError on a preset the page
+    cannot apply as the game's menu does."""
+    out = []
+    for p in presets:
+        for what in ('id', 'name', 'text'):
+            s = p[what]
+            if not s or any(c in s for c in '|\\\t\r\n') or '{#' in s:
+                raise SchemaError(f'the preset {p["id"]!r}: its {what} {s!r} is empty or holds "|", "{{#", a backslash, a '
+                                  'tab or a line break')
+        values = {}
+        for key, v in p['values'].items():
+            i, o = page.by_key(key)
+            if o is None:
+                raise SchemaError(f'the preset "{p["name"]}" names {key}, which the page does not have')
+            if o.locked or o.text is not None:
+                raise SchemaError(f'the preset "{p["name"]}" names {key}, which '
+                                  + ('the player cannot change on the page' if o.locked else 'is a text option'))
+            if not o.min <= v <= o.max:
+                raise SchemaError(f'the preset "{p["name"]}" gives {key} = {v}, outside {o.min} to {o.max}')
+            values[i] = v
+        out.append((p['id'], p['name'], p['text'], values))
+    page.presets = out
+
+
 # ------------------------------------------------------------------------------------------------- Pascal
 
 def _pas(s: str) -> str:
@@ -468,6 +498,18 @@ def pascal(page: Page) -> list:
             out.append(f'  Vals.Add({_pas(f"{i}|{lo}|{hi}|{cap}{extra}")});')
     for it in page.items:
         out.append(f"  Items.Add({_pas('S|' + it[1] if it[0] == 'S' else f'O|{it[1]}|{it[2]}')});")
+    out.append('end;')
+    return out
+
+
+def pascal_presets(page: Page) -> list:
+    """The lines of procedure P64PresetData (ticket 6121): 'P|id|name|text' per preset, in the menu's order, each followed by its
+       values, 'V|option index|value'. A procedure of its own, after P64OptData: released launchers read that one's rows out
+       of the .exe and stop at the first text after its Items (release-builds.md 37.6)."""
+    out = ['procedure P64PresetData(Presets: TStringList);', 'begin']
+    for pid, name, text, values in page.presets:
+        out.append(f"  Presets.Add({_pas(f'P|{pid}|{name}|{text}')});")
+        out += [f"  Presets.Add('V|{i}|{v}');" for i, v in values.items()]
     out.append('end;')
     return out
 

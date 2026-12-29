@@ -62,6 +62,15 @@ void AfterSetupGraphical(int iPlayer);
 // On while the feed is on, server.cfg render=1, live_terrain_relay_layout is not 0 (default 1) and the environment's
 // C5_RENDER_LIVE_TERRAIN is not "0" (live terrain's own switch; without live terrain the server draws the old plot, and the
 // EXE keeps stock's look); decided at every snapshot. Off: ReloadResource returns iResource without a DLL call.
+// Ticket 5670 (live options, part S; live-options.md 5.3): [Extras] RoadConnectionAnyOwner changed in a running game.
+// The DLL's thread, at the safe point before ICvGame1::Update (srv_live_apply_dll.cpp), after the value the feed asks
+// (SrvRoadConnectionAnyOwner) was set. Every plot of the table whose layout the DLL gave (known bit 1) with a plain route
+// (route state 0 / 1) gets flags bit 5 (kPlotFlagConnectionAnyOwner) again as OnPlotStateChange would give it now: on, set
+// when ICvPlot1::IsTradeRoute(p) is true for some p 0..63; off, cleared without a DLL call. A changed record is marked, so
+// the renderer's next Drain names it in changedPlots and draws its road again (the start of a game with that value gives
+// each plot the bit the same way at its first layout). Returns the plain-route plots looked at; *pChanged = the records
+// that changed; -1 the feed is off, -2 no plot table yet, -3 no map. Never throws.
+int RetakeConnectionAnyOwner(ICvGameContext1* pContext, bool bOn, int* pChanged);
 typedef bool (*LayoutRelayFn)(ICvPlot1* pPlot, int iResource, int iImprovement, int iImprovementState, int iRoute,
                               int iRouteState);
 void SetLayoutRelay(LayoutRelayFn fn);
@@ -89,4 +98,10 @@ void OnEraChanged(int iPlayer, int iEra);                                       
 // starts a load (the first call, or a player id not above the previous call's), which pushes kLoadBegin (kind 32,
 // SrvFeed::ResetUnitsAt) and marks the player rows for a re-read.
 bool OnSetupGraphical(int iPlayer);
+// Ticket 5891 (research/03-dll-engine-boundary/server-host.md 22.7): a new game begins (szWhat names the call, e.g.
+// "ICvGame1::Init", called BEFORE it is forwarded): the feed's table is marked stale (SrvFeed::MarkTableStale), so the
+// new map's plot writes (the map script's features, the layout) never reach the previous game's table, and the next
+// snapshot (the load's at SetupGraphical, else the first AtLeaveUpdate's) publishes the new game's. One plain line.
+// Returns at once while the feed is off. Makes no DLL call.
+void OnNewGame(const char* szWhat);
 }  // namespace SrvRemoteFeed

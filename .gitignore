@@ -69,3 +69,15 @@ clang-output/
 !.luacheckrc
 !.luarc.json
 !/vd-upstreams.json
+
+#do not ignore VP64 test data, installer data and test scripts
+!/64bit/server/tests/units/test_scene_units_*.inc
+!/64bit/shell/frame/tests/test_cpu_wait_clock.cmd
+!/64bit/tools/installer/rebuilt/0.1b10.json
+!/64bit/tools/release/tests/data/package_reader/package.template.json
+!/64bit/tools/release/tests/data/package_reader/payload/*/VP64/VP64Server.exe
+!/64bit/tools/release/tests/data/package_reader/payload/*/VP64/manifest.template.json
+!/64bit/tools/release/tests/data/package_reader/payload/*/shell_composite.ini
+!/64bit/tools/release/tests/data/package_reader/payload/*/shell_composite.sha256
+!/64bit/tools/release/tests/data/package_reader/payload/*/vp64helper.exe
+!/64bit/tools/release/tests/data/package_reader/payload/*/vpproxy.ini

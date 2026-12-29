@@ -10,10 +10,12 @@ server reads), a fresh copy of the database (db\), cache\ (stats.db, the DLL's s
 server.log, server-report.txt, turn-times.tsv, t000-summary.txt and final-summary.txt; with --save-out /
 --save-at-start NAME also NAME.Civ5Save (a whole save: header built by the server, pregame, zlib 1.2.3 body; issue 2001)
 and NAME.pregame.bin / NAME.body.bin (the DLL-written parts, uncompressed); a new game's NAME.Civ5Save header lists the
-release descriptor's mods (issue 0303, --save-mods). --load SAVE.Civ5Save is read natively. Game data is read in place
+release descriptor's mods (issue 0303, --save-mods; the server writes them from server.cfg's save_mod lines since 5709).
+--load SAVE.Civ5Save is read natively. Game data is read in place
 from --game-dir (never written). Exit code: the server's (0 played to the target turn); 3 with --fail-on-unserved when
 the DLL called an engine method the server leaves to a generated stub and server/unserved-allowlist.txt does not name it
-(issue 9007; the report lists them under "engine calls not served by the server"). server.exe runs in a job object with a per-process memory cap
+(issue 9007; the report lists them under "engine calls not served by the server"); 5 when a new game's save header
+cannot be read for the after-run mod check (issue 0303, ticket 5709). server.exe runs in a job object with a per-process memory cap
 (ticket 0488, tools/harness/jobcap.py: --mem-cap-gb, else C5_JOBCAP_GB, else 16 GB): at the cap its allocations fail;
 if it has not ended 10 s later it is ended with exit 0xC0000017.
 
@@ -31,8 +33,10 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 import time
@@ -80,6 +84,13 @@ VP_MODPACK_DLC = '{b5932ae4-0f4f-498f-9333-e2d31b20e095}'
 DEFAULT_DLC_EXCLUDE = ','.join([VP_BLOCKED_DLC, VP_MODPACK_DLC])
 DEFAULT_LOC_DB = str(REL.loc_db) if REL else 'none'
 UNSERVED_ALLOW_DEFAULT = Path(__file__).resolve().parent / 'unserved-allowlist.txt'  # issue 9007
+# Issue 0303, ticket 5709 (fork PR #106): the server writes a new game's mods into its saves itself, from the save_mod
+# lines of server.cfg (srv_save.cpp). A server built before 5709 ignores those lines and writes an empty list; the real
+# game, loading such a save while CP and VP are active, turns the mods off and aborts (release-driver.md W5.11). So
+# after a run, when server/tools/civ5save.py is here (it is not exported), an empty list in a new game's save is still
+# filled with the descriptor's mods (an old server from a pinned layout); a new server's list reads back 'same'.
+SAVE_MODS_RC = 5  # exit code when a new game's save header cannot be read for that check
+CIV5SAVE_PY = Path(__file__).resolve().parent / 'tools' / 'civ5save.py'
 
 
 def descriptor_mods() -> list:
@@ -88,6 +99,67 @@ def descriptor_mods() -> list:
     ['d1b6328c-...', 151, '(1) Community Patch'] and ['8411a7a8-...', 17, '(2) Vox Populi'] (0175's refsave.py
     release_mods writes the same triples)."""
     return [[m.guid.lower(), int(m.version), m.folder] for m in REL.mods]
+
+
+def header_mods(b: bytes) -> tuple:
+    """(mods, start, end) of a .Civ5Save header's mod list: the list and the byte span of its block (u32 count, then
+    per mod: string id, u32 version, string name). The layout is server/tools/civ5save.py parse_header's."""
+    sys.path.insert(0, str(CIV5SAVE_PY.parent))
+    import civ5save
+    civ5save.parse_header(b)  # the whole header must parse (magic, constant GUID), not only up to the mods
+    r = civ5save.Reader(b)
+    r.raw(4)
+    r.u32()
+    r.s()
+    r.s()
+    r.u32()
+    r.u8()
+    for _ in range(7):
+        r.s()
+    for _ in range(r.u32()):
+        r.raw(16)
+        r.u32()
+        r.s()
+    start = r.p
+    mods = []
+    for _ in range(r.u32()):
+        mid = r.s()
+        ver = r.u32()
+        mods.append([mid, ver, r.s()])
+    return mods, start, r.p
+
+
+def mod_block(mods) -> bytes:
+    def s(x):
+        e = str(x).encode('utf-8')
+        return struct.pack('<I', len(e)) + e
+    return struct.pack('<I', len(mods)) + b''.join(s(m[0]) + struct.pack('<I', int(m[1])) + s(m[2]) for m in mods)
+
+
+def set_save_mods(save: Path, mods) -> str:
+    """Give a new game's save the mod list `mods` in its header when the server left it empty (issue 0303; since 5709
+    only a server built before 5709 does). A header that already lists mods is left as it is. The header is
+    uncompressed and nothing in the file points into it, so the new file is the old header with its mod block
+    replaced, followed by the old pregame and body bytes unchanged (no re-deflate: byte-exact by construction). Written
+    through a temporary file and os.replace. Returns 'set', 'same' or 'kept'; raises ValueError when the header cannot
+    be read."""
+    b = save.read_bytes()
+    try:
+        have, a, z = header_mods(b)
+    except (ValueError, IndexError, struct.error) as e:
+        raise ValueError(f'{save}: the header cannot be read ({e})') from e
+    want = [[str(m[0]), int(m[1]), str(m[2])] for m in mods]
+    if have == want:
+        return 'same'
+    if have:
+        return 'kept'
+    nb = b[:a] + mod_block(want) + b[z:]
+    if header_mods(nb)[0] != want:
+        raise ValueError(f'{save}: the rewritten header does not read back the mods {want}')
+    tmp = save.with_name(save.name + '.tmp')
+    tmp.write_bytes(nb)
+    os.replace(tmp, save)
+    return 'set'
 
 
 def server_exe(b: Path) -> Path:
@@ -102,6 +174,12 @@ def sha256(p: Path) -> str:
         for b in iter(lambda: f.read(1 << 20), b''):
             h.update(b)
     return h.hexdigest()
+
+
+def inside(path: Path, folder: Path) -> bool:
+    """True when path is folder or lies in it (resolved: relative paths, '..', '/' or '\\\\', letter case)."""
+    p, f = (os.path.normcase(str(x.resolve())) for x in (path, folder))
+    return p == f or p.startswith(f.rstrip('\\') + '\\')
 
 
 def resolve(spec: dict, db: Path, seeds) -> dict:
@@ -182,7 +260,7 @@ def main():
                          "AI, AI perf, builder AI, player/city split, as the 32-bit host; 0 = SetLogging(false), as a "
                          "player's config.ini with LoggingEnabled = 0). Perf team 7004: the AI-logging paths cost "
                          "measurable turn time even when no log file is written")
-    ap.add_argument('--idle-updates', type=int, default=10)
+    ap.add_argument('--idle-updates', type=int, help='updates after the last turn (default 10; 0 with --save-continuable)')
     ap.add_argument('--autosave-dir', type=Path, help='direct mode: enable rotating .Civ5Save files in this folder')
     ap.add_argument('--autosave-prefix', help='filename prefix reserved for this game (default AutoSave)')
     ap.add_argument('--autosave-interval', type=int, help='save every N turns (default 1; 0 for victory only)')
@@ -203,7 +281,12 @@ def main():
                     help='with --load: unpack the save with tools/civ5save.py into the run folder and give the server the '
                          'pregame and body files (the form before issue 2001; cross-check)')
     ap.add_argument('--save-out', metavar='NAME',
-                    help='after the last turn write <run>/NAME.Civ5Save and the uncompressed NAME.pregame.bin, .body.bin')
+                    help='after the last turn write <run>/NAME.Civ5Save and the uncompressed NAME.pregame.bin, .body.bin '
+                         '(to play the save on, add --save-continuable)')
+    ap.add_argument('--save-continuable', action='store_true',
+                    help='ticket 5914: pass it whenever the save is to be played on. Keeps the autoplay on through the last turn, so that a save of it (--save-out, the '
+                         'last rotating autosave) plays on as this game would have. Changes the end state of the run '
+                         '(player 0 stays a computer player, no idle updates): do not compare it with a run without it')
     ap.add_argument('--save-at-start', metavar='NAME', help='same, right after the new game or the load (before turn 0)')
     ap.add_argument('--dlc-exclude', default=DEFAULT_DLC_EXCLUDE,
                     help='new games: comma-separated DLC GUIDs left out of the save header DLC list (default: '
@@ -212,8 +295,10 @@ def main():
     ap.add_argument('--save-mods', choices=['descriptor', 'none'], default='descriptor' if REL else 'none',
                     help="new games: the mod list of the --save-out / --save-at-start saves' header. descriptor (the "
                          "default, issue 0303): the release descriptor's mods with their versions (5.4.8: CP v151, VP "
-                         "v17), written by the server; none: an empty list. A native load keeps its header's list. "
-                         "Without a descriptor the default is none")
+                         "v17), written by the server (save_mod lines; a server built before ticket 5709 ignores them "
+                         "and its empty list is filled after the run when server/tools/civ5save.py is present, exit "
+                         f"{SAVE_MODS_RC} when a header cannot be read); none: an empty list. A native load keeps its "
+                         "header's list. Without a descriptor the default is none")
     ap.add_argument('--fail-on-unserved', action='store_true',
                     help='exit 3 when the DLL called an engine method the server does not serve (a generated stub) that '
                          'is not on --unserved-allow (issue 9007)')
@@ -238,13 +323,22 @@ def main():
                     help="the patch's options file (VP64Options.ini format, docs/OPTIONS.md) written to server.cfg as "
                          'options_file= (one-off 9042); without it every option is at its default. The server only '
                          'reads it; a missing file means defaults')
+    ap.add_argument('--options-live-test', metavar='TURN:KEY=VALUE[,...]',
+                    help='TEST ONLY, direct mode (ticket 5668): server.cfg options_live_test=; at that game turn the server '
+                         'makes the next revision of the options with these values as a message, which the DLL\'s thread '
+                         'takes at its next safe point (server.log "options: live: revision N in force on the DLL\'s thread")')
     ap.add_argument('--quietlock-override', metavar='"WHO: WHY"',
                     help='start although another team holds the quiet-machine lock (emergencies only, '
                          'logged; COMMON rule 16)')
     a = ap.parse_args()
+    if a.load and inside(a.load, a.run):   # ticket 5710: it was deleted before it could be read
+        ap.error(f'--load {a.load} lies inside --run {a.run}, which is emptied at every start; use another run folder')
     if a.autosave_dir:
         if a.remote_config:
             ap.error('--autosave-dir applies to direct runs only')
+        if inside(a.autosave_dir, a.run):   # ticket 5711: a restart would delete the checkpoints
+            ap.error(f'--autosave-dir {a.autosave_dir} lies inside --run {a.run}, which is emptied at every start; '
+                     'use a folder outside it')
         if a.autosave_prefix is not None and (not a.autosave_prefix or any(c in a.autosave_prefix for c in '\\/:*?"<>|\r\n')):
             ap.error('--autosave-prefix must be a filename prefix')
         if a.autosave_interval is not None and a.autosave_interval < 0:
@@ -268,6 +362,12 @@ def main():
                                         floor_gb=getattr(_launch_gate, 'SERVER_MIN_FREE_COMMIT_GB', 2.0))  # 7007
     # Issue 9008: a strictness flag of the other mode was ignored silently (the proof harness passed --fail-on-unserved
     # to --remote-config, so the server ran with fail_on_unexpected=0). Refuse it instead.
+    if a.save_continuable and a.remote_config:
+        ap.error('--save-continuable applies to direct runs only')
+    if a.save_continuable and a.idle_updates:
+        ap.error('--save-continuable saves the last turn as it begins: no --idle-updates with it')
+    if a.idle_updates is None:
+        a.idle_updates = 0 if a.save_continuable else 10
     if a.remote_config and (a.start_paused or a.managed_shutdown or a.turn_timeout_seconds is not None):
         ap.error('managed play and turn timeouts apply to direct runs only')
     if a.turn_timeout_seconds is not None and (a.turn_timeout_seconds < 0 or a.max_updates is not None):
@@ -291,9 +391,8 @@ def main():
     if REL is None and a.save_mods == 'descriptor':
         ap.error(f'--save-mods descriptor needs a release descriptor (set {descriptor.ENV_TAG} to a descriptor file); '
                  'use --save-mods none')
-    civ5save_py = Path(__file__).resolve().parent / 'tools' / 'civ5save.py'
-    if not civ5save_py.is_file() and not a.remote_config and a.load_python:
-        ap.error(f'{civ5save_py} not found: --load-python needs it')
+    if not CIV5SAVE_PY.is_file() and not a.remote_config and a.load_python:
+        ap.error(f'{CIV5SAVE_PY} not found: --load-python needs it')
     if a.remote_config:
         write_remote_config(a)
         return
@@ -340,6 +439,8 @@ def main():
                 'lua_dll': str(b / 'lua51_x64.dll'), 'db_dll': str(b / 'CvGameDatabase_x64.dll'), 'db': str(db),
                 'loc_dll': str(b / 'CvLocalization_x64.dll'), 'loc_db': str(loc_db) if loc_db else '',
                 'turns': a.turns, 'idle_updates': a.idle_updates, 'dll_logs': int(a.dll_logs)})
+    if a.save_continuable:
+        cfg['save_continuable'] = 1
     if a.start_paused:
         cfg['start_paused'] = 1
     if a.managed_shutdown:
@@ -360,6 +461,8 @@ def main():
         cfg['autosave_victory'] = int(not a.no_autosave_victory)
     if a.options:
         cfg['options_file'] = str(a.options.resolve())
+    if a.options_live_test:
+        cfg['options_live_test'] = a.options_live_test   # ticket 5668 (TEST ONLY)
     lines = [f'# written by server/run_server.py from {a.spec}', f'# database {a.db} sha256 {sha256(a.db)}']
     if loc_db:
         lines.append(f'# localization database {a.loc_db} sha256 {sha256(loc_db)}')
@@ -400,6 +503,9 @@ def main():
     over = game_over_line(run / 'server-report.txt')
     if over:  # bug 0094: a finished game is an end, not a failure
         print(f'run_server: {over} (before the target turn {a.turns}; not a failure)')
+    if a.save_out and not a.save_continuable and played_to_target(run / 'server-report.txt'):   # ticket 5914
+        print(f'run_server: note: a game played on from {a.save_out}.Civ5Save may part from the uninterrupted one (the '
+              'autoplay had ended when it was made); to play a save on, make it with --save-continuable')
     unserved = read_unserved(run / 'server-report.txt')
     if not a.unserved_allow.is_file() and a.unserved_allow == UNSERVED_ALLOW_DEFAULT:
         # Ticket 0855: the exported tree has no server/unserved-allowlist.txt ([unclear] in tools/export/allowlist.txt)
@@ -417,6 +523,22 @@ def main():
         print('run_server: FAILED (--fail-on-unserved): the DLL called engine methods the server does not serve and '
               'the allow-list does not cover')
         rc = 3
+    if not a.load and a.save_mods == 'descriptor' and CIV5SAVE_PY.is_file():
+        # Ticket 5709: a server built before 5709 left the list empty; fill it (see SAVE_MODS_RC). 'same' is the usual.
+        mods = descriptor_mods()
+        for name in (a.save_at_start, a.save_out):
+            save = run / f'{name}.Civ5Save' if name else None
+            if not save or not save.is_file():
+                continue
+            try:
+                how = set_save_mods(save, mods)
+            except ValueError as e:
+                print(f'run_server: FAILED: {e}; the save keeps the server\'s header')
+                rc = rc or SAVE_MODS_RC
+                continue
+            names = ', '.join(f'{m[2]} v{m[1]}' for m in (mods if how != 'kept' else header_mods(save.read_bytes())[0]))
+            note = ' after the run: this server ignores save_mod (built before 5709)' if how == 'set' else ''
+            print(f'run_server: {save.name} header mods: {how}{note} ({names})')
     sys.exit(rc)
 
 
@@ -464,6 +586,14 @@ def write_remote_config(a):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
     print(f'run_server: remote-mode config written to {path} (run folder {run}); server_exe={server_exe(b)}')
+
+
+def played_to_target(report: Path) -> bool:
+    """Ticket 5914: the run played at least one turn and ended at its target, so its autoplay had run out."""
+    if not report.exists():
+        return False
+    m = re.search(r'^result: passed; turns (\d+) -> (\d+)', report.read_text(encoding='utf-8', errors='replace'), re.M)
+    return bool(m) and int(m.group(1)) < int(m.group(2))
 
 
 def game_over_line(report: Path):

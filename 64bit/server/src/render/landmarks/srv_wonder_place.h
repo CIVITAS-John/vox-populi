@@ -55,6 +55,43 @@ inline void PlotCentre(int x, int y, uint32_t w, uint32_t h, float& wx, float& w
 	wx = kPlotPitch * (float)x + 32.0f * (float)(y & 1) + 32.0f - 32.0f * (float)w;
 	wy = kRowScale * (kPlotPitch * (float)y - 32.0f * (float)h);
 }
+// Ticket 5887: the plot whose hexagon holds the world point (wx, wy): the nearest plot centre, the hexagons being regular in
+// the world frame, among the centres of the whole hex lattice (those off the map too, so that a point beyond an edge plot's
+// hexagon is not given to it); x by the map's width when wrapX. -1 off the map.
+inline int32_t PlotAtWorld(float wx, float wy, uint32_t w, uint32_t h, bool wrapX)
+{
+	if(!w || !h || !std::isfinite(wx) || !std::isfinite(wy) || std::fabs(wx) > 1e7f || std::fabs(wy) > 1e7f)
+		return -1;
+	const int y0 = (int)std::floor((wy / kRowScale + 32.0f * (float)h) / kPlotPitch + 0.5f);
+	int bx = 0, by = 0;
+	bool have = false;
+	float bd = 0;
+	for(int y = y0 - 1; y <= y0 + 1; ++y)
+	{
+		const int x0 = (int)std::floor((wx - 32.0f * (float)(y & 1) - 32.0f + 32.0f * (float)w) / kPlotPitch + 0.5f);
+		for(int x = x0 - 1; x <= x0 + 1; ++x)
+		{
+			// the lattice centre of column x, row y (on the map or not; a wrap copy lies a period from its plot's own centre)
+			const float cx = kPlotPitch * (float)x + 32.0f * (float)(y & 1) + 32.0f - 32.0f * (float)w;
+			const float cy = kRowScale * (kPlotPitch * (float)y - 32.0f * (float)h);
+			const float d = (wx - cx) * (wx - cx) + (wy - cy) * (wy - cy);
+			if(!have || d < bd)
+			{
+				have = true;
+				bd = d;
+				bx = x;
+				by = y;
+			}
+		}
+	}
+	if(!have || by < 0 || (uint32_t)by >= h)
+		return -1;
+	if(wrapX)
+		bx = ((bx % (int)w) + (int)w) % (int)w;
+	else if(bx < 0 || (uint32_t)bx >= w)
+		return -1;
+	return (int32_t)((uint32_t)by * w + (uint32_t)bx);
+}
 // The world point of corner k of ring `ring` (1 or 2) around the plot (x, y); the plot's centre for any other ring or k.
 inline void CornerPoint(int x, int y, int ring, int k, uint32_t w, uint32_t h, float& wx, float& wy)
 {
@@ -107,6 +144,8 @@ struct Cell
 	int8_t feature = -1;     // FeatureTypes (Features.ID); -1 none
 	int8_t owner = -1;       // PlayerTypes; -1 none
 	uint8_t flags = 0;       // PlotRecord::flags (bit 3 natural wonder)
+	int8_t route = -1;       // ticket 5887: RouteTypes; -1 none (the clearing's plot rule, 4934's)
+	int16_t improvement = -1;   // ticket 5887: ImprovementTypes; -1 none
 };
 struct City
 {
@@ -204,6 +243,36 @@ private:
 	bool locate(int displayPosition, const float rows[16], Key& k, int& city, int& ring);
 	void checkLoad();
 	PlaceCounters m_c;
+};
+
+// ---- ticket 5885 (5878's design A, the decals; wonder-placement.md 7.10.12): the moves the scene's decal stage follows ----
+// One moved wonder as the model layer publishes it after a tap: one entry per (file, stock origin), taken from the session's
+// shadow jobs (srv_wonder_shadow.h ShadowJobs, 5547's lifetime rule), so a wonder the server does not draw, or one the game
+// took away, has none. World units (the EXE's frame: x east, y north); the scene turns them into the decal frame.
+struct WonderMove
+{
+	uint32_t file = 0;
+	float stock[2] = {0, 0};             // the EXE's origin (x, y); a wrap copy's x may lie outside the map
+	float moved[2] = {0, 0};             // the placer's origin
+	int32_t cityX = -1, cityY = -1;      // the city's plot (the log)
+	std::vector<std::string> ground;     // the file's painted-ground albedo names (lower case, bare, no extension)
+	// ticket 5887 (the clearing): the file's tree-cut triangles (its LandmarkShader_Stencil meshes) in world x, y, six floats
+	// per triangle, put through the stock rows and through the moved rows; empty while the file's stencil is not read yet or
+	// the file has none (srv_wonder_cut.h)
+	std::vector<float> cutStock, cutMoved;
+	bool operator==(const WonderMove& o) const
+	{
+		return file == o.file && stock[0] == o.stock[0] && stock[1] == o.stock[1] && moved[0] == o.moved[0] &&
+		       moved[1] == o.moved[1] && cityX == o.cityX && cityY == o.cityY && ground == o.ground && cutStock == o.cutStock &&
+		       cutMoved == o.cutMoved;
+	}
+};
+// A snapshot (immutable once published). version moves on with every change of the list; 0 = none was ever published.
+struct WonderMoves
+{
+	uint64_t version = 0;
+	uint32_t loadSeq = 0;
+	std::vector<WonderMove> moves;
 };
 
 }  // namespace srvwonders

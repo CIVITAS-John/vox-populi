@@ -62,6 +62,29 @@ puts your file back as it was before the install. The text option `[Shell] Windo
 [VP64] in the window title": unticked, the installer writes `WindowTitlePrefix = ""`; ticked, the prefix you have (your
 own text, if your file sets one, else the default) stays.
 
+Three buttons above the list set many options at once: the presets of the next section, the same ones the game's menu has.
+A click changes the page only; the page then says which preset was applied and how many options it changed, and you can still
+change single options. Your file is written when you install.
+
+## The presets
+
+They are in the installer (above) and in the game's options menu, with the same names and the same values.
+
+The game's Esc menu has the entry "VP64 options", between "Options" and "Retire". The row of buttons at the top of that
+screen sets many options at once. Before anything is changed the screen says how many options a preset changes, and how
+many of those act at once, from the next load, or from the next start of the game. Your own values of these options are
+replaced; an option a preset does not name keeps your value.
+
+| Preset | What it is |
+|---|---|
+| Vern's Recommended | The options Vern plays with: the visual additions with Vern's picks (the roads in the Tidy layout, `RoadLayout` 1), and everything the patch can draw and speed up by now |
+| Fixes Only | Looks and plays like the base game, with the patch's fixes and speedups. The visual additions are switched off; your picks among them are kept for when you switch them on again |
+| Low Spec Mode | Fixes Only with a smaller load: `BakedTileCameraRadius` 0 (gray tiles can show for a moment when the camera moves far), `ServerCities`, `ServerLandmarks` and `ModelStore` 0, `RenderFrameJobs` 0, `MaxFrameRate` 60, `PackTerrain` 1, `LeaderScenesKept` 1 |
+
+A preset is not the same as the values the patch is shipped with: the button "All options back to the shipped values"
+gives you those. No preset changes what depends on your computer or on the installer: `ServerRenderer`,
+`ModelCaptureStaging`, `ProtonDescriptorHeapOff`, `GuardsWhenOff`, `KeepRuns`, `SyncCheck` and `WindowTitlePrefix`.
+
 ## The options
 
 ### [Renderer] BakedTileCameraRadius
@@ -159,6 +182,11 @@ compositor (see `ServerRenderer`), this option does nothing: the game draws the 
 A file without a `ServerUnits` line (for example one kept from an older version, or with the line commented out) takes
 the default `1`.
 
+A change made while a game runs takes effect in that game. Switched on, the game draws the units until the server is ready,
+which can take some seconds. Switched off, the change waits for a moment without a fight. If the server finds that it
+cannot draw the units (for example because a picture file is damaged), the change is refused: the game goes on drawing
+them, the patch sets the line back to `0` and writes an error report.
+
 Default line, as the patch writes it: `ServerUnits = 1`.
 
 ### [Renderer] ServerCombat
@@ -173,6 +201,9 @@ sound or wait wrong, set it to `0` and say so in your bug report.
 | `0` | Off. The game times the fights and plays their sounds and effects itself, as without this option; the units are still drawn by the server. No error report: the patch's log (`vpproxy.log`) says so in one line that starts with `shell: [Renderer] ServerCombat = 0`. |
 
 It does nothing while `ServerUnits` is `0`.
+
+A change made while a game runs takes effect at the next moment without a fight. Sounds and effects of a fight that has
+just ended may be cut off when you switch it off.
 
 Default line, as the patch writes it: `ServerCombat = 1`.
 
@@ -189,6 +220,9 @@ siege unit on its target), instead of the game. Experimental: leave it at `0` un
 It works only together with `ServerRenderer = 1`. With `ServerRenderer = 0`, or when the patch cannot use its
 compositor (see `ServerRenderer`), this option does nothing: the game draws the arc, and the patch's log
 (`vpproxy.log`) says why in one line that starts with `shell: [Renderer] ServerArc = 1`.
+
+If the server cannot draw the arc (it is not ready some seconds after the start, or it stops drawing it later), the
+game draws the arc itself again, and the log says so in one line marked `LOUD`.
 
 Default line, as the patch writes it: `ServerArc = 0`.
 
@@ -207,6 +241,9 @@ It works only together with `ServerRenderer = 1`. With `ServerRenderer = 0`, or 
 compositor (see `ServerRenderer`), this option does nothing: the game draws the markers, and the patch's log
 (`vpproxy.log`) says why in one line that starts with `shell: [Renderer] ServerPath = 1`.
 
+If the server cannot draw the markers (it is not ready some seconds after the start, or it stops drawing them later),
+the game draws the markers itself again, and the log says so in one line marked `LOUD`.
+
 Default line, as the patch writes it: `ServerPath = 0`.
 
 ### [Renderer] ServerFarmFields
@@ -222,6 +259,9 @@ tracks between them, instead of the game. With `1` the game's own farm-field lay
 It works only together with `ServerRenderer = 1`. With `ServerRenderer = 0`, or when the patch cannot use its
 compositor (see `ServerRenderer`), this option does nothing: the game lays out the fields, and the patch's log
 (`vpproxy.log`) says why in one line that starts with `shell: [Renderer] ServerFarmFields = 1`.
+
+A change made while a game runs does not touch that game's farms: it takes effect from the next game you start or
+load, with no restart of Civilization V needed. The patch's log says so when it reads the change, and again when the change takes effect.
 
 Default line, as the patch writes it: `ServerFarmFields = 0`.
 
@@ -305,6 +345,26 @@ server's log says which way it is in one line that starts with `models: the mode
 server's `server.cfg`, `render_models_store=0` or `=1`, overrides this option.
 
 Default line, as the patch writes it: `ModelStore = 1`.
+
+### [Renderer] TerrainFactor2Grid
+
+How the patch's 64-bit server draws the terrain's surface at the usual level of detail (ticket 5701, from ticket 5677;
+the idea is CIVITAS-John's, VP64 issue #102). The game draws the terrain with the graphics card's tessellation stages.
+At the usual tessellation factor 2 those stages always make the same small pattern of points, so the server can draw
+exactly those points as one plain grid of triangles through a vertex shader of its own, and leave the tessellation
+stages out.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default). The terrain is drawn with the tessellation stages, as the game draws it. |
+| `1` | On. At tessellation factor 2 the terrain's main passes are drawn as the plain grid. Other factors (the closest zoom levels and `BicubicTerrainTessSubdiv` values other than 2) and the overlay pass keep the tessellation stages. The picture is the same: checked pixel for pixel on three NVIDIA cards and on Windows' software renderer. On those cards the terrain took 1 to 6 % less time on the graphics card at the usual zoom and 7 to 30 % less zoomed in; under Wine on a Mac, where tessellation is slow, the gain may be larger. |
+
+It does something only together with `ServerRenderer = 1`. The first grid drawing makes its shader once, about 40 to 80 ms;
+the server does that once before the first picture after a load, and at once when the option is switched on in a
+running game. The server's log says which way it is in lines that start with `terrain: factor-2 grid`. A test
+setting in the server's `server.cfg`, `render_factor2_grid=0` or `=1`, overrides this option.
+
+Default line, as the patch writes it: `TerrainFactor2Grid = 0`.
 
 ### [Performance] AiUpdateTickMs
 
@@ -540,7 +600,141 @@ search for the save file runs beside the load and reads your `Saves` and `Modded
 
 The idea comes from YANYVDU's 64-bit build of their own DLL (fork issue #47). (Ticket 5252, 2026-12-05; the default 1 is the owner's decision D385.)
 
+A change made while a game runs takes effect at the next load, with no restart of Civilization V needed. A load that is
+already running goes on as it began.
+
 Default line, as the patch writes it: `SaveStreamReadAhead = 1`.
+
+### [Performance] LeanLuaCrossing
+
+With the patch, every call that the game's scripts (the interface, mods and map scripts) make into the game's rules goes
+to the patch's 64-bit server and back, in a general form that can carry any value. Most of these calls carry only a few
+numbers, true/false values or one game object (a plot, a unit, a city, a player). With this option such a call goes in a
+short fixed form instead, which both sides read and write with less work. A call with anything else (a text, a table,
+more than four values) still goes in the general form. The answers are the same either way; only the time each call
+takes changes.
+
+| Value | Meaning |
+|---|---|
+| `1` | On: the short form for every call that fits it. |
+| `0` | Off (the default): every call in the general form, as in earlier versions of the patch. |
+
+The patch's counters (`vpproxy-calls.tsv`) count the short calls in their own row, `rt:LuaCallLean`. (Ticket 5605,
+2026-12-15, VP64 issue #90; the default stays 0 until the measurements and the checks of the ticket have passed.)
+
+Default line, as the patch writes it: `LeanLuaCrossing = 0`.
+
+### [Performance] SaveWriteBlocks
+
+Experimental. The game writes each number of a save by itself, millions of them. With this option it writes runs of numbers
+in one piece. The save files are byte for byte the same. Writing a save takes about 5 % less time (measured on a huge map at
+turn 350 without a game window, about 0.03 of 0.57 seconds); the turns themselves are not shorter.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): saves are written number by number, as before. |
+| `1` | On, from the next start of the game. |
+
+Only a game in single player uses it; a network or hot seat game runs as before. The server's log
+(`server.log`) has a line that starts with `dll keys` and says whether the option was asked for.
+
+Adapted from OberjarlMagnus's build "VP64 Multithreaded AI" (v0.1.0-beta); the version here is this patch's own work and
+responsibility. (Tickets 5640, 5758 and 5645, 2026-12-23; the
+default is the owner's decision.)
+
+For tests: the environment variable `VP64_SAVE_WRITE_BLOCKS`, when it is set, wins over this option.
+
+Default line, as the patch writes it: `SaveWriteBlocks = 0`.
+
+### [Performance] BackgroundAutosave
+
+Experimental. After each turn the game writes an autosave and waits while it is compressed. With this option it writes the
+save uncompressed, goes on, and the patch compresses the file in the background. The finished file is the same as the one the
+game writes. With `AutosaveBufferReuse` also on, that autosave held the game up 0.26 seconds less (0.54 to 0.28, measured on
+one PC on a large map at turn 200).
+
+If your drive writes a save more slowly than this option saves time, the patch notices it after one autosave, goes back to the game's normal way until you restart, and says so in its log.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): the game waits until the autosave is compressed. |
+| `1` | On, from the next start of the game. |
+
+For a moment the newest autosave is a larger file (about 30 MB on a huge map); it can be loaded at any time. Only a game in single player uses it; a network or hot seat game runs as before.
+
+Adapted from OberjarlMagnus's build "VP64 Multithreaded AI" (v0.1.0-beta); the version here is this patch's own work and
+responsibility. (Tickets 5641, 5765 and 5645, 2026-12-23; the
+default is the owner's decision.)
+
+For tests: the environment variable `VP64_BACKGROUND_AUTOSAVE`, when it is set, wins over this option.
+
+Default line, as the patch writes it: `BackgroundAutosave = 0`.
+
+### [Performance] AutosaveBufferReuse
+
+Experimental. The patch's 64-bit server collects each part of the autosave after a turn in memory before it hands it to the
+game. With this option it keeps one piece of memory for that (at most 64 MB) instead of asking for new memory for every part.
+The save files are the same. Its time was measured only together with `BackgroundAutosave` (see there), not alone.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): new memory for every part. |
+| `1` | On, from the next start of the game. |
+
+Only a game in single player uses it; a network or hot seat game runs as before.
+
+Adapted from OberjarlMagnus's build "VP64 Multithreaded AI" (v0.1.0-beta); the version here is this patch's own work and
+responsibility. (Tickets 5641 and 5645, 2026-12-23; the
+default is the owner's decision.)
+
+For tests: the environment variable `VP64_AUTOSAVE_BUFFER_REUSE`, when it is set, wins over this option.
+
+Default line, as the patch writes it: `AutosaveBufferReuse = 0`.
+
+### [Performance] EndTurnQuickTick
+
+Experimental. When you press End Turn, the game looks only ten times a second whether the turn can end. With this option it
+looks again on its next picture, for at most 0.35 seconds. The wait between End Turn and the other players' moves was 0.14 to
+0.17 seconds shorter (measured on one PC on a huge map, where it was 1.2 to 1.5 seconds). A shorter whole turn was not shown.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): the game's own pace after End Turn. |
+| `1` | On, from the next End Turn. |
+
+In that short time your own units' moves may look faster. The option does nothing while `AiUpdateTickMs = -1`.
+Only a game in single player uses it; a network or hot seat game runs as before.
+
+Adapted from OberjarlMagnus's build "VP64 Multithreaded AI" (v0.1.0-beta); the version here is this patch's own work and
+responsibility. (Tickets 5642, 5793 and 5645, 2026-12-23; the
+default is the owner's decision.)
+
+For tests: the environment variable `VP64_END_TURN_QUICK_TICK`, when it is set, wins over this option.
+
+Default line, as the patch writes it: `EndTurnQuickTick = 0`.
+
+### [Performance] BakeFreshFirst
+
+Experimental. After a load the patch's 64-bit server paints the map's terrain piece by piece. With this option it paints the
+land that has no picture yet first, and renews pieces it has already painted afterwards. The last piece of land got its first
+picture 9.5 seconds sooner (26.2 instead of 35.6 seconds, measured on one PC on a huge map). The work as a whole is not
+shorter, and a piece in view may show an older picture a little longer.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): the order as before, from the camera outward. |
+| `1` | On, from the next start of the game. |
+
+The animals on a pasture may stand differently. The option needs `ServerRenderer = 1` and acts only with
+`BakedTileCameraRadius = -1` (the whole map kept ready, the default). Each player of a network game may choose.
+
+Adapted from OberjarlMagnus's build "VP64 Multithreaded AI" (v0.1.0-beta); the version here is this patch's own work and
+responsibility. (Tickets 5643 and 5645, 2026-12-23; the
+default is the owner's decision.)
+
+For tests: the environment variable `C5_RENDER_BAKE_FRESH_FIRST`, when it is set, wins over this option, and `render_bake_fresh_first` in `server.cfg` wins over both.
+
+Default line, as the patch writes it: `BakeFreshFirst = 0`.
 
 ### [Memory] FreeTerrainReserve
 
@@ -564,6 +758,48 @@ the 64-bit patch only the patch's part inside the game can do it. (Ticket 5297, 
 decision.)
 
 Default line, as the patch writes it: `FreeTerrainReserve = 0`.
+
+### [Memory] PackTerrain
+
+The game stores the height and the ground of the map in small square blocks, and after it has built a map every block has
+its own memory, also where a whole block holds one value (open sea, flat land). With this option the patch stores those
+blocks in a short form that the game itself knows, once, right after the map is built, and the game's 32-bit process keeps
+more room. The map and the game are the same either way. Roads, marshes and terrain that changes during play work as
+before. On a game version the patch does not know, it leaves the memory as it is.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): every block keeps its own memory, as before. |
+| `1` | On: blocks that hold one value are stored in the short form after each map is built. |
+
+A change counts from the next game or load. The patch's log (`vpproxy.log`) has one line `terrainpack: packed: ...` per map.
+When very much of the terrain changes during one game, a further change may appear only after the next load (a `LOUD` line in
+the render log says so).
+
+The idea comes from upstream Vox Populi pull request #13810 by JohnsterID, as for `FreeTerrainReserve` above. (Ticket 5780,
+2026-12-18; the default is the owner's decision.)
+
+Default line, as the patch writes it: `PackTerrain = 0`.
+
+### [Memory] LeaderScenesKept
+
+With every game, the game loads the 3D scenes of the AI leaders (up to 21 of them) and keeps all of them in its 32-bit
+process until you leave the game: about 150 MB, also for leaders you never meet. With this option it keeps only the ones you
+saw last. When the screen of another leader opens, the game reads that scene from the disk again: about 0.15 seconds on a
+fast disk, longer on a slow one. The leaders look the same, and the game's rules and saves do not change.
+
+| Value | Meaning |
+|---|---|
+| `0` | Automatic (the default): 1 on Linux and Mac (Wine or Proton), where the game has less room; on Windows all scenes, as the game does it. |
+| `-1` | All scenes stay in memory, as the game does it. |
+| `1` to `42` | At most this many stay in memory, for example `1` (the most memory saved) or `4` (the leaders you talk to in turn stay ready, for about 23 MB more). |
+
+The game has a setting of its own for this, `MaxResidentScenes` in `GraphicsSettingsDX11.ini`. If you have set a number there,
+the patch leaves it alone, and it never changes that file. A change here counts from the next game or load. The patch's log
+(`vpproxy.log`) has a line that starts with `sceneskept:`. On a game version the patch does not know, the game keeps all
+scenes as before. (Ticket 5822, 2026-12-19.)
+
+Default line, as the patch writes it: `LeaderScenesKept = 0`.
 
 ### [Proxy] GuardsWhenOff
 
@@ -652,7 +888,7 @@ Games\Sid Meier's Civilization 5\Logs`), in two places, and each keeps this many
   after each change of mods in the same session). Each holds the logs of the proxy, the server and its renderer: about
   33 MB an hour of play. When a new one is made, the oldest go.
 - **The compositor's older logs**, `Logs\shell_composite.<date>-<time>.log`: at every start of the game the previous
-  `shell_composite.log` is kept under its date (about 25 MB an hour of play). The oldest go at the next start.
+  `shell_composite.log` is kept under its date (about 2 to 3 MB an hour of play). The oldest go at the next start.
 
 | Value | Meaning |
 |---|---|
@@ -666,7 +902,7 @@ is ever deleted: not your saves, not this file, not the error reports (`VP64\rep
 
 Always on, without an option: the frame-pacing lines of the compositor, the server's render-pass statistics and the
 proxy's call counters. They are the patch's base cost: the first two under 0.01 % of a frame's
-processor time, the counters under about 0.02 % of a turn, and together about 5.3 MB an hour of the logs above. The error report and the patch's developers need them to find
+processor time, the counters under about 0.02 % of a turn, and together about 4.4 MB an hour of the logs above. The error report and the patch's developers need them to find
 the cause of a stutter or a crash; switching them off would save no measurable time.
 
 Default line, as the patch writes it: `KeepRuns = 10`.
@@ -698,6 +934,33 @@ with `2`, the cards it found and how long that took.
 (Ticket 5260, 2026-12-05; value 2: ticket 5270, 2026-12-07; the cause: research notes, known crash causes, K60.)
 
 Default line, as the patch writes it: `ProtonDescriptorHeapOff = 1`.
+
+### [Multiplayer] SyncCheck
+
+For testing in multiplayer games. Vox Populi has its own checks for whether the games of all players still agree. With the
+patch they do not run unless this option switches them on. When a check finds a difference, a chat line tells everyone,
+and the values in question are taken from the player they belong to, or from the host for computer players. After such a
+repair the games may still differ in other values. The checks do not cover everything; gold, for example, is not among the
+values they compare.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): no checks, as before. |
+| `1` | On, from the next start of the game. |
+
+Every player needs the same VP64 build and this option on; otherwise the game runs without the checks, as before. The
+patch finds this out by itself: the checks begin when all players' games have told each other that they run the same
+build with the option on, and `server.log` has a line about it that starts with `remote: multiplayer: peer check:`. A
+player without the patch is no better off with this option: such a game is ended with a message, as without it.
+Set the option the same on every PC before the game: a player who joins a running game with it off may, in rare cases, get
+that message too.
+
+The option does nothing in single player. (Tickets 5438 to 5440 and 6046, 2026-12-23; the default is the owner's
+decision.)
+
+For tests: a line `mp_sync_send` in `server.cfg`, when there is one, wins over this option.
+
+Default line, as the patch writes it: `SyncCheck = 0`.
 
 ### [Shell] WindowTitlePrefix
 
@@ -855,11 +1118,14 @@ Default: `GarrisonVisible = 0` (not written into the file; add the line to set i
 
 A visual addition: ships in a city are drawn moored on the city's water side. The game draws no figure of a ship that
 is in a city (only its flag beside the city's banner); with this addition the patch's server draws each such ship at
-the edge of the city's tile where the water begins, several ships in a row along the shore. The value chooses how they
+the edge of the city's tile where the water begins, each at a place of its own (since 2026-12-23; before that in a row). The value chooses how they
 lie (the maintainer's choice of 2026-11-24, value 1 changed on 2026-12-05): `1` is look (a), the bow to the city at the
 ship's own size (the size of its unit art, a mod's scale change included; before 2026-12-05 it was look (d), a little
-smaller), several ships side by side; `2` is look (b), alongside the shore, several ships end to end (where a row of them does not fit, each
-ship lies on its own at the nearest water). A ship on a fort, citadel or feitoria used as a canal is drawn the same way
+smaller), each ship at a corner of the city's tile, on the line between two neighbouring tiles; `2` is look (b), alongside
+the shore, each ship at an edge of the city's tile. A place with land on one side is moved a little into the water, and a
+ship that finds no such place lies at the nearest water. A ship keeps its place while it stays in the city: another ship
+that enters or leaves does not move it (after loading a game the places are given anew). With value 1 a ship between two water tiles stays clear
+of a ship on the next tile unless the ships are very long (carriers); beside land, and with value 2, two ships can still touch. A ship on a fort, citadel or feitoria used as a canal is drawn the same way
 (the game draws it on land inside the walls). A foreign city's ships are drawn only where you see that city now. While a
 ship is in a fight it is left as the game shows it. A ship leaving the city sails off from where it lies moored, and a
 ship coming in sails to its mooring, with no jump to the city's centre. A ship with no water near its tile (none within about one and a half tiles) is left as the game shows it.
@@ -872,8 +1138,8 @@ and the ship's flag stays at its tile.
 | Value | Meaning |
 |---|---|
 | `0` | Off (the default): no ship figure in a city, as in the game. |
-| `1` | Look (a): bow to the city, at the game's size, several ships side by side; when `EnableVisualAdditions = 1` as well. |
-| `2` | Look (b): alongside the shore, at the game's size, several ships end to end; when `EnableVisualAdditions = 1` as well. |
+| `1` | Look (a): bow to the city, at the game's size, each ship at its own corner of the city's tile; when `EnableVisualAdditions = 1` as well. |
+| `2` | Look (b): alongside the shore, at the game's size, each ship at its own edge of the city's tile; when `EnableVisualAdditions = 1` as well. |
 
 Default line, as the patch writes it: `ShipsMoored = 0`.
 
@@ -1018,6 +1284,55 @@ either way. It is read only while the patch's server draws the world (`ServerRen
 
 Default line, as the patch writes it: `FixFieldsOverRoads = 1`.
 
+### [Extras] FixWallBuffers
+
+A fix for city walls that disappear after many loads. The game keeps the 3D walls of every city in the graphics card's
+memory and has a fixed number of places for such things. When a game ends (you load another save, or go back to the main
+menu) it forgets to give the places of the walls back. On a large late map with about 250 walled cities all places are
+used up after about 16 loads without starting the game again; from then on walls and other things are missing or drawn
+wrong. With this fix the patch has the game give the walls back at the end of each game, by the game's own function for
+it. Cities that were razed during a game are not covered (one place each, which does not matter in practice).
+
+Only the picture and the graphics memory are concerned; the game's rules and saves do not change. The patch's log
+(`vpproxy.log`) has one `wall buffers:` line for each game that ends. A change counts from the next load.
+
+| Value | Meaning |
+|---|---|
+| `1` | On (the default), when `EnableBugfixes = 1` as well (its default): the walls are given back at the end of each game. |
+| `0` | Off: as the game. |
+
+The key is new after 0.1b9h3. A file from 0.1b9h3 or earlier does not name it, so after an update it takes the
+default `1`; a file that says `FixWallBuffers = 0` keeps `0` (a line starting with `;` is a comment and counts as
+no line). The installer's options page shows the box ticked unless your file says `0`.
+
+(Ticket 5872, 2026-12-20; the cause: research notes, renderer handle pools. On by default: ticket 5899, 2026-12-21.)
+
+Default line, as the patch writes it: `FixWallBuffers = 1`.
+
+### [Extras] FixMusicKeptSound
+
+A fix for the music going quiet after you declare war in another leader's screen. While a leader speaks, the game pauses
+the song that was playing and keeps its name, to go on with it after the screen. When the war is declared from inside the
+screen, the game never goes back to that song, lets it go, but keeps its name. A later song can then be given the same
+place and the game ends it at once, thinking it ends the old one: 20 seconds without music, often more than once. With
+this fix the patch has the game forget the old name as soon as the game can no longer go back to that song.
+
+Only the music is concerned; the game's rules and saves do not change. The patch's log (`vpproxy.log`) has one `music
+kept sound:` line at the first music poll of a game start and one for each kept song let go (by the fix or by the game itself). A change counts at once.
+
+| Value | Meaning |
+|---|---|
+| `1` | On (the default), when `EnableBugfixes = 1` as well (its default): the game forgets a song it has let go. |
+| `0` | Off: as the game. |
+
+The key is new after 0.1b9h3. A file from 0.1b9h3 or earlier does not name it, so after an update it takes the
+default `1`; a file that says `FixMusicKeptSound = 0` keeps `0` (a line starting with `;` is a comment and counts as
+no line). The installer's options page shows the box ticked unless your file says `0`.
+
+(Ticket 5874, 2026-12-20; the cause: research notes, the EXE's audio, 15.8.9. On by default: ticket 5905, 2026-12-21.)
+
+Default line, as the patch writes it: `FixMusicKeptSound = 1`.
+
 ### [Extras] AirInterceptPatrol
 
 A visual addition: your and your team's aircraft on intercept duty are drawn flying a slow holding ring round their base
@@ -1103,8 +1418,11 @@ does not change while you play, so a wonder never jumps. Wonders inside the city
 Great Lighthouse, Sydney Opera House) never move; neither do Machu Picchu, Neuschwanstein and the Great Wall. Where no land spot is free,
 the wonder stays where the game puts it.
 
-Display only: the game's rules and saves are not touched. The game itself still clears its trees and city buildings at
-its own spot, so a moved wonder can leave a small clearing where the game would have put it.
+Display only: the game's rules and saves are not touched. The ground a wonder brings with it (Stonehenge's rings, the Red
+Fort's yard and paths) moves with the wonder, and so does its clearing in the woods: the trees are cleared under the moved
+wonder and stand again where the game would have put it. Two exceptions: on a tile with a road, an improvement or the
+city itself the game's own clearing stays (it cannot be told apart from the road's or the improvement's), and the city's
+buildings still keep clear of the game's spot. The trees follow only while the patch's server draws them (the default).
 
 Needs `ServerCities = 1` (the server draws the cities and wonders); while that is `0` this line does nothing, and the
 server's log says so in one line.
@@ -1115,6 +1433,47 @@ server's log says so in one line.
 | `1` | On, when `EnableVisualAdditions = 1` as well. |
 
 Default line, as the patch writes it: `WonderPlacement = 0`.
+
+### [Extras] WarSongsOnly
+
+A visual addition in the wider sense (it changes what you hear): while you are at war, the game plays songs from your
+civilization's war playlist, and for many civilizations that playlist also holds songs of the peace playlist (for
+Indonesia 18 of its 44 war songs are songs you also hear in peace). With this line on, the patch leaves those shared
+songs out of the war playlist when a game is started or loaded, so that a war sounds like a war. Which songs are shared is
+decided by the game's own sound files as loaded, so mods' music counts as it is. A civilization with fewer than 4 songs of
+its own for war keeps its whole war playlist. The peace playlist, the leaders' themes and the leader screens' music do not
+change.
+
+Sound only: the game's rules and saves are not touched, and nothing differs for the other players of a multiplayer game.
+The patch's log (`vpproxy.log`) has one `war songs only:` line per playlist it looked at, with the songs before and
+after.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): the war playlist as the game builds it. |
+| `1` | On, when `EnableVisualAdditions = 1` as well. |
+
+Default line, as the patch writes it: `WarSongsOnly = 0`.
+
+### [Extras] LeaderWarThemeAtWar
+
+A visual addition in the wider sense (it changes what you hear): the game plays your own leader's theme only as the
+first track after you start or load a game (the war version when that game is already at war). A war that begins later
+switches straight to the war songs, so you never hear your leader's war theme for it. With this line on, the switch to
+war starts with your leader's war theme, once; then the war songs play as usual. A later peace and a new war play it
+again. A war with a city-state counts, as it does for the game's own switch to the war songs. The leader screens' music
+does not change.
+
+Sound only: the game's rules and saves are not touched, and nothing differs for the other players of a multiplayer game.
+The patch's log (`vpproxy.log`) has one `leader war theme:` line for each war that begins. A change counts at
+once: switched on while you are at war, the theme plays when the next war begins.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): your leader's theme only as the first track after a start or load. |
+| `1` | On, when `EnableVisualAdditions = 1` as well. |
+
+Default line, as the patch writes it: `LeaderWarThemeAtWar = 0`.
 
 ### [Extras] PerimeterGarrisons
 
@@ -1311,6 +1670,7 @@ you last saw it.
 | `4` | Two lanes with a gap between them, together as wide as `0`. |
 | `5` | Two lanes, 1.5 times as wide. |
 | `6` | Two lanes, 1.75 times as wide. |
+| `7` | Two lanes, each as wide as a lane of `5`, with the narrower gap of `4`: 1.4 times as wide in all (ticket 5853). |
 
 The default is provisional: the maintainer picks the look from the pictures, and the value set and the default change
 then.
@@ -1334,6 +1694,7 @@ effect (which needs `EnableVisualAdditions = 1`).
 | `4` | A double track, together as wide as `0`. |
 | `5` | A double track, 1.5 times as wide. |
 | `6` | A double track, 1.75 times as wide. |
+| `7` | A double track, each track as wide as a track of `5`, with the narrower gap of `4`: 1.4 times as wide in all (ticket 5853). |
 
 The default is provisional: the maintainer picks the look from the pictures, and the value set and the default change
 then.
@@ -1423,6 +1784,109 @@ Any other value is refused: the patch's logs name the line (`line N: DeferAIDipl
 to 1; the default 0 is used`) and the default `0` is used.
 
 Default line, as the patch writes it: `DeferAIDiplomacy = 0`.
+
+## When a change takes effect
+
+This release reads the file when the game starts, so a change takes effect at the next start of the game. A later
+release is to make the options changeable while the game runs, from a menu in the game, with this file still the one
+place the values are kept. The table says for each option when a change made in a running game will take effect then
+(its group), and whether the players of a network game need the same value.
+
+| Group | A change made while the game runs takes effect |
+|---|---|
+| A | At once, or from the next AI turn or the next fight. |
+| B | After a short pause in which the patch redraws the part of the map the option changes. |
+| C | After the game and the patch hand over the drawing of that part (cities, units, the minimap and the like). Until that hand-over is ready, from the next load. |
+| D | From the next game you start or load. The game you are playing stays as it is, and the patch takes the new value before it loads the next one; Civilization V need not be restarted. |
+| E | From the next start of the game: it cannot act in a running game. `ServerRenderer` is the patch's main switch and is set by the installer, not by you. |
+
+The network game column:
+
+- **must match**: the option changes what the game decides, or the order in which it decides. Every player of a
+  network game needs the same value.
+- **picture only**: the option changes only what your own machine shows or plays, or how fast it runs. Each player may
+  choose.
+- **unknown**: not yet tested in network games. Until it has been, keep the same value on every machine, as for "must
+  match".
+
+The switches `EnableBugfixes` and `EnableVisualAdditions` take effect as the slowest of the extras they govern (the road
+layout and some fixes need a redraw), and their network column is the most careful of their extras'.
+
+| Option | Group | Network game |
+|---|---|---|
+| `[Renderer] BakedTileCameraRadius` | B | picture only |
+| `[Renderer] ServerRenderer` | E | unknown |
+| `[Renderer] WhiteFogMask` | E | picture only |
+| `[Renderer] ServerUnits` | C | unknown |
+| `[Renderer] ServerCombat` | C | unknown |
+| `[Renderer] ServerArc` | C | picture only |
+| `[Renderer] ServerPath` | C | picture only |
+| `[Renderer] ServerFarmFields` | D | picture only |
+| `[Renderer] ServerMinimap` | C | picture only |
+| `[Renderer] ServerCities` | C | picture only |
+| `[Renderer] ServerLandmarks` | C | picture only |
+| `[Renderer] ModelStore` | B | picture only |
+| `[Renderer] TerrainFactor2Grid` | A | picture only |
+| `[Performance] AiUpdateTickMs` | A | unknown |
+| `[Performance] AiSkipVisualDrain` | A | must match |
+| `[Performance] AiDrainUnordered` | A | must match |
+| `[Performance] GameEventsOneCrossing` | A | must match |
+| `[Performance] HiddenEmbarks` | A | must match |
+| `[Performance] RenderFrameJobs` | A | picture only |
+| `[Performance] ModelCaptureStaging` | A | picture only |
+| `[Performance] MaxFrameRate` | A | picture only |
+| `[Performance] PlotYieldsOneCrossing` | A | must match |
+| `[Performance] LeanLuaCrossing` | E | must match |
+| `[Performance] SaveWriteBlocks` | E | picture only |
+| `[Performance] BackgroundAutosave` | E | picture only |
+| `[Performance] AutosaveBufferReuse` | E | picture only |
+| `[Performance] EndTurnQuickTick` | A | picture only |
+| `[Performance] BakeFreshFirst` | E | picture only |
+| `[Performance] SaveStreamReadAhead` | D | picture only |
+| `[Memory] FreeTerrainReserve` | D | picture only |
+| `[Memory] PackTerrain` | D | picture only |
+| `[Memory] LeaderScenesKept` | D | picture only |
+| `[Proxy] GuardsWhenOff` | E | picture only |
+| `[Proxy] KeyboardHookThread` | E | picture only |
+| `[Proxy] LeaderScenes` | E | picture only |
+| `[Logs] KeepRuns` | E | picture only |
+| `[Compatibility] ProtonDescriptorHeapOff` | E | picture only |
+| `[Multiplayer] SyncCheck` | E | must match |
+| `[Shell] WindowTitlePrefix` | A | picture only |
+| `[Extras] EnableBugfixes` | B | unknown |
+| `[Extras] EnableVisualAdditions` | B | unknown |
+| `[Extras] EnableGameplayChanges` | A | must match |
+| `[Extras] VisibleAreaOutline` | A | picture only |
+| `[Extras] FixUnitPlacement` | A | picture only |
+| `[Extras] GarrisonVisible` | A | picture only |
+| `[Extras] ShipsMoored` | A | picture only |
+| `[Extras] FixAirBases` | A | picture only |
+| `[Extras] FixUnknownWonderBase` | D | picture only |
+| `[Extras] FixMinimapUnexplored` | A | picture only |
+| `[Extras] FixSmoothWheel` | A | picture only |
+| `[Extras] FixPillageAtOnce` | B | picture only |
+| `[Extras] FixHitlessCityStrike` | A | unknown |
+| `[Extras] FixFieldsOverRoads` | B | picture only |
+| `[Extras] FixWallBuffers` | D | picture only |
+| `[Extras] FixMusicKeptSound` | A | picture only |
+| `[Extras] AirInterceptPatrol` | A | picture only |
+| `[Extras] AirRebaseFlight` | A | picture only |
+| `[Extras] AircraftDamageSmoke` | A | picture only |
+| `[Extras] WonderPlacement` | B | picture only |
+| `[Extras] WarSongsOnly` | A | picture only |
+| `[Extras] LeaderWarThemeAtWar` | A | picture only |
+| `[Extras] PerimeterGarrisons` | A | picture only |
+| `[Extras] QuickCombatAnimations` | A | unknown |
+| `[Extras] AirAnimationMaxSeconds` | A | unknown |
+| `[Extras] RoadLayout` | B | picture only |
+| `[Extras] RoadJunction` | B | picture only |
+| `[Extras] RoadJitter` | B | picture only |
+| `[Extras] RoadClearance` | B | picture only |
+| `[Extras] RoadConnectionLook` | B | picture only |
+| `[Extras] RailConnectionLook` | B | picture only |
+| `[Extras] RoadConnectionAnyOwner` | B | picture only |
+| `[Extras] ExperimentBriefMovement` | A | unknown |
+| `[Extras] DeferAIDiplomacy` | A | must match |
 
 ## Format rules
 

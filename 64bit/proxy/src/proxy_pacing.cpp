@@ -27,6 +27,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <string>
 
 #if defined(__clang__)
 #define VP_PACING_RETADDR() __builtin_return_address(0)
@@ -141,6 +142,181 @@ void NoteOtherCaller(ULONG_PTR ra)
 	}
 }
 
+// ---- the quick tick after End Turn (ticket 5642, epic 5628 C10, item R5; proxy_pacing.h) ----------------------------
+// One window at a time in one 64-bit word: (id << 32) | the tick count when sendTurnComplete returned; the low half is 0
+// while the call runs. Every change is one interlocked compare-exchange, so the main thread's reader, the thread of the
+// hooks and a cancel never see half a window. A window lasts until the AI-turn byte leaves 0 (the hand-back: its age then
+// is the latency counted), the hold, a cancel, multiplayer or off; the tick is answered only in its first
+// kEndTurnWindowMs and only with the mode on, or with the mode until (ticket 5793) up to its two limits.
+volatile LONG g_endOn = 0;   // EndTurnMode: off, measure (windows timed, nothing answered), on, until
+volatile LONG g_endMp = 0;   // 1 = the game is multiplayer: no window opens
+__declspec(align(8)) volatile LONG64 g_endWord = 0;
+volatile LONG g_endSerial = 0;
+volatile LONG g_endOpened = 0, g_endBusy = 0, g_endRefusedMp = 0, g_endShortened = 0, g_endLate = 0;
+volatile LONG g_endWhy[kEndTurnWhyCount];
+volatile LONG g_endStarts = 0;  // ticket 5793: turn starts that reached EndTurnCancel, a window open or not
+volatile LONG g_endLatN = 0, g_endLatSum = 0, g_endLatMax = 0;  // ms from sendTurnComplete's return to the AI-turn byte
+DWORD(WINAPI* g_endNow)() = GetTickCount;
+// Ticket 5793: the Updates begun in the window by ANY tick (a quick one or the EXE's: the DLL's budget for busy units
+// counts every Update), set to 0 before the window can answer; the windows that met a limit of the mode until.
+volatile LONG g_endUpdates = 0;
+volatile LONG g_endLimitUpdates = 0, g_endLimitTime = 0;
+bool g_endUntil = false;  // the last mode that was not off was until: the line at the unload names its limits too
+
+LONG64 EndRead()
+{
+	return InterlockedCompareExchange64(&g_endWord, 0, 0);
+}
+
+// ---- the trace (ticket 5793): one window's times, all in 0.1 ms after sendTurnComplete's return -----------------------
+// Written by the thread of the hooks and the Updates (the game-core thread, which waits in the call while the main thread
+// draws) and, for the window's end, the limits and the answers, by the main thread, which writes only into a stamped window;
+// a window's fields are cleared before its stamp, and the line is written after g_trState says the window is over. Only log
+// lines and the count of met limits depend on it, never an answer.
+LONGLONG TraceNow()
+{
+	LARGE_INTEGER f, t;
+	QueryPerformanceFrequency(&f);
+	QueryPerformanceCounter(&t);
+	return static_cast<LONGLONG>(static_cast<double>(t.QuadPart) * 10000.0 / static_cast<double>(f.QuadPart));
+}
+LONGLONG (*g_trNow)() = TraceNow;
+
+enum TraceState
+{
+	kTraceNone = 0,
+	kTraceWindow,  // the window runs (or sendTurnComplete does)
+	kTraceAi,      // the AI turn has begun: the line waits for the human's next turn start
+	kTraceDone     // the line is written at the next Update
+};
+const int kTraceUpdates = 8;  // the first Updates of a window whose begin and end are in the line
+const LONG kTraceUnset = -1;
+const LONG kExeTick = 1000;   // the EXE's 0.1 s in 0.1 ms
+struct Trace
+{
+	LONG id;
+	int mode;
+	LONGLONG origin;  // TraceNow at sendTurnComplete's return; 0 = the call still runs
+	LONG sentEnd;     // the end of the Update in which sendTurnComplete was called
+	LONG begin[kTraceUpdates], end[kTraceUpdates];
+	bool quick[kTraceUpdates];
+	LONG saveBegin, saveEnd, ai, next;
+	LONG quickWithin, quickAfter;  // Updates begun by a quick tick within and after kEndTurnWindowMs
+	LONG leftWithin, leftAfter;    // what was left of the EXE's tick at their begins
+	int limit;                     // 0 none, 1 Updates, 2 time: the first one met
+	int why;
+};
+Trace g_tr;
+volatile LONG g_trState = kTraceNone;
+volatile LONG g_trAsked = 0;   // the main thread answered a quick tick of this window since the last Update began
+LONGLONG g_trLastBegin = 0;    // the last Update's begin (0 = none yet), in a window or not
+volatile LONG g_trLines = 0;
+
+LONG TraceSince()
+{
+	const LONGLONG d = g_tr.origin ? g_trNow() - g_tr.origin : 0;
+	return d < 0 ? 0 : d > 0x7fffffff ? 0x7fffffff : static_cast<LONG>(d);
+}
+
+void TraceClear(LONG id, int mode)
+{
+	g_tr.id = id;
+	g_tr.mode = mode;
+	g_tr.origin = 0;
+	g_tr.sentEnd = g_tr.saveBegin = g_tr.saveEnd = g_tr.ai = g_tr.next = kTraceUnset;
+	for (int i = 0; i < kTraceUpdates; ++i)
+	{
+		g_tr.begin[i] = g_tr.end[i] = kTraceUnset;
+		g_tr.quick[i] = false;
+	}
+	g_tr.quickWithin = g_tr.quickAfter = g_tr.leftWithin = g_tr.leftAfter = 0;
+	g_tr.limit = 0;
+	g_tr.why = -1;
+	InterlockedExchange(&g_trAsked, 0);
+}
+
+// A frame of the window got the EXE's tick: an Update that begins now was not begun by a quick one.
+void TraceNotAsked()
+{
+	if (g_trAsked) InterlockedExchange(&g_trAsked, 0);
+}
+
+// The window has ended (EndFinish won the exchange).
+void TraceWindowEnd(int why)
+{
+	if (g_trState != kTraceWindow) return;
+	g_tr.why = why;
+	if (why == kEndTurnAi) g_tr.ai = TraceSince();
+	InterlockedExchange(&g_trState, why == kEndTurnAi ? kTraceAi : kTraceDone);
+}
+
+// Ends the window `word` (nothing when it is no longer the current one) and counts why; the hand-back's latency.
+void EndFinish(LONG64 word, int why)
+{
+	if (!word || InterlockedCompareExchange64(&g_endWord, 0, word) != word) return;
+	if (why >= 0 && why < kEndTurnWhyCount) InterlockedIncrement(&g_endWhy[why]);
+	const DWORD at = static_cast<DWORD>(word);
+	if (why == kEndTurnAi && at)
+	{
+		LONG ms = static_cast<LONG>(g_endNow() - at);
+		if (ms < 0) ms = 0;
+		InterlockedIncrement(&g_endLatN);
+		InterlockedExchangeAdd(&g_endLatSum, ms);
+		LONG max = g_endLatMax;
+		while (ms > max && InterlockedCompareExchange(&g_endLatMax, ms, max) != max) max = g_endLatMax;
+	}
+	TraceWindowEnd(why);
+}
+
+// The mode until (ticket 5793): the limit the window has met: 0 none, 1 = kEndTurnUntilUpdates Updates have begun in it
+// (by any tick), 2 = kEndTurnUntilMs. ageMs is signed as in EndWindow.
+int UntilLimit(LONG ageMs)
+{
+	if (g_endUpdates >= kEndTurnUntilUpdates) return 1;
+	if (ageMs >= static_cast<LONG>(kEndTurnUntilMs)) return 2;
+	return 0;
+}
+
+// At the frame's site on the main thread, after option 3's own AI-turn rule did not answer: true when the window
+// answers. The AI-turn byte not 0 or the hold set ends it.
+bool EndWindow(BYTE ai, LONG held)
+{
+	const LONG64 word = EndRead();
+	if (!word) return false;
+	if (held || ai != 0)
+	{
+		EndFinish(word, held ? kEndTurnHold : kEndTurnAi);
+		return false;
+	}
+	const DWORD at = static_cast<DWORD>(word);
+	// sendTurnComplete still runs; or measure only
+	if (!at || (g_endOn != kEndTurnOn && g_endOn != kEndTurnUntil)) return false;
+	// signed: a return stamped 1 for a clock of 0 is 1 ms "early"
+	const LONG age = static_cast<LONG>(g_endNow() - at);
+	if (g_endOn == kEndTurnUntil)  // ticket 5793
+	{
+		if (const int limit = UntilLimit(age))
+		{
+			++g_endLate;  // main thread only
+			TraceNotAsked();
+			if (g_tr.limit == 0)
+			{
+				g_tr.limit = limit;
+				InterlockedIncrement(limit == 1 ? &g_endLimitUpdates : &g_endLimitTime);
+			}
+			return false;
+		}
+	}
+	else if (age >= static_cast<LONG>(kEndTurnWindowMs))
+	{
+		++g_endLate;  // main thread only
+		TraceNotAsked();
+		return false;
+	}
+	InterlockedExchange(&g_trAsked, 1);  // ticket 5793: the next Update is begun by this answer
+	return true;
+}
+
 // The replacement of slot 102. Runs on whatever thread calls the method; no lock, no allocation, no logging.
 float __fastcall SecsPerTurn(void* self, void* unusedEdx)
 {
@@ -151,9 +327,18 @@ float __fastcall SecsPerTurn(void* self, void* unusedEdx)
 		if (GetCurrentThreadId() == g_mainTid)
 		{
 			++g_siteCalls;  // only the main thread counts these: no interlocked operation per frame
-			if (*g_aiByte == 1 && *g_hold == 0)
+			const BYTE ai = *g_aiByte;
+			const LONG held = *g_hold;
+			if (ai == 1 && held == 0)
+			{
+				if (g_endOn) EndFinish(EndRead(), kEndTurnAi);  // ticket 5642: option 3's own rule from here
+				++g_shortened;
+				return g_tickSecs;
+			}
+			if (g_endOn && EndWindow(ai, held))  // ticket 5642 (R5): the quick tick after End Turn
 			{
 				++g_shortened;
+				++g_endShortened;
 				return g_tickSecs;
 			}
 			++g_siteStock;
@@ -554,6 +739,43 @@ void Fail(bool boot)
 	if (g_log) g_log(line, true);
 	if (g_report) g_report(boot, g_check, line);
 }
+// Ticket 5793: the window's line; g_trState back to none. On the thread of the hooks and the Updates.
+void TraceTime(std::string& s, const char* name, LONG at)
+{
+	char b[40];
+	if (at == kTraceUnset)
+		_snprintf_s(b, sizeof(b), _TRUNCATE, " %s=-", name);
+	else
+		_snprintf_s(b, sizeof(b), _TRUNCATE, " %s=%ld.%ld", name, at / 10, at % 10);
+	s += b;
+}
+
+void TraceWrite()
+{
+	static const char* const kWhy[kEndTurnWhyCount] = {"ai", "hold", "unready", "start", "player", "failed",
+	                                                   "multiplayer", "off", "unload"};
+	char b[160];
+	std::string s;
+	_snprintf_s(b, sizeof(b), _TRUNCATE, "id=%ld mode=%s end=%s limit=%s updates=%ld quick=%ld+%ld left=%ld.%ld+%ld.%ld",
+	            g_tr.id, EndTurnModeName(g_tr.mode), g_tr.why >= 0 && g_tr.why < kEndTurnWhyCount ? kWhy[g_tr.why] : "-",
+	            g_tr.limit == 1 ? "updates" : g_tr.limit == 2 ? "time" : "none", (long)g_endUpdates, g_tr.quickWithin,
+	            g_tr.quickAfter, g_tr.leftWithin / 10, g_tr.leftWithin % 10, g_tr.leftAfter / 10, g_tr.leftAfter % 10);
+	s = b;
+	TraceTime(s, "sent", g_tr.sentEnd);
+	for (int i = 0; i < kTraceUpdates && g_tr.begin[i] != kTraceUnset; ++i)
+	{
+		_snprintf_s(b, sizeof(b), _TRUNCATE, "u%d%s", i + 1, g_tr.quick[i] ? "q" : "");
+		TraceTime(s, b, g_tr.begin[i]);
+		TraceTime(s, "to", g_tr.end[i]);
+	}
+	TraceTime(s, "save", g_tr.saveBegin);
+	TraceTime(s, "to", g_tr.saveEnd);
+	TraceTime(s, "ai", g_tr.ai);
+	TraceTime(s, "next", g_tr.next);
+	InterlockedExchange(&g_trState, kTraceNone);
+	InterlockedIncrement(&g_trLines);
+	Log(false, "pacing: end-turn trace: %s (ms after sendTurnComplete)", s.c_str());
+}
 }  // namespace
 
 void SetSinks(LogFn log, ReportFn report)
@@ -563,6 +785,179 @@ void SetSinks(LogFn log, ReportFn report)
 }
 
 State CurrentState() { return g_state; }
+
+// ---- the quick tick after End Turn (ticket 5642) -------------------------------------------------------------------
+int EndTurnParse(const char* value, bool* unknown)
+{
+	*unknown = false;
+	if (!value || !*value || strcmp(value, "0") == 0 || _stricmp(value, "off") == 0) return kEndTurnOff;
+	if (strcmp(value, "1") == 0 || _stricmp(value, "on") == 0) return kEndTurnOn;
+	if (_stricmp(value, "until") == 0) return kEndTurnUntil;
+	if (_stricmp(value, "measure") == 0) return kEndTurnMeasure;
+	*unknown = true;
+	return kEndTurnOff;
+}
+
+int EndTurnAsked(const char* variable, bool option, bool* unknown)
+{
+	*unknown = false;
+	if (variable && *variable) return EndTurnParse(variable, unknown);
+	return option ? kEndTurnOn : kEndTurnOff;
+}
+
+int EndTurnModeFor(int key, bool headless, int tickMs)
+{
+	return headless || tickMs < 0 ? kEndTurnOff : key;
+}
+
+const char* EndTurnModeName(int mode)
+{
+	return mode == kEndTurnOn ? "on" : mode == kEndTurnUntil ? "until" : mode == kEndTurnMeasure ? "measure" : "off";
+}
+
+void EndTurnConfigure(int mode)
+{
+	if (mode != kEndTurnMeasure && mode != kEndTurnOn && mode != kEndTurnUntil) mode = kEndTurnOff;
+	if (mode == kEndTurnOff)
+	{
+		EndFinish(EndRead(), kEndTurnSwitchedOff);
+		if (g_trState != kTraceNone) TraceWrite();  // ticket 5793: no Update writes it any more (off, or the unload)
+	}
+	else
+		g_endUntil = mode == kEndTurnUntil;
+	InterlockedExchange(&g_endOn, mode);
+}
+
+int EndTurnMode() { return g_endOn; }
+
+void EndTurnSetMultiplayer(bool multiplayer)
+{
+	InterlockedExchange(&g_endMp, multiplayer ? 1 : 0);
+	if (multiplayer) EndFinish(EndRead(), kEndTurnMultiplayer);
+}
+
+long EndTurnSend()
+{
+	if (!g_endOn) return 0;
+	if (g_endMp)
+	{
+		InterlockedIncrement(&g_endRefusedMp);
+		return 0;
+	}
+	LONG id = InterlockedIncrement(&g_endSerial);
+	if (id <= 0)  // after 2^31 sends: start again at 1 (0 means "no window")
+	{
+		InterlockedExchange(&g_endSerial, 1);
+		id = 1;
+	}
+	const LONG64 open = static_cast<LONG64>(static_cast<ULONGLONG>(static_cast<DWORD>(id)) << 32);
+	if (InterlockedCompareExchange64(&g_endWord, open, 0) != 0)
+	{
+		InterlockedIncrement(&g_endBusy);  // a window runs already: it goes on, no second one
+		return 0;
+	}
+	InterlockedIncrement(&g_endOpened);
+	if (g_trState != kTraceNone) TraceWrite();  // ticket 5793: the window before, when its line has not been written
+	InterlockedExchange(&g_endUpdates, 0);      // before EndTurnReturn stamps the window: nothing is answered yet
+	TraceClear(id, g_endOn);
+	InterlockedExchange(&g_trState, kTraceWindow);
+	return id;
+}
+
+void EndTurnReturn(long id)
+{
+	if (!id) return;
+	const LONG64 open = static_cast<LONG64>(static_cast<ULONGLONG>(static_cast<DWORD>(id)) << 32);
+	DWORD at = g_endNow();
+	if (!at) at = 1;  // 0 is "the call still runs"
+	if (g_tr.id == id) g_tr.origin = g_trNow();  // before the stamp: the main thread reads it only in a stamped window
+	InterlockedCompareExchange64(&g_endWord, open | at, open);  // a cancel during the call has ended it already
+}
+
+void EndTurnCancel(int why)
+{
+	if (why == kEndTurnStart) InterlockedIncrement(&g_endStarts);
+	EndFinish(EndRead(), why);
+	if (why == kEndTurnStart && g_trState == kTraceAi)  // ticket 5793: the human's next turn closes the line
+	{
+		g_tr.next = TraceSince();
+		InterlockedExchange(&g_trState, kTraceDone);
+	}
+}
+
+void EndTurnUpdateBegin()
+{
+	if (!g_endOn) return;
+	if (g_trState == kTraceDone) TraceWrite();
+	const LONGLONG now = g_trNow();
+	const LONGLONG last = g_trLastBegin;
+	g_trLastBegin = now;
+	const bool quick = InterlockedExchange(&g_trAsked, 0) != 0;
+	if (!static_cast<DWORD>(EndRead())) return;  // no window, or sendTurnComplete still runs
+	const LONG n = InterlockedIncrement(&g_endUpdates);
+	if (g_trState != kTraceWindow) return;
+	const LONG at = TraceSince();
+	if (n <= kTraceUpdates)
+	{
+		g_tr.begin[n - 1] = at;
+		g_tr.quick[n - 1] = quick;
+	}
+	if (quick)
+	{
+		// The EXE's accumulator goes back to 0 at each of its ticks, asked or not (game-core-thread.md 6.1): without the
+		// quick tick the request would have come at the next whole 0.1 s after the last Update's begin.
+		const LONG left = last ? static_cast<LONG>((kExeTick - (now - last) % kExeTick) % kExeTick) : 0;
+		const bool within = at < static_cast<LONG>(kEndTurnWindowMs) * 10;
+		++(within ? g_tr.quickWithin : g_tr.quickAfter);
+		(within ? g_tr.leftWithin : g_tr.leftAfter) += left;
+	}
+}
+
+void EndTurnUpdateEnd()
+{
+	if (!g_endOn || g_trState == kTraceNone || !g_tr.origin) return;
+	const LONG n = g_endUpdates;
+	if (n == 0)
+	{
+		if (g_tr.sentEnd == kTraceUnset) g_tr.sentEnd = TraceSince();
+	}
+	else if (n <= kTraceUpdates && g_tr.end[n - 1] == kTraceUnset)
+		g_tr.end[n - 1] = TraceSince();
+}
+
+void EndTurnSaveMark(bool end)
+{
+	if (!g_endOn || (g_trState != kTraceWindow && g_trState != kTraceAi) || !g_tr.origin) return;
+	LONG& f = end ? g_tr.saveEnd : g_tr.saveBegin;
+	if (f == kTraceUnset) f = TraceSince();  // the first post-turn save of the turn
+}
+
+void EndTurnCountersLine(char* out, size_t cap)
+{
+	const long n = g_endLatN;
+	const bool until = g_endUntil;
+	char late[40], met[90] = "";
+	if (until)
+	{
+		strcpy_s(late, sizeof(late), "past a limit");
+		_snprintf_s(met, sizeof(met), _TRUNCATE, "; windows that met the limit of %ld Updates %ld, of %lu ms %ld",
+		            (long)kEndTurnUntilUpdates, (long)g_endLimitUpdates, (unsigned long)kEndTurnUntilMs, (long)g_endLimitTime);
+	}
+	else
+		_snprintf_s(late, sizeof(late), _TRUNCATE, "after %lu ms", (unsigned long)kEndTurnWindowMs);
+	_snprintf_s(out, cap, _TRUNCATE,
+	            "end-turn quick tick counters: %s, windows %ld (a window already open %ld, multiplayer %ld), frames "
+	            "answered %ld, frames %s %ld; hand-backs %ld, ms from sendTurnComplete's return to the AI-turn "
+	            "byte: mean %ld, max %ld; ended by the AI-turn byte %ld, the hold %ld, sendTurnUnready %ld, the turn start "
+	            "%ld, the active player's change %ld, a failed call %ld, multiplayer %ld, off %ld, unload %ld%s; turn starts seen "
+	            "%ld",
+	            EndTurnModeName(g_endOn), (long)g_endOpened,
+	            (long)g_endBusy, (long)g_endRefusedMp, (long)g_endShortened, late,
+	            (long)g_endLate, n, n ? (long)(g_endLatSum / n) : 0L, (long)g_endLatMax, (long)g_endWhy[kEndTurnAi],
+	            (long)g_endWhy[kEndTurnHold], (long)g_endWhy[kEndTurnUnready], (long)g_endWhy[kEndTurnStart],
+	            (long)g_endWhy[kEndTurnPlayer], (long)g_endWhy[kEndTurnFailed], (long)g_endWhy[kEndTurnMultiplayer],
+	            (long)g_endWhy[kEndTurnSwitchedOff], (long)g_endWhy[kEndTurnUnload], met, (long)g_endStarts);
+}
 
 const char* VerifyExe(ULONG_PTR base)
 {
@@ -694,6 +1089,8 @@ State g_skState = kPending;
 bool g_skDecided = false;
 bool g_skByteAtStart = false;  // this Update's sample (game-core thread only)
 int g_skOn = 0;
+int g_skDrainCfg = 0;          // ticket 5670: the AiDrainUnordered the last decision was made with
+bool g_drStoppedLoad = false;  // ticket 5670: option 4 failed a check in this load: a new decision keeps it stopped
 ULONG_PTR g_skBase = 0;
 volatile LONG g_skUpdates = 0, g_skAiUpdates = 0, g_skScans = 0, g_skCalls = 0, g_skWrites = 0, g_skAlready = 0,
               g_skNotAi = 0, g_skHeld = 0, g_skNone = 0, g_skHuman = 0, g_skScanFail = 0, g_skChecks = 0;
@@ -1408,6 +1805,7 @@ void SkipBefore(const SkipConfig& c)
 	{
 		g_skDecided = true;
 		g_skOn = c.on;
+		g_skDrainCfg = c.drain;  // ticket 5670
 		g_drState = kOff;
 		g_drAnyMovement = c.drainAnyMovement;
 		if (c.on != 1 && c.on != 2)
@@ -1431,7 +1829,13 @@ void SkipBefore(const SkipConfig& c)
 			return;
 		}
 		g_skState = kPending;
-		if (c.drain == 1)
+		if (c.drain == 1 && g_drStoppedLoad)
+		{
+			g_drState = kStopped;  // ticket 5670: a live change after option 4's failed check keeps it off in this load
+			Log(true, "pacing: option 4 stays off: [Performance] AiDrainUnordered = 1, but its check failed earlier in this "
+			          "load (the FAILED line above); queue B drains in the EXE's order until the next start (ticket 5670)");
+		}
+		else if (c.drain == 1)
 			g_drState = kPending;
 		else
 			Log(false, "pacing: option 4 off ([Performance] AiDrainUnordered = %d): queue B's ordering byte is not read or "
@@ -1608,6 +2012,109 @@ void HoldCountersLine(char* out, size_t cap)
 	            (long)g_drGapBit1);
 }
 
+// ================================================================================================ ticket 5670 (live)
+int TickLive(int tickMs, char* text, size_t cap)
+{
+	if (cap) text[0] = 0;
+	if (!g_decided)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "option 3 is not set up yet: the first Update takes AiUpdateTickMs = %d", tickMs);
+		return 1;
+	}
+	switch (g_state)
+	{
+	case kStopped:
+		_snprintf_s(text, cap, _TRUNCATE, "option 3 stopped in this load (check %s: %s): the EXE's own update tick until the "
+		            "next start", g_check[0] ? g_check : "?", g_why[0] ? g_why : "the unload restored it");
+		return 0;
+	case kOff:
+		g_tickMs = tickMs;
+		if (tickMs < 0)
+		{
+			_snprintf_s(text, cap, _TRUNCATE, "option 3 stays off: nothing installed");
+			return 1;
+		}
+		g_state = kPending;
+		_snprintf_s(text, cap, _TRUNCATE, "option 3 pending: the next Update installs the copy of the engine utility's "
+		            "vftable (checked as at a start) whose slot %d answers %d ms in AI turns", kSlotSecsPerTurn, tickMs);
+		return 1;
+	case kPending:
+		g_tickMs = tickMs;
+		if (tickMs < 0)
+		{
+			g_state = kOff;
+			_snprintf_s(text, cap, _TRUNCATE, "option 3 off before its install: nothing installed");
+			return 1;
+		}
+		_snprintf_s(text, cap, _TRUNCATE, "option 3 pending: its install at the next Update answers %d ms", tickMs);
+		return 1;
+	case kActive:
+		break;
+	}
+	g_tickMs = tickMs;
+	if (tickMs < 0)
+	{
+		// As a start with -1: the object's vptr is the EXE's vftable, nothing of ours on it (the copy stays mapped, its slot
+		// the EXE's function, for a thread that read the old vptr just before)
+		const bool back = PutBack(g_object);
+		if (g_page) SetCopySlot(g_page, g_page->origSlot);
+		g_object = 0;
+		g_state = kOff;
+		_snprintf_s(text, cap, _TRUNCATE, "option 3 off: %s; the EXE's own update tick from the next frame",
+		            back ? "the engine utility's vptr put back to the EXE's vftable" : "the engine utility's vptr was not this "
+		                                                                                 "copy any more (nothing written)");
+		return 1;
+	}
+	// The replacement reads g_tickSecs at each call on the main thread: one aligned 4-byte store (a full barrier with it)
+	const float secs = (float)tickMs / 1000.0f;
+	LONG bits = 0;
+	memcpy(&bits, &secs, sizeof(bits));
+	InterlockedExchange(reinterpret_cast<volatile LONG*>(&g_tickSecs), bits);
+	_snprintf_s(text, cap, _TRUNCATE, "option 3 active: slot %d answers %.3f s at the frame's call site from its next call",
+	            kSlotSecsPerTurn, (double)secs);
+	return 1;
+}
+
+int SkipLive(const SkipConfig& c, char* text, size_t cap)
+{
+	if (cap) text[0] = 0;
+	if (!g_skDecided)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "options 2 and 4 are not set up yet: the first Update takes AiSkipVisualDrain = %d, "
+		            "AiDrainUnordered = %d", c.on, c.drain);
+		return 1;
+	}
+	if (g_skState == kStopped)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "option 2 stopped in this load (check %s: %s), and option 4 needs it: the frame waits "
+		            "for queue B as the EXE does until the next start", g_skCheck[0] ? g_skCheck : "?", g_skWhy);
+		return 0;
+	}
+	if (c.on == g_skOn && c.drain == g_skDrainCfg)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "options 2 and 4 already run with AiSkipVisualDrain = %d, AiDrainUnordered = %d", c.on,
+		            c.drain);
+		return 1;
+	}
+	// Option 4's byte back to 1 first (as at the top of the next Update), so the new decision starts from the EXE's state
+	bool setBack = false;
+	if (g_drByte)
+	{
+		const int rc = DrSetBack();
+		if (rc < 0) DrFail(false);
+		setBack = rc > 0;
+	}
+	g_drStoppedLoad = g_drStoppedLoad || g_drState == kStopped;
+	g_skDecided = false;   // the next SkipBefore decides from c, as a start does
+	g_skByteAtStart = false;
+	g_qLast = -1;
+	_snprintf_s(text, cap, _TRUNCATE, "options 2 and 4 decided again at the next Update (as at a start): AiSkipVisualDrain "
+	            "%d -> %d, AiDrainUnordered %d -> %d%s%s", g_skOn, c.on, g_skDrainCfg, c.drain,
+	            setBack ? "; queue B's ordering byte set back to 1 first" : "",
+	            g_drStoppedLoad && c.drain == 1 ? "; option 4 stays off: its check failed in this load" : "");
+	return 1;
+}
+
 namespace Test
 {
 void Reset()
@@ -1628,12 +2135,28 @@ void Reset()
 	g_tickSecs = 0.0f;
 	g_siteCalls = g_shortened = g_siteStock = g_siteOther = g_otherCallers = 0;
 	g_lastRa = 0;
+	g_endOn = g_endMp = 0;  // ticket 5642
+	g_endWord = 0;
+	g_endSerial = g_endOpened = g_endBusy = g_endRefusedMp = g_endShortened = g_endLate = 0;
+	g_endLatN = g_endLatSum = g_endLatMax = 0;
+	g_endStarts = 0;
+	for (int i = 0; i < kEndTurnWhyCount; ++i) g_endWhy[i] = 0;
+	g_endNow = GetTickCount;
+	g_endUpdates = g_endLimitUpdates = g_endLimitTime = 0;  // ticket 5793
+	g_endUntil = false;
+	g_trState = kTraceNone;
+	g_trLines = 0;
+	g_trLastBegin = 0;
+	g_trNow = TraceNow;
+	TraceClear(0, kEndTurnOff);
 	g_imageSize = 0;
 	for (int i = 0; i < kRaSlots; ++i) g_raAddr[i] = g_raCount[i] = 0;
 	g_skState = kPending;
 	g_skDecided = false;
 	g_skByteAtStart = false;
 	g_skOn = 0;
+	g_skDrainCfg = 0;          // ticket 5670
+	g_drStoppedLoad = false;
 	g_skBase = 0;
 	g_skUpdates = g_skAiUpdates = g_skScans = g_skCalls = g_skWrites = g_skAlready = 0;
 	g_skNotAi = g_skHeld = g_skNone = g_skHuman = g_skScanFail = g_skChecks = 0;
@@ -1659,6 +2182,22 @@ ULONG_PTR LastReturnAddress() { return g_lastRa; }
 ULONG_PTR CopyVptr() { return CopyVptrOf(g_page); }
 long SiteCalls() { return g_siteCalls; }
 long Shortened() { return g_shortened; }
+long EndTurnOpened() { return g_endOpened; }
+long EndTurnBusy() { return g_endBusy; }
+long EndTurnRefusedMp() { return g_endRefusedMp; }
+long EndTurnShortened() { return g_endShortened; }
+long EndTurnLate() { return g_endLate; }
+long EndTurnLatencies() { return g_endLatN; }
+long EndTurnLatencyMax() { return g_endLatMax; }
+long EndTurnStarts() { return g_endStarts; }
+long EndTurnEnded(int why) { return why >= 0 && why < kEndTurnWhyCount ? g_endWhy[why] : -1; }
+long EndTurnLimitUpdates() { return g_endLimitUpdates; }
+long EndTurnLimitTime() { return g_endLimitTime; }
+long EndTurnUpdatesInWindow() { return g_endUpdates; }
+long EndTurnTraces() { return g_trLines; }
+bool EndTurnOpen() { return EndRead() != 0; }
+void SetEndTurnTraceClock(LONGLONG (*now)()) { g_trNow = now ? now : TraceNow; }
+void SetEndTurnClock(DWORD(WINAPI* now)()) { g_endNow = now ? now : GetTickCount; }
 long SiteStock() { return g_siteStock; }
 long SiteOtherThread() { return g_siteOther; }
 long OtherCallers() { return g_otherCallers; }
@@ -1822,6 +2361,7 @@ void GlueReport(bool boot, const char* check, const char* line)
 	in.summary = std::string("The patch's AI-turn pacing option ([Performance] ") +
 	             (option4 ? "AiDrainUnordered" : option2 ? "AiSkipVisualDrain" : "AiUpdateTickMs") + ") failed a check (" +
 	             check + "); the game goes on with the game's own pacing.";
+	if (ProxyRtInt::ServerAnswers()) in.stoppedPart = "its faster AI turns";   // ticket 5869
 	{
 		char id[1024];
 		ProxyBuildIdText(self, id, sizeof(id));
@@ -1954,6 +2494,57 @@ bool GlueQuick(bool* quickCombat, bool* quickMovement)
 	}
 }
 
+// Ticket 5642 (R5): a multiplayer game (network or hot seat), the DLL's own CvPreGame answers (ICvPreGame1), asked after
+// each Update while the quick tick after End Turn is on. False = they could not be asked.
+bool GlueMultiplayerInner(bool* multiplayer)
+{
+	ICvGameContext1* ctx = DllGetGameContext();
+	if (!ctx) return false;
+	ICvPreGame1* pg = ctx->GetPreGame();
+	if (!pg) return false;
+	*multiplayer = pg->isNetworkMultiplayerGame() || pg->isHotSeatGame();
+	pg->Destroy();
+	return true;
+}
+
+bool GlueMultiplayer(bool* multiplayer)
+{
+	try
+	{
+		return GlueMultiplayerInner(multiplayer);
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+// Ticket 5642 (R5): the variable (tests): 1 or on = on, until = on until the AI turn with two limits (ticket 5793), measure
+// = the windows timed without an answer (the stock hand-back latency), 0 or off = off; anything else = off with one log
+// line. Unset: [Performance] EndTurnQuickTick (ticket 5645), the live value once one came.
+int g_liveEndTurn = -1;  // -1 = no live value yet: the boot's
+int EndTurnKey()
+{
+	const bool option = g_liveEndTurn >= 0 ? g_liveEndTurn != 0 : ProxyRtInt::ProxyOptions().EndTurnQuickTick() != 0;
+	static bool s_said = false;  // the unknown value is said once per load
+	char v[16];
+	const DWORD n = GetEnvironmentVariableA("VP64_END_TURN_QUICK_TICK", v, sizeof(v));
+	bool unknown = true;
+	const int key = n >= sizeof(v) ? ProxyPacing::kEndTurnOff : ProxyPacing::EndTurnAsked(n ? v : NULL, option, &unknown);
+	if (unknown && !s_said)
+	{
+		s_said = true;
+		ProxyRtInt::Log("pacing: the quick tick after End Turn: off: VP64_END_TURN_QUICK_TICK has a value the patch does not "
+		                "know (known: on, until, measure, off)");
+	}
+	return key;
+}
+int g_endMpLast = -1;  // the last multiplayer answer logged (-1 = none yet)
+// Ticket 5670: a live value that came before the first OnUpdate (INT_MIN = none): the configuration takes it
+const int kNoLive = -2147483647 - 1;
+int g_liveTick = kNoLive, g_liveSkip = kNoLive, g_liveDrain = kNoLive;
+bool g_endDecided = false;  // EndTurnDecide ran once in this load
+
 // TEST only (MC #4203 (a)): VP64_PACING_TEST_DRAIN_ANY_MOVEMENT=1 lets option 4 act with Quick Movement off, for the
 // DIAGNOSTIC pictures that decide whether the Quick Movement guard stays. Logged in option 4's install line.
 bool DrainAnyMovementTest()
@@ -1962,22 +2553,116 @@ bool DrainAnyMovementTest()
 	const DWORD n = GetEnvironmentVariableA("VP64_PACING_TEST_DRAIN_ANY_MOVEMENT", v, sizeof(v));
 	return n == 1 && v[0] == '1';
 }
+
+// Ticket 5642 (R5): the quick tick after End Turn, decided from the key, host=headless and option 3 (at the first Update,
+// and again when option 3 is switched on or off live: ticket 5670).
+void EndTurnDecide()
+{
+	const int key = EndTurnKey();
+	const int mode = ProxyPacing::EndTurnModeFor(key, g_skConfig.headless, g_config.tickMs);
+	if (g_endDecided && mode == ProxyPacing::EndTurnMode()) return;
+	g_endDecided = true;
+	ProxyPacing::EndTurnConfigure(mode);
+	if (key != ProxyPacing::kEndTurnOff)
+		ProxyRtInt::Log("pacing: the quick tick after End Turn ([Performance] EndTurnQuickTick, ticket 5642): %s",
+		                mode == ProxyPacing::kEndTurnOn ? "on: option 3's tick for up to 350 ms after sendTurnComplete, "
+		                                                  "while the AI-turn byte and the hold are 0 (single player only)"
+		                : mode == ProxyPacing::kEndTurnUntil ? "until: option 3's tick from sendTurnComplete to the AI-turn byte, "
+		                                                       "for at most 60 Updates and 10 s, while the hold is 0 (single "
+		                                                       "player only)"
+		                : mode == ProxyPacing::kEndTurnMeasure ? "measure: the time from sendTurnComplete to the AI-turn byte, "
+		                                                         "nothing answered (single player only)"
+		                : g_skConfig.headless ? "off (host=headless: no frame)"
+		                                      : "off ([Performance] AiUpdateTickMs = -1: option 3 is off)");
+}
 }  // namespace
+
+// ---- ticket 5670: the live changes (proxy_live_sinks.cpp, on the thread that calls ICvGame1::Update, before OnUpdate) ----
+int ProxyPacing::LiveTick(int tickMs, char* text, size_t cap)
+{
+	if (!g_configured)
+	{
+		g_liveTick = tickMs;
+		_snprintf_s(text, cap, _TRUNCATE, "the pacing is not set up yet: its first Update takes AiUpdateTickMs = %d", tickMs);
+		return 1;
+	}
+	const int r = TickLive(tickMs, text, cap);
+	if (!r) return 0;
+	g_config.tickMs = tickMs;
+	if (tickMs >= 0 && !g_config.mainThread)
+	{
+		g_config.mainThread = FindMainThread();
+		ProxyRtInt::Log("pacing: [Performance] AiUpdateTickMs = %d (a live change); the EXE's main thread (the process's "
+		                "first) is %lu; this Update's thread is %lu (ticket 5670)", tickMs, (unsigned long)g_config.mainThread,
+		                (unsigned long)GetCurrentThreadId());
+	}
+	EndTurnDecide();
+	return 1;
+}
+
+int ProxyPacing::LiveSkip(int skip, int drain, char* text, size_t cap)
+{
+	if (!g_configured)
+	{
+		g_liveSkip = skip;
+		g_liveDrain = drain;
+		_snprintf_s(text, cap, _TRUNCATE, "the pacing is not set up yet: its first Update takes AiSkipVisualDrain = %d, "
+		            "AiDrainUnordered = %d", skip, drain);
+		return 1;
+	}
+	SkipConfig c = g_skConfig;
+	c.on = skip;
+	c.drain = drain;
+	c.drainAnyMovement = drain == 1 && DrainAnyMovementTest();
+	const int r = SkipLive(c, text, cap);
+	if (r) g_skConfig = c;
+	return r;
+}
+
+int ProxyPacing::LiveEndTurn(bool on, char* text, size_t cap)
+{
+	g_liveEndTurn = on ? 1 : 0;
+	if (GetEnvironmentVariableA("VP64_END_TURN_QUICK_TICK", NULL, 0) > 1)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "nothing changes: the environment variable VP64_END_TURN_QUICK_TICK is set and wins");
+		return 1;
+	}
+	if (!g_configured)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "the pacing is not set up yet: its first Update takes EndTurnQuickTick = %d", on ? 1 : 0);
+		return 1;
+	}
+	EndTurnDecide();
+	const int mode = ProxyPacing::EndTurnMode();
+	_snprintf_s(text, cap, _TRUNCATE, "%s", !on ? "the frame after End Turn keeps the game's own pace"
+	            : mode == ProxyPacing::kEndTurnOff ? "nothing changes while AiUpdateTickMs = -1 or without a game window"
+	                                               : "from the next End Turn (single player only)");
+	return 1;
+}
+
+int ProxyPacing::LiveNetworkGame()
+{
+	bool mp = true;
+	if (!GlueMultiplayer(&mp)) return -1;
+	return mp ? 1 : 0;
+}
 
 void ProxyPacing::OnUpdate()
 {
+	EndTurnUpdateBegin();  // ticket 5793: off = one read
 	if (!g_configured)
 	{
 		g_configured = true;
 		SetSinks(GlueLog, GlueReport);
 		g_config.base = reinterpret_cast<ULONG_PTR>(GetModuleHandleA(NULL));
 		g_skConfig.base = g_config.base;
-		g_skConfig.on = ProxyRtInt::ProxyOptions().AiSkipVisualDrain();
+		g_skConfig.on = g_liveSkip != kNoLive ? g_liveSkip : ProxyRtInt::ProxyOptions().AiSkipVisualDrain();
 		g_skConfig.headless = ProxyIniSettings().singleThreadHost;
-		g_skConfig.drain = ProxyRtInt::ProxyOptions().AiDrainUnordered();  // ticket 4675 (option 4)
+		g_skConfig.drain = g_liveDrain != kNoLive ? g_liveDrain : ProxyRtInt::ProxyOptions().AiDrainUnordered();  // 4675
 		g_skConfig.drainAnyMovement = g_skConfig.drain == 1 && DrainAnyMovementTest();
-		g_config.tickMs = ProxyRtInt::ProxyOptions().AiUpdateTickMs();
+		g_config.tickMs = g_liveTick != kNoLive ? g_liveTick : ProxyRtInt::ProxyOptions().AiUpdateTickMs();
 		g_config.mainThread = 0;
+		EndTurnDecide();  // ticket 5642 (R5): the quick tick after End Turn (again at a live change of option 3: 5670)
 		if (g_config.tickMs >= 0)
 		{
 			g_config.mainThread = FindMainThread();
@@ -2018,18 +2703,47 @@ void ProxyPacing::OnUpdate()
 				HoldCountersLine(hl, sizeof(hl));
 				ProxyRtInt::Log("%s", hl);
 			}
+			if (CurrentState() == kActive && g_endOn != kEndTurnOff)
+			{
+				char el[760];  // ticket 5642, 5793
+				EndTurnCountersLine(el, sizeof(el));
+				ProxyRtInt::Log("%s", el);
+			}
 		}
 	}
 }
 
 void ProxyPacing::OnAfterUpdate()
 {
+	EndTurnUpdateEnd();  // ticket 5793: off = one read
+	if (g_configured && g_endOn)
+	{
+		// ticket 5642 (R5): a multiplayer game opens no window (an unknown answer counts as multiplayer)
+		bool mp = true;
+		if (!GlueMultiplayer(&mp)) mp = true;
+		EndTurnSetMultiplayer(mp);
+		if ((int)mp != g_endMpLast)
+		{
+			g_endMpLast = (int)mp;
+			ProxyRtInt::Log("pacing: the quick tick after End Turn: %s", mp ? "a multiplayer game (or no answer): no window"
+			                                                              : "a single-player game: windows open");
+		}
+	}
 	if (SkipState() != kActive) return;  // off, not installed or stopped: nothing read
 	SkipAfter(GlueScan, GlueQuick);
 }
 
 bool ProxyPacing::OnUnload(char* line, size_t cap)
 {
+	if (g_configured && g_endOn)
+	{
+		// ticket 5642 (R5)
+		EndTurnCancel(kEndTurnUnload);
+		EndTurnConfigure(kEndTurnOff);
+		char el[760];
+		EndTurnCountersLine(el, sizeof(el));
+		ProxyRtInt::Log("detach: %s", el);
+	}
 	if (g_configured && (g_skConfig.on == 1 || g_skConfig.on == 2))
 	{
 		char sk[700];  // ticket 0718
@@ -2053,5 +2767,53 @@ bool ProxyPacing::OnUnload(char* line, size_t cap)
 		ProxyRtInt::Log("detach: %s", dr);
 	}
 	return Restore("unload", line, cap);
+}
+
+// ---- ticket 5642 (R5): the four engine calls of the quick tick after End Turn ----------------------------------------
+// Found by the generator by name (proxy/gen/gen_runtime.py scan_hooks): the server's crossings of the DLL's calls on the
+// engine utility and the interface object. Each forwards to the generated body (EngFwd_) and only marks the window.
+bool EngHook_ICvEngineUtility4_sendTurnComplete(ICvEngineUtility4* self, vpipc::Reader& args, vpipc::Writer& ret,
+                                                vpipc::Channel& ch)
+{
+	const long id = ProxyPacing::EndTurnSend();
+	const bool ok = EngFwd_ICvEngineUtility4_sendTurnComplete(self, args, ret, ch);
+	if (ok)
+		ProxyPacing::EndTurnReturn(id);
+	else if (id)
+		ProxyPacing::EndTurnCancel(ProxyPacing::kEndTurnFailed);
+	return ok;
+}
+
+bool EngHook_ICvEngineUtility4_sendTurnUnready(ICvEngineUtility4* self, vpipc::Reader& args, vpipc::Writer& ret,
+                                               vpipc::Channel& ch)
+{
+	ProxyPacing::EndTurnCancel(ProxyPacing::kEndTurnUnready);
+	return EngFwd_ICvEngineUtility4_sendTurnUnready(self, args, ret, ch);
+}
+
+bool EngHook_ICvEngineUtility4_GameplayActivePlayerChanged(ICvEngineUtility4* self, vpipc::Reader& args,
+                                                           vpipc::Writer& ret, vpipc::Channel& ch)
+{
+	ProxyPacing::EndTurnCancel(ProxyPacing::kEndTurnPlayer);
+	return EngFwd_ICvEngineUtility4_GameplayActivePlayerChanged(self, args, ret, ch);
+}
+
+// The DLL calls this one through DLLUI, an ICvUserInterface2*, and the generator names a hook after the interface of the
+// DLL's pointer. Until 2026-12-18 it was named after CvDLLInterfaceIFaceBase, which the generator also knows and the DLL
+// never calls it through: built, and never run (the trace's "next" stayed empty). hutest makes the DLL's call and checks
+// the line below (ticket 5793).
+bool EngHook_ICvUserInterface2_PublishActivePlayerTurnStart(ICvUserInterface2* self, vpipc::Reader& args, vpipc::Writer& ret,
+                                                            vpipc::Channel& ch)
+{
+	static bool s_first = true;  // this call comes on the game-core thread only
+	if (s_first)
+	{
+		s_first = false;
+		if (EndTurnKey() != ProxyPacing::kEndTurnOff)
+			ProxyRtInt::Log("pacing: the quick tick after End Turn: the active player's turn start reaches the window's cancel "
+			                "(ICvUserInterface2, ticket 5793; said once, the counters line counts every one)");
+	}
+	ProxyPacing::EndTurnCancel(ProxyPacing::kEndTurnStart);
+	return EngFwd_ICvUserInterface2_PublishActivePlayerTurnStart(self, args, ret, ch);
 }
 #endif  // VP_PACING_OFFLINE

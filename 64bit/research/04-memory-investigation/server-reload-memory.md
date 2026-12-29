@@ -195,7 +195,8 @@ it [I]), then reused.
 - **The rebuild peak**: 250-310 MB above the settled value on huge, for the seconds of the rebuild; the process's peak
   commit stayed at or below 2,031 MB in every run.
 - **The EXE** grows 6-10 MB per reload in every arm, product and control alike (huge 1,439.8 -> 1,516.8 over six reloads;
-  Tiny 1,268.5 -> 1,294.9 over ten): not the server's, not measured further here.
+  Tiny 1,268.5 -> 1,294.9 over ten): not the server's, not measured further here. (2026-12-19, VP 5.5.1, a 180 x 94 save: 13.35 +- 0.67 MB per reload with `PackTerrain` on,
+  `../03-dll-engine-boundary/upstream-13810-terrain-memory.md` 9.5.1.)
 - No code change (MC answer #2081 on the ticket thread, 2026-11-15: no HeapCompact trial). Not measured: server.exe built
   from main (the renderer of epic 0169 with decals, fog, water and overlays beyond the release layout's); 30 AI turns
   before the reloads (3311's count); a second run of each arm; another GPU or driver.

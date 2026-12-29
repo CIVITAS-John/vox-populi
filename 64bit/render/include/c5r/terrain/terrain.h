@@ -70,6 +70,9 @@
 // Ticket 0665 (2026-11-22): with ColorSource::Caches and fallback Material (the product's default) a tile that is not land
 // and has no cache (open sea, the EXE's height class 1) is not drawn, as the EXE draws none; FrameStats::seaTilesHidden.
 // The other fallbacks (Constant, Height, Normal, WorldPos) still draw it. fog-after-camera-jump.md 6.
+// Ticket 5676 (2026-12-17; VP64 fork issue #101, CIVITAS-John): tessSubdivFromIni, the player's BicubicTerrainTessSubdiv
+// for Options::lodSubdiv by the EXE's own start-up rule; a draw whose LOD state no frame has accepted yet starts at
+// TessFactor = lodSubdiv (the EXE's TR+0x2428 at terrain creation), where it took 2 before. terrain-surface.md 17.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -282,6 +285,25 @@ Status exeFrameLod(uint32_t samplesX, uint32_t samplesY, float sx, float sy, flo
                    const float viewProj[16], uint32_t backBufferWidth, int triSize, int subdiv, LodFrame& out,
                    const uint8_t* listed = nullptr, std::vector<uint32_t>* visibleTiles = nullptr);
 
+// ---- The player's BicubicTerrainTessSubdiv (ticket 5676; terrain-surface.md 17) ----
+// The EXE reads `BicubicTerrainTessSubdiv` of [GraphicsDetailSettings] in the player's GraphicsSettingsDX11.ini as an
+// unsigned integer (registered at 0x5D9380, default 2 set at 0x5D8753) and at start-up rounds a value that is not a power
+// of two down to one (0x45411D..0x454138; 0 stays 0). The module takes the same value for Options::lodSubdiv with two
+// bounds of its own: a key that is missing, empty, not a plain decimal integer, or 0 gives kDefaultTessSubdiv (the EXE at
+// 0 draws no tessellated terrain [I]), and a value above kMaxTessSubdiv gives kMaxTessSubdiv (the hull shader's factor
+// limit; Options::lodSubdiv's range).
+const int kDefaultTessSubdiv = 2;
+const int kMaxTessSubdiv = 64;
+struct TessSubdivSetting {
+    int value = kDefaultTessSubdiv;   // what Options::lodSubdiv takes
+    bool found = false;               // the key was in [GraphicsDetailSettings]
+    std::string read;                 // the value text as read (trimmed); empty when not found
+    std::string why;                  // how value was reached: "as set", "rounded down to a power of two", ...
+};
+// From the text of a GraphicsSettingsDX11.ini (section and key names case-insensitive, `;` comments, CRLF or LF; the
+// first occurrence in the section counts). Never fails: anything unusable gives kDefaultTessSubdiv with `why` saying so.
+TessSubdivSetting tessSubdivFromIni(const std::string& iniText);
+
 struct Options {
     // TerrainShader pass 0..2 for every tile; -1 = the EXE's choice per tile (0x5C37E0 at the owner's settings, issue 0189):
     // pass 0 for a tile whose cache has a t8 (TileCache::second, the EXE's tile+0x2FC), else pass 1
@@ -293,7 +315,8 @@ struct Options {
     int lodLevel = kLodExe;
     uint32_t lodWidth = 0;       // the EXE's back-buffer width the rule scales by ([0x301056C]); 0 = the camera's width
     int lodTriSize = 4;          // BicubicTerrainTessTriSize (0xD90F18) at the owner's settings; 1..64
-    int lodSubdiv = 2;           // BicubicTerrainTessSubdiv (0xD90F14) at the owner's settings; 1..64
+    int lodSubdiv = 2;           // BicubicTerrainTessSubdiv (0xD90F14); 1..64. The server sets the player's value
+                                 // (tessSubdivFromIni, ticket 5676); 2 = the shipped default
     uint32_t tileD4 = 0;         // the EXE's tile+0xd4/+0xd8 for the cache uv (InvGridSize = 1/(d4 + 1)); 0 = P + 1 [I,
                                  // P16: set it from issue 3204's live value]; 1..1024
     ColorSource color = ColorSource::Caches;
@@ -315,6 +338,14 @@ struct Options {
     // Ticket 0753 (J3, record ahead): false = draw() issues and reads no GPU timestamp query (a draw recorded on a deferred
     // context, which cannot read one back); the caller times the list's execute with gpuTimingBegin / gpuTimingEnd
     bool gpuTiming = true;
+    // Ticket 5677 (VP64 fork issue #102, CIVITAS-John's idea; c5r/terrain/factor2grid.h): when the main pass's TessFactor
+    // is exactly 2, draw each tile as the shared factor-2 grid through the module's own VS (no hull or domain stage); the
+    // EXE's pixel shaders, constants and inputs stay. Other factors and the Screen Overlay pass are unchanged. Off by
+    // default (D255) until the comparisons and timings of terrain-surface.md 16 are accepted.
+    bool factor2Grid = false;
+    // Ticket 5677, tests only: bound as the geometry shader of the tile draws (a pass-through with stream output reads the
+    // primitives the rasteriser gets, from either path) and unbound after them; null (default) = no GS, as before.
+    ID3D11GeometryShader* testGs = nullptr;
 };
 
 struct FrameStats {
@@ -368,6 +399,7 @@ struct FrameStats {
     // by the module's cull or not. The census of 0306 (terrain-bake-passes.md 3.5.1) counts the EXE's frame the same way.
     uint32_t drawnKind[5] = {0, 0, 0, 0, 0};
     uint32_t listKind[5] = {0, 0, 0, 0, 0};
+    bool factor2Grid = false;    // ticket 5677: this draw used the factor-2 grid (Options::factor2Grid and TessFactor 2)
 };
 
 // Issue 0371: what a tile's t0 view is: a BC1 cache, a near pair of 256 or 512 (R8G8B8A8, terrain-bake-passes.md 3.5.1),

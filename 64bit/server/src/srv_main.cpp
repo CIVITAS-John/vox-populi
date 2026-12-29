@@ -18,17 +18,21 @@
 #include "feed/srv_render_events.h"	// ticket 4932: the DLL's render messages (export VP64RenderEvent)
 #include "srv_mp_digest.h"	// ticket 5431: the turn digest at the turn change
 #include "srv_options.h"
+#include "srv_dll_keys.h"	// ticket 5645: options the DLL reads from its environment
 #include "srv_power.h"	// bug 0118: power-throttling opt-out (header only)
 #include "srv_prefetch.h"	// ticket 0922: the server's own modules read ahead at start
 #include "srv_write_options.h"	// one-off 9081: the installer's build-time verbs
 #include "common/sqlite_api.h"	// Vox Deorum (vd-1832): build-database table comparison
+#include "srv_save_repack.h"  // ticket 5641: the background autosave's worker verb
 #include "remote/srv_dll_interface.h"	// ticket 4719: the interface version between the DLL and the server
 #include <stdio.h>
 #include <stdarg.h>
+#include <signal.h>
+#include <stdlib.h>
 #include <time.h>
+#include <sstream>
 #include <string>
 #include <vector>
-#include <sstream>
 #include <psapi.h>
 #include <delayimp.h>
 
@@ -592,6 +596,7 @@ namespace
 		}
 		Report("localization attach: %s", why.c_str());
 		MultiByteToWideChar(CP_ACP, 0, Cfg("dll").c_str(), -1, wsz, MAX_PATH);
+		Report("%s", SrvDllKeys::Apply(SrvOptions()).c_str());   // ticket 5645: before the DLL is loaded
 		s_hDll = LoadLibraryExW(wsz, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 		if(!s_hDll)
 		{
@@ -692,6 +697,42 @@ namespace
 
 	// ---- pregame (contract 4.1, 4.2; the reference host's steps) ----
 
+	// resetGame enables every victory. A supplied list replaces that default, even when empty.
+	void ConfigureVictories(ICvPreGame1* p)
+	{
+		const int count = s_pContext->GetNumVictoryInfos();
+		const bool useDefaults = s_cfg.find("victories") == s_cfg.end();
+		std::vector<bool> enabled(count, useDefaults);
+		std::istringstream list(Cfg("victories"));
+		std::string token;
+		while(std::getline(list, token, ','))
+		{
+			if(token.find_first_not_of(" \t") == std::string::npos)
+				continue;
+			char* end = NULL;
+			const long id = strtol(token.c_str(), &end, 10);
+			while(*end == ' ' || *end == '\t')
+				++end;
+			if(*end == '\0' && id >= 0 && id < count)
+				enabled[id] = true;
+			else
+				Report("victories: ignored invalid entry: %s", token.c_str());
+		}
+
+		std::string selected;
+		for(int i = 0; i < count; ++i)
+		{
+			p->setVictory((VictoryTypes)i, enabled[i]);
+			if(enabled[i])
+			{
+				if(!selected.empty())
+					selected += ",";
+				selected += std::to_string(i);
+			}
+		}
+		Report("victories: %s", selected.empty() ? "none" : selected.c_str());
+	}
+
 	void PhasePregame(void*)
 	{
 		ICvPreGame1* p = PreGame();
@@ -745,58 +786,7 @@ namespace
 		p->setGameSpeed((GameSpeedTypes)CfgInt("speed", 2));
 		p->setEra((EraTypes)CfgInt("era", 0));
 		p->setHandicap((PlayerTypes)0, (HandicapTypes)CfgInt("handicap", 5));
-		{
-			// Vox Deorum: vd-1736: apply the victories list exactly. An absent key keeps every defined victory
-			// enabled (resetGame's default); a present key enables only the listed IDs, so an empty value
-			// disables all of them. Non-numeric and unknown IDs are ignored and logged.
-			const int nVictories = s_pContext->GetNumVictoryInfos();
-			const std::map<std::string, std::string>::const_iterator itVictories = s_cfg.find("victories");
-			std::vector<bool> aVictory((size_t)nVictories, itVictories == s_cfg.end());
-			std::string strIgnored;
-			if(itVictories != s_cfg.end())
-			{
-				std::istringstream ss(itVictories->second);
-				std::string token;
-				while(std::getline(ss, token, ','))
-				{
-					const size_t first = token.find_first_not_of(" \t");
-					const size_t last = token.find_last_not_of(" \t");
-					if(first == std::string::npos)
-						continue;
-					token = token.substr(first, last - first + 1);
-					char* pEnd = NULL;
-					const long lVictory = strtol(token.c_str(), &pEnd, 10);
-					if(*pEnd == 0 && lVictory >= 0 && lVictory < nVictories)
-						aVictory[(size_t)lVictory] = true;
-					else
-					{
-						if(!strIgnored.empty())
-							strIgnored += ",";
-						strIgnored += token;
-					}
-				}
-			}
-			std::string strEnabled;
-			int nEnabled = 0;
-			for(int i = 0; i < nVictories; ++i)
-			{
-				p->setVictory((VictoryTypes)i, aVictory[(size_t)i]);
-				if(aVictory[(size_t)i])
-				{
-					char sz[16];
-					sprintf_s(sz, "%d", i);
-					if(!strEnabled.empty())
-						strEnabled += ",";
-					strEnabled += sz;
-					++nEnabled;
-				}
-			}
-			Report("victories: %d of %d enabled: %s (%s)", nEnabled, nVictories,
-			       nEnabled ? strEnabled.c_str() : "none",
-			       itVictories == s_cfg.end() ? "key absent, default all" : "server.cfg list");
-			if(!strIgnored.empty())
-				Report("victories: ignored invalid entries: %s", strIgnored.c_str());
-		}
+		ConfigureVictories(p);
 		p->setMaxTurns(CfgInt("max_turns", 0));
 		p->ResetGameOptions();
 		p->ResetMapOptions();
@@ -1010,11 +1000,13 @@ namespace
 	}
 
 	// Give the controller time to service requests even when no simulation updates are allowed.
-	bool PollController()
+	// present: false when no StandalonePoll is defined, so that no Lua runs while the game is held (ticket 5710).
+	bool PollController(bool& present)
 	{
 		lua_State* L = LuaMain();
 		lua_getglobal(L, "StandalonePoll");
-		if(lua_isnil(L, -1))
+		present = !lua_isnil(L, -1);
+		if(!present)
 		{
 			lua_pop(L, 1);
 			return false;
@@ -1058,7 +1050,10 @@ namespace
 		ICvGame1* pGame = s_pContext->GetGame();
 		const int iTurn = pGame->GetGameTurn();
 		pGame->Destroy();
-		const int nTurns = s_iTargetTurn - iTurn;
+		// Ticket 5914: the DLL counts the autoplay down before it raises the turn, so a run armed for exactly its turns
+		// begins the target turn with player 0 a human again, and a save of that turn does not play on as the game would
+		// have. save_continuable=1 arms one turn more; without it the end state is that of the 32-bit host.
+		const int nTurns = s_iTargetTurn - iTurn + (CfgInt("save_continuable", 0) ? 1 : 0);
 		char sz[512];
 		sprintf_s(sz, "Game.SetOption('GAMEOPTION_QUICK_COMBAT', true); Game.SetOption('GAMEOPTION_QUICK_MOVEMENT', true); "
 		              "Game.SetAIAutoPlay(%d, 0)", nTurns);
@@ -1095,6 +1090,14 @@ namespace
 			WaitForSingleObject(s_hGo, INFINITE);
 			if(s_bQuit)
 				return 0;
+			SrvLiveOptions::NoteNetworkGame(s_pContext);   // ticket 5670: the game type for the network hold
+			if(SrvLiveOptions::DllDue())   // ticket 5668: the DLL's safe point, before the Update
+			{
+				ICvGame1* pGame = s_pContext->GetGame();
+				const int iTurn = pGame->GetGameTurn();
+				pGame->Destroy();
+				SrvLiveOptions::AtDllSafePoint(iTurn, s_pContext);   // ticket 5670: the context for the apply step
+			}
 			SrvSetCoreThreadUpdating(true);
 			const char* szPrev = s_szPhase;
 			s_szPhase = "Update (core thread)";
@@ -1181,7 +1184,8 @@ namespace
 		double tTurn = NowS();
 		long lTurnUpdates = 0;
 		const long lMaxUpdatesPerTurn = CfgInt("max_updates_per_turn", 2000);
-		const int nIdle = CfgInt("idle_updates", 10);
+		// Ticket 5914: with the autoplay still on, idle Updates would play the target turn on before the final save.
+		const int nIdle = CfgInt("save_continuable", 0) ? 0 : CfgInt("idle_updates", 10);
 		const int timeout = CfgInt("turn_timeout_seconds", -1);
 		double tActive = tTurn;
 		while(iTurn < s_iTargetTurn && !s_bClose)
@@ -1189,12 +1193,19 @@ namespace
 			if(s_bManaged)
 			{
 				const double before = NowS();
-				const bool hold = PollController();
+				bool present = false;
+				const bool hold = PollController(present);
 				if(s_bClose || s_bFailed)
 					break;
 				ICvGame1* game = s_pContext->GetGame();
 				const bool paused = game->IsPaused();
 				game->Destroy();
+				if(paused && !present)
+				{
+					// Ticket 5710: nothing could ever resume or close it (e.g. the probe file had an error).
+					Fail("the game is paused and no StandalonePoll is defined to resume or close it");
+					break;
+				}
 				if(hold || paused)
 				{
 					Sleep(10);
@@ -1202,6 +1213,7 @@ namespace
 					continue;
 				}
 			}
+			SrvLiveOptions::TestHookAtTurn(iTurn);   // ticket 5668 (TEST ONLY options_live_test; nothing without the key)
 			if(!OneUpdate())
 			{
 				Fail("exception in Update");
@@ -1265,7 +1277,13 @@ namespace
 		// No idle Updates after the end of a game: they would play the stopped turn on (bug 0094).
 		while(s_bManaged && s_bGameOver && !s_bFailed && !s_bClose)
 		{
-			PollController();
+			bool present = false;
+			PollController(present);
+			if(!present)
+			{
+				Report("managed: no StandalonePoll to collect the results; ending as an ordinary run");   // ticket 5710
+				break;
+			}
 			Sleep(10);
 		}
 		if(s_bClose)
@@ -1753,7 +1771,54 @@ f:close()
 }
 
 // Issue 2703: srv_guard writes its fail-closed line (a veto that failed on a later thread) here as well.
-static void GuardLogSink(const char* szLine) { SrvLog("%s", szLine); }
+static void GuardLogSink(const char* szLine)
+{
+	SrvLog("%s", szLine);
+	srvrender::LogSync(2000);	// ticket 6016: the guard ends the process next; the queued line is written first (at most 2 s)
+}
+
+// Ticket 6034: the C runtime ends the process itself, past every exception filter, for abort() (also a pure virtual call and
+// std::terminate) and for an invalid parameter; what the log writer had not written yet was lost. The queued lines and one that
+// says why are written first, 2 s for both at most; then the runtime ends the process as before (exit 3, 0xC0000409). Reached
+// from every module that uses the runtime's DLL. No thread is started and nothing loaded here: the loader's lock can be held.
+static void CrtEndFlush(const char* szWhat)
+{
+	static thread_local bool t_in = false;	// a failure in here ends at once
+	if(t_in)
+		return;
+	t_in = true;
+	const ULONGLONG end = GetTickCount64() + 2000;
+	if(!srvrender::LogSync(2000))
+		return;
+	SrvLog("server: FAILED: the C runtime ends the process: %s, thread %lu", szWhat, GetCurrentThreadId());
+	const ULONGLONG now = GetTickCount64();
+	srvrender::LogSync(now < end ? (DWORD)(end - now) : 0);
+}
+static void __cdecl OnCrtAbort(int)
+{
+	signal(SIGABRT, OnCrtAbort);	// the runtime took it off: a second thread's abort would end the process during this one's wait
+	CrtEndFlush("abort (called, a pure virtual call or std::terminate), exit code 3");
+}
+static void __cdecl OnCrtInvalidParameter(const wchar_t* expr, const wchar_t* func, const wchar_t* file, unsigned int line, uintptr_t r)
+{
+	CrtEndFlush("an invalid parameter in a call of it, exit code 0xC0000409");
+	_invoke_watson(expr, func, file, line, r);	// what the runtime does without a handler; returning would go on with the call
+}
+static void CrtEndInstall()
+{
+	signal(SIGABRT, OnCrtAbort);
+	_set_invalid_parameter_handler(OnCrtInvalidParameter);
+	// The writer's thread cannot begin while a library is loaded (the loader's lock): an end in a DllMain would find it not
+	// running yet and lose every line. So it has written its first line before anything is loaded. Without a writer: no wait.
+	LARGE_INTEGER f, a, b;
+	QueryPerformanceFrequency(&f);
+	QueryPerformanceCounter(&a);
+	const bool bRan = srvrender::LogSync(2000);
+	QueryPerformanceCounter(&b);
+	SrvLog("server: %sthe C runtime's ends write the log first; waited %.1f ms for the log writer's start (ticket 6034)",
+	       bRan ? "" : "LOUD: the log writer has not run within 2 s: an end while a library is loaded can lose lines; ",
+	       (b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart);
+}
 
 // Vox Deorum: stop this private game if its launcher disappears without draining it.
 static DWORD WINAPI WaitForLauncher(void* parent)
@@ -1792,6 +1857,13 @@ int main(int argc, char** argv)
 	// before everything else: they write two files from the options table and exit, with no guard, log, window or DLL.
 	{
 		const int iVerb = SrvWriteOptionsVerb(argc, argv);
+		if(iVerb >= 0)
+			return iVerb;
+	}
+	// Ticket 5641 (R1, the background autosave): `--stored-save-repack IN OUT` is the proxy's worker: it re-deflates a
+	// stored autosave from one inherited handle into another and exits (srv_save_repack.h); no guard, log, window or DLL.
+	{
+		const int iVerb = SrvSaveRepack::Worker::Verb(argc, argv);
 		if(iVerb >= 0)
 			return iVerb;
 	}
@@ -1965,6 +2037,7 @@ int main(int argc, char** argv)
 	       "thread; a stalled disk makes it wait, not the render thread (queue 4096 lines / 4 MiB)"
 	       : "LOUD: the log writer could not be started: the logs are written by each thread itself");   // ticket 5054
 	SrvExeCrash::SetLogSync(&srvrender::LogSync);
+	CrtEndInstall();	// ticket 6034, both modes; after _set_abort_behavior above, which stays as it is
 	SrvOptionsLoad();	// one-off 9042: the player's options file (server.cfg options_file=), both modes
 	StartPrefetchAndTestKeys();	// ticket 0922, both modes
 	if(bRemote)

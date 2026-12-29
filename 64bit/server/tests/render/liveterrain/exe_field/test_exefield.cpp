@@ -17,6 +17,7 @@
 #endif
 #include <windows.h>
 #include "srv_liveterrain_exefield.h"
+#include "../../../../../proxy/include/vp_terrainspare.h"   // ticket 5780
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
@@ -73,16 +74,33 @@ struct Mock
 		memcpy(&v, (layer ? dir8 : dir16) + (size_t)tile * 8 + 4, 4);
 		return v;
 	}
+	uint16_t state(int layer, uint32_t tile) const
+	{
+		uint16_t v;
+		memcpy(&v, (layer ? dir8 : dir16) + (size_t)tile * 8, 2);
+		return v;
+	}
+	uint32_t get32(size_t off) const
+	{
+		uint32_t v;
+		memcpy(&v, obj + off, 4);
+		return v;
+	}
+	// the two getters read as the EXE's do: the state first, a packed block's value from the entry
 	uint16_t h(uint32_t x, uint32_t y) const
 	{
 		const uint32_t t = (y / 16) * tilesX + x / 16;
 		uint16_t v;
+		if(state(0, t) != 0)
+			return (uint16_t)idx(0, t);
 		memcpy(&v, pool16 + ((size_t)idx(0, t) * 256 + (y % 16) * 16 + (x % 16)) * 2, 2);
 		return v;
 	}
 	uint8_t m(uint32_t x, uint32_t y) const
 	{
 		const uint32_t t = (y / 16) * tilesX + x / 16;
+		if(state(1, t) != 0)
+			return (uint8_t)idx(1, t);
 		return pool8[(size_t)idx(1, t) * 256 + (y % 16) * 16 + (x % 16)];
 	}
 	uint8_t* sampleAddr16(uint32_t x, uint32_t y) const
@@ -128,6 +146,11 @@ static uint8_t* AllocInImageWindow(size_t size, uint64_t& high)
 }
 
 // A field of mapW x mapH plots with a deterministic pattern; scrambled: the pool slots in reverse tile order.
+// Ticket 5780: with g_flat most blocks hold one value, as open sea and flat land do (heights in and out of the marsh range).
+static bool g_flat = false;
+static bool FlatH(uint32_t tx, uint32_t ty) { return (tx + ty) % 3 != 0; }
+static bool FlatM(uint32_t tx, uint32_t ty) { return (tx * 5 + ty) % 7 != 0; }
+static uint16_t FlatHeight(uint32_t tx, uint32_t ty) { return (uint16_t)((tx / 2 + ty / 2) % 2 ? 15300 : 2000 + tx); }
 static bool MakeMock(Mock& mk, uint32_t mapW, uint32_t mapH, bool scrambled)
 {
 	HeightGrid& g = mk.field;
@@ -145,6 +168,10 @@ static bool MakeMock(Mock& mk, uint32_t mapW, uint32_t mapH, bool scrambled)
 		{
 			g.h[g.index(x, y)] = (uint16_t)(x * 131u + y * 977u + (x * y) % 61u);
 			g.mat[g.index(x, y)] = (uint8_t)((x / 7 + y / 5) % 41);
+			if(g_flat && FlatH(x / 16, y / 16))
+				g.h[g.index(x, y)] = FlatHeight(x / 16, y / 16);
+			if(g_flat && FlatM(x / 16, y / 16))
+				g.mat[g.index(x, y)] = (uint8_t)((x / 16 + y / 16) % 41);
 		}
 	mk.tilesX = g.samplesX / 16;
 	mk.tilesY = g.samplesY / 16;
@@ -343,12 +370,12 @@ static void CaseRefusals()
 	Refusal("rect outside", "outside the field", [](Mock& m, HeightGrid&, W& w, ExeFieldTarget&) { w[0].x0 = m.field.samplesX - 10; });
 	Refusal("negative x as from a bad cast", "outside the field", [](Mock&, HeightGrid&, W& w, ExeFieldTarget&) { w[0].x0 = (uint32_t)-5; });
 	Refusal("arrays short", "heights and", [](Mock&, HeightGrid&, W& w, ExeFieldTarget&) { w[0].materials.pop_back(); });
-	Refusal("u16 constant tile", "not pooled", [](Mock& m, HeightGrid&, W&, ExeFieldTarget&) {
-		const uint16_t st = 1;
+	Refusal("u16 directory state unknown", "directory state 7", [](Mock& m, HeightGrid&, W&, ExeFieldTarget&) {
+		const uint16_t st = 7;
 		memcpy(m.dir16 + (size_t)(3 * m.tilesX + 3) * 8, &st, 2);
 	});
-	Refusal("u8 constant tile", "not pooled", [](Mock& m, HeightGrid&, W&, ExeFieldTarget&) {
-		const uint16_t st = 1;
+	Refusal("u8 directory state unknown", "directory state 2", [](Mock& m, HeightGrid&, W&, ExeFieldTarget&) {
+		const uint16_t st = 2;
 		memcpy(m.dir8 + (size_t)(4 * m.tilesX + 4) * 8, &st, 2);
 	});
 	Refusal("pool index past the pool", "past the pool", [](Mock& m, HeightGrid&, W&, ExeFieldTarget&) {
@@ -692,6 +719,351 @@ static void CaseCost()
 	}
 }
 
+// ---------------------------------------------------------------- ticket 5780: packed blocks
+// Packs the mock as the proxy packs the EXE's field (vp_terrainspare.h): one-value blocks into their entries, the rest to
+// the front of each pool, `spares` marked blocks behind them (inside size), one free block behind size per packed kind block
+// the marsh stamp can reach. Returns the number of packed blocks of a layer in packed[].
+static void PackMock(Mock& mk, uint32_t spares, uint32_t packed[2], uint32_t& marsh)
+{
+	marsh = 0;
+	std::vector<uint8_t> was16(mk.pool16, mk.pool16 + (size_t)mk.nTiles * 512);
+	for(int l = 0; l < 2; ++l)
+	{
+		const uint32_t tb = l ? 256 : 512, w = l ? 1 : 2;
+		uint8_t *dir = l ? mk.dir8 : mk.dir16, *pool = l ? mk.pool8 : mk.pool16;
+		const std::vector<uint8_t> old(pool, pool + (size_t)mk.nTiles * tb);
+		uint32_t kept = 0;
+		packed[l] = 0;
+		for(uint32_t t = 0; t < mk.nTiles; ++t)
+		{
+			const uint8_t* b = &old[(size_t)mk.idx(l, t) * tb];
+			uint8_t e[8] = {};
+			if(memcmp(b, b + w, tb - w) == 0)
+			{
+				const uint16_t st = 1;
+				memcpy(e, &st, 2);
+				memcpy(e + 4, b, w);
+				++packed[l];
+				uint16_t hh[256];
+				for(uint32_t k = 0; k < 256; ++k)
+					hh[k] = mk.field.h[mk.field.index((t % mk.tilesX) * 16 + k % 16, (t / mk.tilesX) * 16 + k / 16)];
+				marsh += l == 1 && vpterrainspare::MarshCanWrite(hh, 256) ? 1 : 0;
+			}
+			else
+			{
+				memcpy(pool + (size_t)kept * tb, b, tb);
+				memcpy(e + 4, &kept, 4);
+				++kept;
+			}
+			memcpy(dir + (size_t)t * 8, e, 8);
+		}
+		for(uint32_t k = 0; k < spares; ++k)
+		{
+			memset(pool + (size_t)(kept + k) * tb, 0, tb);
+			vpterrainspare::MakeMark(pool + (size_t)(kept + k) * tb, (uint32_t)l, kept + k);
+		}
+		const uint32_t size = kept + spares, cap = size + (l ? marsh : 0), none = 0x0FFFFFFF;
+		mk.put32((l ? 0x4C : 0x0C) + 0x14, none);
+		mk.put32((l ? 0x4C : 0x0C) + 0x18, size);
+		mk.put32((l ? 0x4C : 0x0C) + 0x20, size);
+		mk.put32((l ? 0x4C : 0x0C) + 0x24, cap);
+		// what a smaller pool no longer has: 0xEE, so that a write or read past it shows
+		memset(pool + (size_t)cap * tb, 0xEE, (size_t)(mk.nTiles - cap) * tb);
+	}
+}
+static bool PastPoolUntouched(const Mock& mk)
+{
+	for(int l = 0; l < 2; ++l)
+	{
+		const uint32_t tb = l ? 256 : 512, cap = mk.get32((l ? 0x4C : 0x0C) + 0x24);
+		const uint8_t* pool = l ? mk.pool8 : mk.pool16;
+		for(size_t i = (size_t)cap * tb; i < (size_t)mk.nTiles * tb; ++i)
+			if(pool[i] != 0xEE)
+				return false;
+	}
+	return true;
+}
+static uint32_t MarksLeft(const Mock& mk, int l)
+{
+	uint32_t n = 0;
+	const uint32_t tb = l ? 256 : 512, size = mk.get32((l ? 0x4C : 0x0C) + 0x20);
+	for(uint32_t i = 0; i < size; ++i)
+		n += vpterrainspare::IsMark((l ? mk.pool8 : mk.pool16) + (size_t)i * tb, (uint32_t)l, i) ? 1 : 0;
+	return n;
+}
+// Every entry in the pool names its own block inside size, and none names a marked spare.
+static bool EntriesSound(const Mock& mk)
+{
+	for(int l = 0; l < 2; ++l)
+	{
+		const uint32_t size = mk.get32((l ? 0x4C : 0x0C) + 0x20), tb = l ? 256 : 512;
+		std::vector<bool> seen(size, false);
+		for(uint32_t t = 0; t < mk.nTiles; ++t)
+		{
+			if(mk.state(l, t) != 0)
+				continue;
+			const uint32_t i = mk.idx(l, t);
+			if(i >= size || seen[i] || vpterrainspare::IsMark((l ? mk.pool8 : mk.pool16) + (size_t)i * tb, (uint32_t)l, i))
+				return false;
+			seen[i] = true;
+		}
+	}
+	return true;
+}
+// The EXE's texel setter of the kind layer by its description (research/03 upstream-13810-terrain-memory.md 9): a packed
+// block gets the block behind size first. False when the pool is full (the EXE would grow it: must never happen).
+static bool GameSetKind(Mock& mk, uint32_t x, uint32_t y, uint8_t v)
+{
+	const uint32_t t = (y / 16) * mk.tilesX + x / 16;
+	if(mk.state(1, t) != 0)
+	{
+		const uint32_t size = mk.get32(0x4C + 0x20), zero = 0;
+		if(size == mk.get32(0x4C + 0x24))
+			return false;
+		memset(mk.pool8 + (size_t)size * 256, (int)(mk.idx(1, t) & 0xFF), 256);
+		mk.put32(0x4C + 0x20, size + 1);
+		mk.put32(0x4C + 0x18, mk.get32(0x4C + 0x18) + 1);
+		memcpy(mk.dir8 + (size_t)t * 8, &zero, 2);
+		memcpy(mk.dir8 + (size_t)t * 8 + 4, &size, 4);
+	}
+	mk.pool8[(size_t)mk.idx(1, t) * 256 + (y % 16) * 16 + x % 16] = v;
+	return true;
+}
+static bool PackedMock(Mock& mk, uint32_t spares, uint32_t packed[2], uint32_t& marsh)
+{
+	g_flat = true;
+	const bool ok = MakeMock(mk, 6, 6, true);
+	g_flat = false;
+	if(ok)
+		PackMock(mk, spares, packed, marsh);
+	return ok && Diff(mk, mk.field) == 0 && EntriesSound(mk);
+}
+
+static void CasePacked()
+{
+	uint32_t pk[2], marsh;
+	// a coast or height change over packed and pooled blocks: written, every sample right, spares taken, the rest untouched
+	{
+		Mock mk;
+		CHECK(PackedMock(mk, 64, pk, marsh), "mock");
+		CHECK(pk[0] > mk.nTiles / 2 && pk[1] > mk.nTiles / 2 && marsh > 0, "packed %u + %u of %u, marsh %u", pk[0], pk[1], mk.nTiles, marsh);
+		std::vector<OwnRect> win = {RandRect(mk.field, 37, 50, 70, 45), RandRect(mk.field, 130, 200, 64, 64)};
+		const HeightGrid exp = Applied(mk.field, win);
+		const uint32_t cnt[4] = {mk.get32(0x0C + 0x18), mk.get32(0x0C + 0x20), mk.get32(0x4C + 0x18), mk.get32(0x4C + 0x20)};
+		ExeFieldResult r = WriteExeFieldWindow(mk.target(), mk.field, win);
+		printf("  %s\n", r.line.c_str());
+		CHECK(r.status == ExeFieldStatus::Written, "%s", r.line.c_str());
+		CHECK(Diff(mk, exp) == 0, "%llu samples differ", (unsigned long long)Diff(mk, exp));
+		CHECK(r.unpacked[0] > 0 && r.unpacked[1] > 0, "unpacked %u + %u", r.unpacked[0], r.unpacked[1]);
+		CHECK(MarksLeft(mk, 0) == 64 - r.unpacked[0] && MarksLeft(mk, 1) == 64 - r.unpacked[1], "marks left %u + %u", MarksLeft(mk, 0),
+		      MarksLeft(mk, 1));
+		CHECK(r.sparesLeft[0] == 64 - r.unpacked[0] && r.sparesLeft[1] == 64 - r.unpacked[1], "spares left %u + %u", r.sparesLeft[0],
+		      r.sparesLeft[1]);
+		CHECK(EntriesSound(mk) && PastPoolUntouched(mk), "entries or the bytes past the pool");
+		CHECK(cnt[0] == mk.get32(0x0C + 0x18) && cnt[1] == mk.get32(0x0C + 0x20) && cnt[2] == mk.get32(0x4C + 0x18) &&
+		      cnt[3] == mk.get32(0x4C + 0x20), "the pools' counters were written");
+		// the next change over the same blocks takes no new spare
+		std::vector<OwnRect> w2 = {RandRect(exp, 37, 50, 70, 45)};
+		ExeFieldResult r2 = WriteExeFieldWindow(mk.target(), exp, w2);
+		CHECK(r2.status == ExeFieldStatus::Written && !r2.unpacked[0] && !r2.unpacked[1] && Diff(mk, Applied(exp, w2)) == 0, "%s",
+		      r2.line.c_str());
+	}
+	// the new content is one value again: the block stays packed, no spare; the marsh rule: heights that come into the marsh
+	// range give the kind block its own pool block, and the marsh stamp over the whole map never finds the pool full
+	for(int into = 0; into < 2; ++into)
+	{
+		Mock mk;
+		CHECK(PackedMock(mk, 64, pk, marsh), "mock");
+		uint32_t tx = 0, ty = 0;
+		for(uint32_t t = 0; t < mk.nTiles; ++t)   // a tile packed in both layers, outside the marsh range
+			if(mk.state(0, t) == 1 && mk.state(1, t) == 1 && mk.idx(0, t) < 13000)
+			{
+				tx = t % mk.tilesX;
+				ty = t / mk.tilesX;
+				break;
+			}
+		OwnRect w{tx * 16, ty * 16, 16, 16, {}, {}};
+		w.heights.assign(256, into ? (uint16_t)15000 : (uint16_t)900);
+		w.materials.assign(256, mk.m(tx * 16, ty * 16));
+		std::vector<OwnRect> win = {w};
+		ExeFieldResult r = WriteExeFieldWindow(mk.target(), mk.field, win);
+		printf("  %s\n", r.line.c_str());
+		CHECK(r.status == ExeFieldStatus::Written && Diff(mk, Applied(mk.field, win)) == 0, "%s", r.line.c_str());
+		CHECK(r.unpacked[0] == 0 && r.unpacked[1] == (uint32_t)into, "unpacked %u + %u", r.unpacked[0], r.unpacked[1]);
+		CHECK(mk.state(0, ty * mk.tilesX + tx) == 1 && mk.state(1, ty * mk.tilesX + tx) == (into ? 0 : 1), "states");
+		HeightGrid e = Applied(mk.field, win);
+		bool room = true;
+		for(uint32_t y = 0; y < e.samplesY; y += 5)
+			for(uint32_t x = 0; x < e.samplesX; x += 5)
+				if(mk.h(x, y) > 13000 && mk.h(x, y) < 18000)
+				{
+					room = room && GameSetKind(mk, x, y, 5);
+					e.mat[e.index(x, y)] = 5;
+				}
+		CHECK(room, "the marsh stamp found the kind pool full");
+		CHECK(Diff(mk, e) == 0 && EntriesSound(mk) && PastPoolUntouched(mk), "after the marsh stamp");
+		CHECK(MarksLeft(mk, 1) == 64 - (uint32_t)into, "the marsh stamp took a spare of the server's");
+	}
+	// too few spares, and none: refused before any write
+	for(uint32_t sp = 0; sp < 4; sp += 3)
+	{
+		Mock mk;
+		CHECK(PackedMock(mk, sp, pk, marsh), "mock");
+		std::vector<uint8_t> snap(mk.base, mk.base + mk.size);
+		std::vector<OwnRect> win = {RandRect(mk.field, 10, 10, 120, 120)};
+		ExeFieldResult r = WriteExeFieldWindow(mk.target(), mk.field, win);
+		printf("  %s\n", r.line.c_str());
+		CHECK(r.status == ExeFieldStatus::Refused && r.writes == 0 && Has(r.line, "spare(s) are left") && Has(r.line, "LOUD"), "%s",
+		      r.line.c_str());
+		CHECK(memcmp(snap.data(), mk.base, mk.size) == 0, "changed by a refused call");
+	}
+	// a block no entry names but without its mark is never taken
+	{
+		Mock mk;
+		CHECK(PackedMock(mk, 64, pk, marsh), "mock");
+		const uint32_t size = mk.get32(0x0C + 0x20);
+		for(uint32_t i = size - 64; i < size; ++i)
+			mk.pool16[(size_t)i * 512 + 12] ^= 1;
+		std::vector<OwnRect> win = {RandRect(mk.field, 10, 10, 60, 60)};
+		ExeFieldResult r = WriteExeFieldWindow(mk.target(), mk.field, win);
+		CHECK(r.status == ExeFieldStatus::Refused && r.writes == 0 && Has(r.line, " 0 spare(s)"), "%s", r.line.c_str());
+	}
+	// the EXE's field differs in a packed block
+	{
+		Mock mk;
+		CHECK(PackedMock(mk, 64, pk, marsh), "mock");
+		HeightGrid before = mk.field;
+		for(uint32_t t = 0; t < mk.nTiles; ++t)
+			if(mk.state(0, t) == 1)
+			{
+				before.h[before.index((t % mk.tilesX) * 16 + 3, (t / mk.tilesX) * 16 + 3)] ^= 1;
+				std::vector<OwnRect> win = {RandRect(before, (t % mk.tilesX) * 16, (t / mk.tilesX) * 16, 16, 16)};
+				ExeFieldResult r = WriteExeFieldWindow(mk.target(), before, win);
+				CHECK(r.status == ExeFieldStatus::Refused && r.writes == 0 && Has(r.line, "differs from the server's"), "%s",
+				      r.line.c_str());
+				break;
+			}
+	}
+	// the object changes before each of the writes in turn (a load began): no restore, and every entry is sound at that moment
+	uint32_t writes = 0;
+	{
+		Mock mk;
+		CHECK(PackedMock(mk, 64, pk, marsh), "mock");
+		std::vector<OwnRect> win = {OwnRect{32, 32, 24, 24, std::vector<uint16_t>(576, 30000), std::vector<uint8_t>(576, 7)}};
+		writes = WriteExeFieldWindow(mk.target(), mk.field, win).writes;
+		CHECK(writes > 4, "writes %u", writes);
+	}
+	for(uint32_t stop = 0; stop < writes; ++stop)
+	{
+		Mock mk;
+		CHECK(PackedMock(mk, 64, pk, marsh), "mock");
+		std::vector<OwnRect> win = {OwnRect{32, 32, 24, 24, std::vector<uint16_t>(576, 30000), std::vector<uint8_t>(576, 7)}};
+		std::vector<uint8_t> snap(mk.base, mk.base + mk.size);
+		struct Ctx { Mock* m; uint32_t stop; } c{&mk, stop};
+		ExeFieldTarget t = mk.target();
+		t.testCtx = &c;
+		t.testBeforeWrite = [](void* p, uint32_t k) {
+			Ctx* c2 = (Ctx*)p;
+			if(k == c2->stop)
+				c2->m->obj[0x09] = 0;   // the object changed: a load began
+		};
+		ExeFieldResult r = WriteExeFieldWindow(t, mk.field, win);
+		CHECK(r.status == (stop ? ExeFieldStatus::RollbackFailed : ExeFieldStatus::Refused) && Has(r.line, "not restored"), "stop %u: %s",
+		      stop, r.line.c_str());
+		mk.obj[0x09] = 1;
+		CHECK(EntriesSound(mk), "stop %u: an entry names a block that is not its own", stop);
+		if(stop == 0)
+			CHECK(memcmp(snap.data(), mk.base, mk.size) == 0, "stop 0 wrote");
+	}
+	// the directory page is read-only when the entries are due: the pool writes are rolled back, the marks too
+	for(int l = 0; l < 2; ++l)
+	{
+		Mock mk;
+		CHECK(PackedMock(mk, 64, pk, marsh), "mock");
+		std::vector<OwnRect> win = {OwnRect{32, 32, 24, 24, std::vector<uint16_t>(576, 30000), std::vector<uint8_t>(576, 7)}};
+		std::vector<uint8_t> snap(mk.base, mk.base + mk.size);
+		struct Ctx { Mock* m; int l; } c{&mk, l};
+		ExeFieldTarget t = mk.target();
+		t.testCtx = &c;
+		t.testBeforeWrite = [](void* p, uint32_t k) {
+			Ctx* c2 = (Ctx*)p;
+			DWORD old;
+			if(k == 0)
+				VirtualProtect(c2->l ? c2->m->dir8 : c2->m->dir16, 4096, PAGE_READONLY, &old);
+		};
+		ExeFieldResult r = WriteExeFieldWindow(t, mk.field, win);
+		printf("  %s\n", r.line.c_str());
+		DWORD old;
+		VirtualProtect(l ? mk.dir8 : mk.dir16, 4096, PAGE_READWRITE, &old);
+		CHECK(r.status == ExeFieldStatus::RolledBack, "%s", r.line.c_str());
+		CHECK(Diff(mk, mk.field) == 0 && EntriesSound(mk), "layer %d: the field is not the old one", l);
+		// the u16 entries were changed before the u8 page failed: those blocks stay in the pool with their old content (no
+		// entry ever goes from a pool block back to a value: a reader between its two loads would use it as an index)
+		CHECK(l || memcmp(snap.data(), mk.base, mk.size) == 0, "layer %d: not restored byte for byte", l);
+		bool back = false;
+		for(uint32_t k = 0; k < mk.nTiles; ++k)
+		{
+			uint16_t was;
+			memcpy(&was, &snap[(size_t)((l ? mk.dir16 : mk.dir8) - mk.base) + (size_t)k * 8], 2);
+			back = back || (was == 1 && mk.state(l ? 0 : 1, k) == 0);
+		}
+		CHECK(back == (l == 1) && Has(r.line, "keep their new pool block") == (l == 1), "layer %d: %s", l, r.line.c_str());
+		CHECK(MarksLeft(mk, 0) + (l ? r.unpacked[0] : 0) == 64 && MarksLeft(mk, 1) == 64, "marks %u + %u", MarksLeft(mk, 0), MarksLeft(mk, 1));
+		// and the same window goes in at the next try
+		ExeFieldResult again = WriteExeFieldWindow(mk.target(), mk.field, win);
+		CHECK(again.status == ExeFieldStatus::Written && Diff(mk, Applied(mk.field, win)) == 0 && EntriesSound(mk), "%s", again.line.c_str());
+	}
+	// a marsh stamp unpacks a touched kind block and lets the pool's size grow while the call writes: rolled back, its texel stays
+	{
+		Mock mk;
+		CHECK(PackedMock(mk, 64, pk, marsh), "mock");
+		uint32_t tile = 0;
+		for(uint32_t t = 0; t < mk.nTiles; ++t)
+			if(mk.state(0, t) == 1 && mk.state(1, t) == 1 && mk.idx(0, t) == 15300)
+				tile = t;
+		const uint32_t x0 = (tile % mk.tilesX) * 16, y0 = (tile / mk.tilesX) * 16;
+		std::vector<OwnRect> win = {RandRect(mk.field, x0, y0, 16, 16)};
+		struct Ctx { Mock* m; uint32_t x, y; } c{&mk, x0, y0};
+		ExeFieldTarget t = mk.target();
+		t.testCtx = &c;
+		t.testBeforeWrite = [](void* p, uint32_t k) {
+			Ctx* c2 = (Ctx*)p;
+			if(k == 0)
+				GameSetKind(*c2->m, c2->x, c2->y, 40);
+		};
+		ExeFieldResult r = WriteExeFieldWindow(t, mk.field, win);
+		printf("  %s\n", r.line.c_str());
+		HeightGrid e = mk.field;
+		e.mat[e.index(x0, y0)] = 40;
+		CHECK(r.status == ExeFieldStatus::RolledBack && Has(r.line, "a marsh stamp?"), "%s", r.line.c_str());
+		CHECK(Diff(mk, e) == 0 && EntriesSound(mk) && MarksLeft(mk, 0) == 64 && MarksLeft(mk, 1) == 64, "after the stamp");
+		// the same stamp elsewhere (the size grows, no touched entry changes) does not disturb the call
+		Mock m2;
+		CHECK(PackedMock(m2, 64, pk, marsh), "mock");
+		Ctx c3{&m2, (x0 + 96) % m2.field.samplesX, y0};
+		ExeFieldTarget t2 = m2.target();
+		t2.testCtx = &c3;
+		t2.testBeforeWrite = t.testBeforeWrite;
+		win = {RandRect(m2.field, x0, y0, 16, 16)};
+		HeightGrid e2 = Applied(m2.field, win);
+		e2.mat[e2.index(c3.x, c3.y)] = 40;
+		ExeFieldResult r2 = WriteExeFieldWindow(t2, m2.field, win);
+		CHECK(r2.status == ExeFieldStatus::Written && Diff(m2, e2) == 0 && EntriesSound(m2), "%s", r2.line.c_str());
+	}
+	// a directory that is only 4-byte aligned: the entries are written in two halves, the result is the same
+	{
+		Mock mk;
+		CHECK(PackedMock(mk, 64, pk, marsh), "mock");
+		memmove(mk.dir16 + 4, mk.dir16, (size_t)mk.nTiles * 8);
+		mk.dir16 += 4;
+		mk.put32(0x0C + 0x10, mk.lo(mk.dir16));
+		std::vector<OwnRect> win = {RandRect(mk.field, 37, 50, 70, 45)};
+		ExeFieldResult r = WriteExeFieldWindow(mk.target(), mk.field, win);
+		CHECK(r.status == ExeFieldStatus::Written && r.unpacked[0] > 0 && Diff(mk, Applied(mk.field, win)) == 0 && EntriesSound(mk), "%s",
+		      r.line.c_str());
+	}
+}
+
 struct Case
 {
 	const char* name;
@@ -722,7 +1094,8 @@ static const Case kCases[] = {
 	{"write_readback", CaseWriteReadback}, {"wrap_split", CaseWrapSplit},   {"nothing_to_do", CaseNothingToDo},
 	{"refusals", CaseRefusals},            {"mapped_view", CaseMappedView}, {"image_page", CaseImagePage},
 	{"rollback", CaseRollback},            {"open_target", CaseOpenTarget}, {"run_inside", CaseRunInside},
-	{"requery", CaseRequery},              {"cost", CaseCost},              {"build_addresses", CaseBuildAddresses},
+	{"requery", CaseRequery},              {"packed", CasePacked},        {"cost", CaseCost},
+	             {"build_addresses", CaseBuildAddresses},
 };
 
 int main(int argc, char** argv)

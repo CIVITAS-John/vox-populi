@@ -48,6 +48,13 @@ def test_landmark_box_unit_runs_both_builds(built):
         assert re.search(r"landmark_box_test: patterns on .*%s.*: done" % sb, p.stdout), p.stdout
 
 
+def body(src, head):
+    """The text of the function whose definition begins with `head` (its closing brace stands in the first column)."""
+    at = src.find(head)
+    assert at > 0, head
+    return src[at:src.index("\n}", at)]
+
+
 def test_composite_wires_the_landmark_box():
     src = (shellrun.SHELL / "composite" / "shell_composite.cpp").read_text(encoding="utf-8")
     assert '#include "landmark_box.h"' in src
@@ -59,7 +66,14 @@ def test_composite_wires_the_landmark_box():
     for line in ("landmark_box=1", "landmark_box_sweep=16", "landmark_box_lead=64", "landmark_box_gain=150", "landmark_box_cap=2048"):
         assert re.search(r"^%s$" % line, ini, re.M), line
     uf = (shellrun.SHELL / "composite" / "unit_filter.cpp").read_text(encoding="utf-8")
-    assert "LandmarkBox_TapBox(&bf, bx, &bc);" in uf and "h->boxFlags = bf;" in uf
+    # the box of this Present goes into the job of the frame that ends here, and the writer puts all three fields into that
+    # frame's header (since 0876 in two functions: the publication may run on its worker)
+    prep, write = body(uf, "static bool PubPrepare("), body(uf, "static void PubWrite(")
+    i_read = prep.find("LandmarkBox_TapBox(&bf, j.box, &bc);")
+    assert 0 < i_read < prep.find("j.boxFlags = bf") and "j.boxCalls = bc;" in prep, prep
+    i_zero = write.find("memset(h, 0, sizeof(*h));")
+    for put in ("h->boxFlags = j.boxFlags;", "memcpy(h->box, j.box, sizeof(h->box));", "h->boxCalls = j.boxCalls;"):
+        assert 0 < i_zero < write.find(put) < write.find("h->magic = VPSHELL_MODELTAP_MAGIC;"), put
     assert "LandmarkBox_SetOwned(" in uf
     build = (shellrun.SHELL / "build.cmd").read_text(encoding="utf-8")
     assert '"%ROOT%composite\\landmark_box.cpp"' in build and "landmark_box_test.exe" in build

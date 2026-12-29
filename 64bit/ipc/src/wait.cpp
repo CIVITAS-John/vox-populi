@@ -9,6 +9,8 @@
 //      (wake, tick, stale wake) the words are checked first, then the endpoint's verdict (peer gone, closed,
 //      hung with failOnHung) and the deadline; otherwise it announces sleep again and blocks again.
 //   The sleeping flag is cleared (plain store) on every return.
+//   The limit counts this side's running time (ticket 5789, run_clock.h): one step of the loop counts at most 1 s, so a
+//   computer's sleep or a suspended process does not use up the peer's time to answer.
 // Timeouts: timeoutMs == INFINITE (0xFFFFFFFF) applies the WaitConfig policy: callTimeoutMs when non-zero,
 // otherwise no limit. Any other timeoutMs is used as given and callTimeoutMs is not applied. failOnHung
 // applies to every wait. A signalled peer-process handle ends the wait with PeerDied (unless the words
@@ -29,6 +31,7 @@
 #include <intrin.h>
 
 #include "endpoint_impl.h"
+#include "run_clock.h"
 #include "wait_fast.h"
 
 namespace vpipc {
@@ -39,6 +42,10 @@ namespace {
 // clang-cl Release): _mm_pause 33-47 ns, one QueryPerformanceCounter 24-34 ns, x86 and x64. Reading the clock every
 // 8 pauses costs ~10% of the spin and honours the budget to within ~0.35 us.
 const uint32_t kSpinClockEvery = 8;
+
+// Standstills logged per wait, one line each (ticket 5789); the Timeout line has their number. The word STANDSTILL is
+// what a reader of a report searches for (known-crash-causes.md, K42): do not change it.
+const uint32_t kStandstillLines = 5;
 
 uint64_t g_qpcFreq = 0;
 volatile LONG g_qpcFreqReady = 0;
@@ -81,7 +88,7 @@ WaitResult wait_change(WaitEnv& env, const volatile uint32_t* const* words, cons
     if (timeoutMs == INFINITE && wc.callTimeoutMs) limitMs = wc.callTimeoutMs;
     const uint64_t freq = qpc_frequency();
     const uint64_t start = qpc_now();
-    const uint64_t deadline = limitMs == INFINITE ? ~0ull : start + (uint64_t)limitMs * freq / 1000u;
+    const uint64_t limit = limitMs == INFINITE ? ~0ull : (uint64_t)limitMs * freq / 1000u;
 
     // 2. spin
     if (spinUs) {
@@ -105,6 +112,9 @@ WaitResult wait_change(WaitEnv& env, const volatile uint32_t* const* words, cons
     HANDLE hs[2] = {env.myEvent, peer};
     const DWORD nh = peer ? 2u : 1u;
     const uint32_t tick = wc.tickMs ? wc.tickMs : 1u;
+    const bool policy = timeoutMs == INFINITE && limitMs != INFINITE;  // a reply under callTimeoutMs: logged (5789)
+    RunClock run;
+    run.begin(start);
     bool blocked = false;
     bool failedOnce = false;
     WaitResult res;
@@ -114,10 +124,22 @@ WaitResult wait_change(WaitEnv& env, const volatile uint32_t* const* words, cons
         WaitResult v;
         if (env.ep && env.ep->wait_verdict(gen0, &v)) { res = v; break; }
         const uint64_t now = qpc_now();
-        if (now >= deadline) { res = WaitResult::Timeout; break; }
+        const uint64_t leftOut = run.step(now, freq);
+        if (leftOut && policy && run.standstills <= kStandstillLines)
+            ep_log(env.ep, LogLevel::Warn, "STANDSTILL: this process stood still for %u ms while it waited for the peer (the computer "
+                   "slept, or the process was not run): 1000 ms of it count toward the limit of %u ms",
+                   (unsigned)(leftOut * 1000u / freq + 1000u), (unsigned)limitMs);
+        if (run.counted >= limit) {
+            if (policy)
+                ep_log(env.ep, LogLevel::Error, "no message from the peer for %u ms of running time (limit %u ms; %u ms by "
+                       "the clock, %u STANDSTILL steps)", (unsigned)(run.counted * 1000u / freq), (unsigned)limitMs,
+                       (unsigned)((now - start) * 1000u / freq), (unsigned)run.standstills);
+            res = WaitResult::Timeout;
+            break;
+        }
         DWORD ms = tick;
-        if (deadline != ~0ull) {
-            const uint64_t left = (deadline - now) * 1000u / freq + 1u;
+        if (limit != ~0ull) {
+            const uint64_t left = (limit - run.counted) * 1000u / freq + 1u;
             if (left < ms) ms = (DWORD)left;
         }
         const DWORD r = WaitForMultipleObjects(nh, hs, FALSE, ms);

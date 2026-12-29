@@ -144,7 +144,9 @@ class BranchesTest(unittest.TestCase):
         # a later release: f_a's patch (same patch id), an upstream commit (#123), and a commit that makes id_b's
         # change together with another (different patch id: the pick is empty)
         s.branch_from("rel2", "rel")
-        s.git("cherry-pick", self.f_a)
+        # -x (ticket 5717): without it a pick in the same second as f_a is f_a itself (same parent, same dates, same
+        # message), rel2 then holds the row's own commit, and the drop reads "changes nothing" (a flake, 2026-12-18)
+        s.git("cherry-pick", "-x", self.f_a)
         s.write("d.txt", "D1\n")
         up = s.commit("Upstream change (#123)")
         s.edit_line("b.txt", "B1", "B1 identity")
@@ -357,16 +359,103 @@ class BranchesTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(rec["rows"][1]["warnings"], ["subject in the commit: 'Fix a'"])
 
+    def test_layer_columns_are_read_and_recorded(self):
+        # ticket 5717 (D429): the layered form (13 columns); each row's columns are recorded and the rows counted per
+        # layer; a plan-merge row (a merge of the stack's own branches) is dropped, not picked, and the tree stays the
+        # merge's; malformed layered columns are exit 2
+        s = self.s
+        s.git("checkout", "-q", "x64work")
+        s.git("merge", "-q", "--no-ff", "-m", "Merge work", "work")
+        merge = s.git("rev-parse", "HEAD")
+        s.git("checkout", "-q", "main")
+        up = "0123456789abcdef0123456789abcdef01234567"
+        lay = [["port", "x64", self.p_c, "Port c", "-", "-", "port", "-", "pick", "Our Handle", "ours",
+                "c does not build; check: the compile", "keep"],
+               ["fix", "x64", self.f_a, "Fix a", "-", "-", "upstream", "-", "pick", "Someone Else", "picked",
+                "upstream's change (#1); check: its pull request's", "theirs"],
+               ["identity", "x64", self.id_b, "Identity b", "-", "-", "port", "-", "pick", "Our Handle", "ours",
+                "b differs; check: the identity test", "read:%s;carried:%s" % (up[:9], up)],
+               ["fix", "x64", self.f_dep, "Fix a again", "-", self.f_a[:9], "speed", "VP64_SPEED_X", "fold",
+                "Our Handle", "Release-5.5.1", "a's #line lines; check: line_check_0986.py", "fold"],
+               ["port", "x64", merge, "Merge work", "-", "-", "feature", "-", "merge", "Our Handle", "ours", "-",
+                "merge"]]
+        p, rec = s.run(s.series(lay), "rel", "t", "--compare-x64", merge)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(rec["compare"]["x64"]["equal"])
+        by = {r["commit"]: r for r in rec["rows"]}
+        self.assertEqual([by[c]["layer"] for c in (self.p_c, self.f_a, self.id_b, self.f_dep, merge)],
+                         ["port", "upstream", "port", "speed", "feature"])
+        self.assertEqual((by[self.f_dep]["plan"], by[self.f_dep]["package"], by[self.f_dep]["state"]),
+                         ("fold", ["VP64_SPEED_X"], "Release-5.5.1"))
+        self.assertEqual(by[self.f_a]["author"], "Someone Else")
+        self.assertEqual(by[self.id_b]["verdict"], "read:%s;carried:%s" % (up[:9], up))
+        self.assertEqual(by[self.p_c]["problem"], "c does not build; check: the compile")
+        self.assertEqual(by[merge]["status"], "dropped")
+        self.assertIn("plan merge", by[merge]["reason"])
+        self.assertEqual(rec["layers"]["port"], {"rows": 2, "applied": 2, "dropped": 0, "skipped": 0})
+        self.assertEqual(rec["layers"]["feature"], {"rows": 1, "applied": 0, "dropped": 1, "skipped": 0})
+        self.assertIn("branches: layers: upstream 1/1 applied, port 2/2 applied", p.stdout)
+        # the five- and six-column form records no layer and no per-layer counts
+        p2, rec2 = s.run(s.series(self.rows), "rel", "t2")
+        self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+        self.assertNotIn("layers", rec2)
+        self.assertIsNone(rec2["rows"][0]["layer"])
+        # a plan-merge row that names a single-parent commit is a stop
+        bad = lay[:3] + [["port", "x64", self.f_dep, "Fix a again", "-", "-", "feature", "-", "merge", "a", "ours", "-",
+                          "merge"]]
+        p3, _ = s.run(s.series(bad, "bad.tsv"), "rel", "t3")
+        self.assertEqual(p3.returncode, 10, p3.stdout + p3.stderr)
+        self.assertIn("has plan merge but is not a merge of two parents", p3.stdout)
+        base = ["fix", "x64", self.f_a, "Fix a", "-", "-", "fix", "-", "pick", "a", "ours", "a breaks; check: t", "keep"]
+        for i, val, text in ((6, "speedy", "layer 'speedy'"), (8, "squash", "plan 'squash'"),
+                             (10, "upstream", "state 'upstream'"), (7, "vp64_x", "package 'vp64_x'"),
+                             (9, "", "no author"), (11, "-", "no problem and check"),
+                             (12, "maybe", "verdict 'maybe'"), (12, "read:XYZ", "verdict 'read:XYZ'")):
+            row = list(base)
+            row[i] = val
+            p4, _ = s.run(s.series([row], "bad%d.tsv" % i), "rel", "t4")
+            self.assertEqual(p4.returncode, 2, p4.stdout + p4.stderr)
+            self.assertIn(text, p4.stderr)
+        fold = base[:8] + ["fold"] + base[9:]
+        p5, _ = s.run(s.series([fold], "badfold.tsv"), "rel", "t5")
+        self.assertEqual(p5.returncode, 2)
+        self.assertIn("a fold row names the packages it folds into", p5.stderr)
+        p6, _ = s.run(s.series([base[:11]], "bad11.tsv"), "rel", "t6")
+        self.assertEqual(p6.returncode, 2)
+        self.assertIn("11 tab-separated fields, expected 5, 6 or 13", p6.stderr)
+
     def test_the_committed_series_parses(self):
         xf.skip_without(HERE.parent / "series" / "carry.tsv", "the maintainers' carry series")   # ticket 0857
         rows = branches.parse_series(HERE.parent / "series" / "carry.tsv")
-        # ticket 0574: the counts of the series as pin batches 3-5 (0463, 0517, 0551) left it; it was 45/6/28 before.
-        # Ticket 0639: + the 0.1b pins (13 danger-package rows on x64, hidden embarks on i0, one merge row); was 57/7.
-        self.assertEqual(len(rows), 72)
-        self.assertEqual(sum(r.branch == "x64" for r in rows), 20)
-        self.assertEqual(sum(r.branch == "merge" for r in rows), 1)
+        # tickets 5717, 5719, 5757, 5817, 5845, 5876, 5998, 6045: the x64 stack x64-0.1b10h-pins a269947ca on Release-5.5, one row per commit, all on x64, in the
+        # layered form. Was (0639, on Release-5.4.8, now carry-Release-5.4.8.tsv): 72 rows, 20 x64, 1 merge row,
+        # classes port 22, identity 11, fix 39.
+        self.assertEqual(len(rows), 239)
+        self.assertEqual({r.branch for r in rows}, {"x64"})
         self.assertEqual({c: sum(r.cls == c for r in rows) for c in branches.CLASSES},
-                         {"port": 22, "identity": 11, "fix": 39})
+                         {"port": 75, "identity": 8, "fix": 156})
+        self.assertEqual({ly: sum(r.layer == ly for r in rows) for ly in branches.LAYERS},
+                         {"upstream": 99, "port": 12, "fix": 56, "speed": 64, "feature": 8})
+        self.assertEqual({pl: sum(r.plan == pl for r in rows) for pl in branches.PLANS},
+                         {"pick": 204, "fold": 31, "merge": 4})
+        self.assertTrue(all(r.layer == "speed" and r.package for r in rows if r.plan == "fold"))
+        self.assertEqual({st: sum(r.state == st for r in rows) for st in ("ours", "picked", "Release-5.5.1")},
+                         {"ours": 129, "picked": 52, "Release-5.5.1": 58})
+        own = {r.author for r in rows if r.layer != "upstream"}   # outside the layer upstream: the handle, and since 5817
+        self.assertEqual((len(own), {"OberjarlMagnus", "CIVITAS-John", "JohnsterID", "Tom"} <= own), (5, True))   # the save writer in blocks; since 5845 the fork's #95; since 5998 #13925 and #13933
+        self.assertEqual(sum(r.author not in own for r in rows), 43)   # 42 by others, 9e76bea9b by our agents
+        self.assertEqual([r.package for r in rows if r.author == "OberjarlMagnus"], [["VP64_MT_AI_C8"]] * 2 + [["VP64_SPEED_TARGETS"]])
+        self.assertEqual([r.package for r in rows if r.author == "CIVITAS-John"], [["VP64_SPEED_DANGER"]])
+        # D429's re-earn fields: a problem with its check on every row but the merges; the verdict's first word
+        self.assertEqual([r.commit[:9] for r in rows if r.problem == "-"],
+                         [r.commit[:9] for r in rows if r.plan == "merge"])
+        self.assertEqual({v: sum(r.verdict.split(";")[0].split(":")[0] == v for r in rows)
+                          for v in ("theirs", "keep", "fold", "carried", "read", "merge", "kept", "dropped")},
+                         {"theirs": 74, "keep": 93, "fold": 31, "carried": 16, "read": 15, "merge": 4, "kept": 2,
+                          "dropped": 4})
+        old = branches.parse_series(HERE.parent / "series" / "carry-Release-5.4.8.tsv")
+        self.assertEqual((len(old), sum(r.branch == "x64" for r in old), sum(r.branch == "merge" for r in old)),
+                         (72, 20, 1))
         for copy in sorted((HERE.parent / "series").glob("carry-*.tsv")):   # release copies parse too
             self.assertGreater(len(branches.parse_series(copy)), 0, copy.name)   # each its own release's count
 

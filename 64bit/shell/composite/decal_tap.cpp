@@ -49,6 +49,7 @@
 // 4390913; "0": a header no build has) holding every pattern, one broken by decal_test_pattern=<k> (-1 none);
 // decal_test_drop=<symbol> makes that symbol not carried; then nothing is read.
 #include "decal_tap.h"
+#include "log_lines.h"   // ticket 5949: how many lines this module may write
 #include "shell_exe.h"
 #include "shell_decal_tap.h"
 #include <math.h>
@@ -212,7 +213,7 @@ static double g_readCpuMs; static bool g_reading;
 static double g_qpcMs;
 static double g_pollSum; static uint32_t g_pollN;
 static void (*g_log)(const char*, ...);
-static uint32_t g_logs;
+static vplines::ModuleLog g_lines = { "decal_tap", 2000 };
 static char g_why[256], g_lastLoud[256]; static uint32_t g_loudRepeat;
 static wchar_t g_dir[MAX_PATH];
 static uint32_t g_budgetMs = 2, g_settleFrames = 2, g_maxWaitMs = 500, g_netMs = 1000;
@@ -275,7 +276,8 @@ static int g_testPattern = -1;                  // decal_test=patterns: the patt
 static char g_testBuild[32], g_testDrop[96];    // its build (steam id; "0" = no known build), a symbol made not carried
 static const char* kFailNames[] = { "NONE", "PATTERN", "SEH", "LAYOUT", "TOO_BIG", "SECTION", "NAMES", "ACK_TIMEOUT" };
 
-#define DLOG(...) do { if (g_log && g_logs < 2000) { g_logs++; g_log(__VA_ARGS__); } } while (0)
+#define DLOG(...) do { if (g_lines.Ordinary(g_log)) g_log(__VA_ARGS__); } while (0)
+#define DLOUD(...) g_lines.Loud(g_log, (double)GetTickCount64(), __VA_ARGS__)   // a fault: LOUD, FAILED, REFUSED
 
 static int64_t Qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
 static double Ms(int64_t d) { return d * g_qpcMs; }
@@ -352,7 +354,7 @@ static void Loud(const char* fmt, ...)
 	va_list ap; va_start(ap, fmt); _vsnprintf_s(b, _TRUNCATE, fmt, ap); va_end(ap);
 	if (!strcmp(b, g_lastLoud) && (++g_loudRepeat % 1000) != 0) return;
 	if (strcmp(b, g_lastLoud)) { strncpy_s(g_lastLoud, b, _TRUNCATE); g_loudRepeat = 0; }
-	if (g_log) g_log("decal_tap: LOUD: %s", b);
+	if (!DLOUD("decal_tap: LOUD: %s", b)) g_lastLoud[0] = 0;   // left out by the bound: said again at its next occurrence
 }
 
 // ---- the synthetic EXE (test mode) -----------------------------------------------------------------------------------
@@ -928,9 +930,9 @@ static bool OpenControl()
 	if (g_ctl) return true;
 	wchar_t name[64]; _snwprintf_s(name, _TRUNCATE, VPSHELL_DECALTAP_CONTROL_FMT, GetCurrentProcessId());
 	g_ctlMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_COMMIT, 0, VPSHELL_DECALTAP_CONTROL_BYTES, name);
-	if (!g_ctlMap) { DLOG("decal_tap: control section '%ls' could not be created, error %lu", name, GetLastError()); return false; }
+	if (!g_ctlMap) { DLOUD("decal_tap: control section '%ls' could not be created, error %lu", name, GetLastError()); return false; }
 	g_ctl = (VPShellDecalTapControl*)MapViewOfFile(g_ctlMap, FILE_MAP_WRITE, 0, 0, VPSHELL_DECALTAP_CONTROL_BYTES);
-	if (!g_ctl) { CloseHandle(g_ctlMap); g_ctlMap = nullptr; DLOG("decal_tap: control section view failed, error %lu", GetLastError()); return false; }
+	if (!g_ctl) { CloseHandle(g_ctlMap); g_ctlMap = nullptr; DLOUD("decal_tap: control section view failed, error %lu", GetLastError()); return false; }
 	DLOG("decal_tap: control block '%ls' (%u bytes)", name, VPSHELL_DECALTAP_CONTROL_BYTES);
 	g_wantVersion++;   // published once at once (state NONE until a map is loaded)
 	return true;
@@ -963,6 +965,7 @@ static void SetState(uint32_t st, uint32_t fail) { g_state = st; g_fail = fail; 
 static void Fail(uint32_t fail, const char* why, bool forGood)
 {
 	SetState(VPDTAP_FAILED, fail);
+	if (forGood) g_lines.OffForGood();
 	Loud("FAILED %s: %s%s", fail < 8 ? kFailNames[fail] : "?", why,
 		forGood ? " - DISABLED for the life of the process; the last good image stays" : " - the last good image stays; retried");
 	if (forGood) g_dead = true;
@@ -2417,5 +2420,6 @@ void DecalTap_OnPresent(const DecalTapEnv& env)
 
 void DecalTap_Shutdown(const char* why)
 {
+	g_lines.End(g_log);
 	(void)why;   // nothing of the tap depends on the device; the sections stay readable
 }

@@ -1308,7 +1308,7 @@ void CvGameReligions::FoundReligion(PlayerTypes ePlayer, ReligionTypes eReligion
 	strBeliefs += GetBeliefNotificationText(eBelief3);
 	strBeliefs += GetBeliefNotificationText(eBelief4);
 
-	if(szCustomName != NULL && strlen(szCustomName) <= sizeof(kReligion.m_szCustomName))
+	if(szCustomName != NULL && strlen(szCustomName) < sizeof(kReligion.m_szCustomName))
 	{
 		strcpy_s(kReligion.m_szCustomName, szCustomName);
 	}
@@ -1512,7 +1512,7 @@ CvGameReligions::FOUNDING_RESULT CvGameReligions::CanFoundReligion(PlayerTypes e
 		kReligion.m_Beliefs.AddBelief(eBelief4, ePlayer, false);
 	}
 
-	if(szCustomName != NULL && strlen(szCustomName) <= sizeof(kReligion.m_szCustomName))
+	if(szCustomName != NULL && strlen(szCustomName) < sizeof(kReligion.m_szCustomName))
 	{
 		strcpy_s(kReligion.m_szCustomName, szCustomName);
 	}
@@ -6692,7 +6692,7 @@ namespace VP64Missionary
 	}
 }
 #endif
-#line 6640
+#line 6653
 /// Find the city where a missionary should next spread his religion
 CvCity* CvReligionAI::ChooseMissionaryTargetCity(CvUnit* pUnit, const vector<pair<int,int>>& vIgnoreTargets, int* piTurns) const
 {
@@ -6753,7 +6753,7 @@ CvCity* CvReligionAI::ChooseMissionaryTargetCity(CvUnit* pUnit, const vector<pai
 	std::vector<bool> vVP64Closed; //the plots this call's failed searches closed
 	bool bVP64Failed = false;
 #endif
-#line 6696
+#line 6709
 	for (std::vector<SPlotWithScore>::iterator it=vTargets.begin(); it!=vTargets.end(); ++it)
 	{
 		//cache the path, we're about to reuse it
@@ -6780,14 +6780,14 @@ CvCity* CvReligionAI::ChooseMissionaryTargetCity(CvUnit* pUnit, const vector<pai
 		}
 		unsigned int uVP64Generation = GC.GetPathFinder().GetCurrentGenerationID();
 #endif
-#line 6700
+#line 6713
 		if (pUnit->GeneratePath(it->pPlot,iFlags,INT_MAX,piTurns) )
 			return it->pPlot->getPlotCity();
 #if defined(VP64_SPEED_MISSIONARY)
 		if (VP64Missionary::MarkExhaustedSearch(uVP64Generation, vVP64Closed))
 			bVP64Failed = true;
 #endif
-#line 6702
+#line 6715
 	}
 
 	return NULL;

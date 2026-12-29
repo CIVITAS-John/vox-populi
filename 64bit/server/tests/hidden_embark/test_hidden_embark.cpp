@@ -29,6 +29,33 @@ std::string ReportServerFailure(const ServerFailure& f, bool* pOn)
 std::string ScrubText(const std::string& text) { return text; }
 }  // namespace SrvExeCrash
 
+// Ticket 5670 (live options): a fake export with the contract of the fork's VP64HiddenEmbark.h (iSet 0/1 sets, any other
+// value only reads; returns the version; fills pOut up to its iSize), found by Apply through GetModuleHandle(NULL).
+static int g_fakeSets = 0, g_fakeLastSet = -1, g_fakeEnabled = 0;
+static long long g_fakePending = 0;
+extern "C" __declspec(dllexport) int VP64HiddenEmbarkControl(int iSet, SrvHiddenEmbark::Stats* pOut)
+{
+	if(iSet == 0 || iSet == 1)
+	{
+		++g_fakeSets;
+		g_fakeLastSet = iSet;
+		g_fakeEnabled = iSet;
+	}
+	if(pOut)
+	{
+		SrvHiddenEmbark::Stats st;
+		memset(&st, 0, sizeof(st));
+		st.iVersion = 1;
+		st.iEnabled = g_fakeEnabled;
+		st.iSource = 1;
+		st.iPendingNow = g_fakePending;
+		const int cap = pOut->iSize < (int)sizeof(st) ? pOut->iSize : (int)sizeof(st);
+		st.iSize = cap;
+		memcpy(pOut, &st, cap > 0 ? (size_t)cap : 0);
+	}
+	return 1;
+}
+
 static int g_pass = 0, g_fail = 0;
 #define CHECK(c)                                                       \
 	do                                                                 \
@@ -89,6 +116,9 @@ int main()
 	g_reports = 0;
 	std::string line = Apply(NULL, true);
 	CHECK(g_reports == 1 && g_stage == "hidden-embark" && Has(g_failure, "LOUD") && Has(line, "report: X:\\reports\\he"));
+	// ticket 5870: the report's first [failure] line names the part that stopped; the log line follows as before
+	CHECK(g_failure == "stopped part: its skipping of AI embarks that no one can see\n" + Decide(1, true, false, 0, true).line + "\n");
+	CHECK(!Has(line, "stopped part"));
 	g_reportOn = false;
 	line = Apply(NULL, true);
 	CHECK(g_reports == 2 && Has(line, "the report is off"));
@@ -100,6 +130,23 @@ int main()
 	CHECK(g_reports == 2 && !Has(line, "LOUD"));
 	// no export called: no counters line
 	CHECK(Summary().empty());
+	// ticket 5670 (live): without the export found at the start, 1 cannot be applied, 0 has nothing to tell
+	std::string what;
+	CHECK(ApplyLive(1, &what) == 1 && Has(what, "no export VP64HiddenEmbarkControl of version 1") && g_fakeSets == 0);
+	CHECK(ApplyLive(0, &what) == 0 && Has(what, "nothing to tell") && g_fakeSets == 0);
+	// with the export (this EXE's fake, found by Apply at the start): called again with each value; the line names the
+	// switch the DLL reads back and the side table's size
+	HMODULE self = GetModuleHandleW(NULL);
+	CHECK(self != NULL && GetProcAddress(self, "VP64HiddenEmbarkControl") != NULL);
+	SetOption(0, true);
+	line = Apply(self, true);
+	CHECK(g_fakeSets == 1 && g_fakeLastSet == 0 && Has(line, "told the DLL off"));
+	CHECK(ApplyLive(1, &what) == 0 && g_fakeSets == 2 && g_fakeLastSet == 1 && Has(what, "told the DLL on (it reads on)") &&
+	      Has(what, "held back now: 0"));
+	g_fakePending = 5;
+	CHECK(ApplyLive(0, &what) == 0 && g_fakeSets == 3 && g_fakeLastSet == 0 && Has(what, "told the DLL off (it reads off)") &&
+	      Has(what, "the 5 embark(s) held back before stay held until their units come into view"));
+	CHECK(Has(Summary(), "hidden-embark: off (source: the server)"));
 	// the counters' line: LOUD only with a missed reveal
 	Stats st;
 	memset(&st, 0, sizeof(st));

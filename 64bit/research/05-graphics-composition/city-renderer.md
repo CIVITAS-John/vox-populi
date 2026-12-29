@@ -533,7 +533,8 @@ A draw whose bound (VS, PS) pair is one of `kVPModelDropPairs` (block, single, i
    skinned = the set entry's one bit (an entry's `cls` other than "any" must match too);
 4. the latch of this frame holds that bit (`model_filter=on`: both bits, TEST ONLY);
 5. the tap record is complete (10.5): every buffer it copies has a copy covering its range, the bounds hold, the frame's
-   budget has room (lead2-0561 #6099 (c): no drop without a record);
+   budget has room (lead2-0561 #6099 (c): no drop without a record). Corrected 2026-12-18 (ticket 5774, 10.11): a draw whose
+   key is the server's in this frame is dropped without a record too, and its key is the game's in the next frame;
 6. the bound shaders read back equal the tracked pair (the units' rule: a stale track may pass a draw, never drop one).
 
 `Draw`, `DrawInstanced` and the indirect entries never drop a model draw (no index range: no key; counted `entry`).
@@ -583,7 +584,8 @@ reason 9 is reported in the frames between, which the mode writer's D125 step wo
 - **The Unmap copy** (hooks `Map`, `Unmap`): a buffer a tapped draw read is marked (slot 1, VS cb0, VS cb1, PS cb1, VS
   t27's buffer) with a high-water mark of the bytes the draws read; from then on every `WRITE`, `WRITE_DISCARD` or
   `WRITE_NO_OVERWRITE` map of it on any context copies `[0, mark + mark/4 + 1 KB)` (at most the buffer) at its `Unmap`,
-  before the call, into a copy per (context, buffer); a draw past the copy passes (`no_shadow`) and raises the mark
+  before the call, into a copy per (context, buffer); a draw past the copy raises the mark and reads the cached map's
+  staging (ticket 5776, 2026-12-18, 10.10; was: it passed without a record, `no_shadow`)
   (live load 1 copied whole buffers: 2.8 ms per frame; load 2 with the mark: 0.28 ms). A draw reads its own deferred context's copy
   when that context mapped the buffer since its last `FinishCommandList`, else the immediate context's: at once on the
   immediate context, and **at the list's `ExecuteCommandList`** on a deferred one (so a list recorded before the
@@ -598,8 +600,10 @@ reason 9 is reported in the frames between, which the mode writer's D125 step wo
   into the frame at `ExecuteCommandList` (the immediate context's records first); never-executed lists are freed after
   8 Presents. Constants deduplicated per frame by content.
 - **Publication** at the Present: `Local\VPShellModelTap.<pid>` (control, created by the compositor) and
-  `Local\VPShellModelTapData.<pid>` (3 slots of `model_tap_slot_kb`, default 4,096 KB), frame n in slot n % 3 through a
-  short view; frames are published while something is tapped. The budget per frame is half a slot, reserved at each
+  `Local\VPShellModelTapData.<pid>` (3 slots of `model_tap_slot_kb`, default 4,096 KB), frame n in slot n % 3 through
+  the section's one view, mapped whole when the control block is made and kept (ticket 5659, 2026-12-16; was "through a
+  short view": a view of the slot mapped and unmapped at every publication, which met the commit limit, 10.9); frames are
+  published while something is tapped. The budget per frame is half a slot, reserved at each
   record, so a frame always fits; a draw beyond it passes (`budget`).
 - **The identity set**: `Local\VPShellModelSet.<pid>`, created by the server; read when the control block's
   `setGeneration` changes, whole or not at all (seq, magic, version, sizes, generation, server pid, hash), into a table
@@ -722,6 +726,268 @@ lead2-0561's grant #6264 under MC-B's of 19:17):
   (`place_miss` 0 here, but no deferred skinned list was told apart); a huge save (4878).
 
 
+### 10.9 The data section's view and the system commit limit (ticket 5659, fork issue 99, 2026-12-16)
+
+**The failure** `[L: the player's VP64 report bundle, 0.1b9 = repo 33d1bd37b, DLL pin cd49e5a20, EXE 26577625, VP 5.5.1
+mods form + EUI; 28,330 MB of RAM visible to Windows, Radeon 780M integrated GPU (shared memory)]`. 52 minutes into a
+game (server 3,119 s, about 74 s after an in-game load of a save at 3,045 s), the publication worker logged
+`model_filter: LOUD: the tap failed (data section: MapViewOfFile 1455): nothing is dropped from now on, the model filter is
+OFF`; filterState2 went to `0xA020A02` (both bits: cannot drop, the tap failed) at present 150,405, and the server, holding
+both bits, took the D118 step at once (`render-models`, exit 5: "drawn twice"). Error 1455 is `ERROR_COMMITMENT_LIMIT`: the
+system commit charge had reached the commit limit (RAM plus the page file's current size), not the EXE's 32-bit address
+space (the report: EXE virtual 4,095 MB with 1,901 MB free, largest free block 1,855 MB; physical 10,672 MB available).
+
+**Why our code met it** `[C: shell/composite/unit_filter.cpp at 33d1bd37b, PubWrite]`. The composite mapped a view of the
+current 4,096-KB slot (`MapViewOfFile(g_dataMap, FILE_MAP_WRITE, offset, 4 MB)`) and unmapped it at EVERY publication,
+one per Present while anything was tapped: 150,386 map/unmap pairs by the failure (`published=150351` at 22:24:00.101,
+about 60 a second). The section's own 12 MB are charged once at `CreateFileMapping`; a new view is not charged as data, but
+mapping it needs a little fresh commit each time (page-table pages and the view's kernel structures are charged to commit,
+Windows Internals' list of commit charges) `[I: not traced in the kernel; consistent with the error code]`. So the patch
+asked Windows for fresh commit 60 times a second for the whole game, and the first ask that met a full commit limit ended
+it: `TapFail` latched any single failure as permanent. The server's reader (`srv_model_tap.cpp`) and every other tap map
+their sections once or per load/generation; this was the one per-frame mapping on the product path (`particle_tap.cpp` also
+maps per frame, TEST ONLY and off).
+
+**No leak of ours** `[L: the bundle's logs]`. EXE private bytes (composite `vidmem 10s` lines): 1,342 MB at start, 1,615 MB
+at 21:34, 1,647 MB from 22:02 to 22:18, 1,652 at 22:21, 1,657 MB at 22:23:56. Server private bytes (`mem periodic`):
+261 MB before the load, 1,904 MB at 21:33:16, 2,273 MB flat from 22:03 to 22:20, 2,399 MB after the in-game reload
+(22:22:55 on); its `video_local` 1,424 MB after the first load, 334 MB through the long middle, 1,482 MB after the reload.
+The proxy logs no private bytes. Nothing grew without bound; the system's commit charge and limit are not in any log or in
+the report, so "the system was at its limit" rests on the error code `[C for the meaning of 1455; I for who held the
+commit]`. Likely contributors `[I]`: a system-managed page file that sits small until commit reaches the limit (as on our
+16 GB testbeds, `../06-tooling-and-workflows/quiet-testbed.md` 46), our two processes (about 4.1 GB private together, plus
+the GPU's shared-memory allocations of an integrated GPU, about 3 GB of `local_usage` between the EXE and the server), and
+the player's other programs. Integrated GPU and 28 GB visible of 32 GB installed `[I: 4 GB reserved for the GPU]`.
+
+**The fix** `[C: branch task-5659]`. The data section is made and mapped whole (3 x slot) right after the control block, at
+the first frame, and kept for the process; `PubWrite` writes into `g_dataView + slot * slotBytes` (the same bytes and order
+as before; no per-frame map or unmap). A refused map or section for lack of memory (1455, 8, 14, 1450) is retried at each
+Present for `model_tap_retry_ms` (TEST ONLY, default 20,000 ms, under the server's 30-s install bound); meanwhile
+`g_dataPending` holds: the latch drops nothing, nothing is published, and filterState2 reports both model bits "not
+reported yet" (0). That is safe because the server sets a bit only on accepted tap frames, which cannot exist before the
+first map succeeds: no class is drawn twice and none is lost. One LOUD line at the first refusal names the error, the
+commit limit and the page file; a line at the recovery names the tries and the time; past the bound (or on any other
+error) the tap fails as before (D118 at the server), the LOUD line naming `ERROR_COMMITMENT_LIMIT`, the page file and the
+refusals. Once mapped nothing in the publication can meet the commit limit again. TEST ONLY `model_tap_test=view_fail:N`
+or `view_fail:always` fakes the refusals; tests `test_refused_data_map_is_retried_then_drops` (both publication threads)
+and `test_refused_data_map_past_the_bound_fails_loud` in `shell/tests/test_model_filter.py` `[L, 2026-12-16, workstation,
+branch task-5659]`: plain build 161 of 162 of the model and unit filter suites at the first run (the bound test's 60 frames
+took 64 ms on the stand-in, under its 100-ms bound, so the failure came after the last frame; now 300 frames and a 30-ms
+bound), then the three new cases passed (8 s); ASan build `test_model_filter.py` 115 passed, no ASan report
+(`server/evidence/5659/`). The stand-in frames show what the rule says: while the map is refused every cell is passed,
+no frame is published and filterState2 is 0; after the recovery the drops start and every record checks.
+
+**What remains exposed to the commit limit** `[C, I for frequency]` (2026-12-16; the identity set's part corrected the same
+night by ticket 5661, below): the geometry section's per-mesh copies (`GeomPresent`) count a refused map as `map_fail` and
+the mesh is drawn by the EXE (nothing ends). Since ticket 5662 (2026-12-17) the error report and the bug-report bundle record the commit charge and
+limit and the page file setting (`commit: charge X MB of limit Y MB (page file: ...)`, after the physical memory line;
+`../03-dll-engine-boundary/error-report-exe-crash.md` 12). *(Was: "do not record ...; adding them would settle the next
+such report (ticket 5662)".)* *(Was: "the identity set's read (`ApplySet`) ... a refused map there leaves no set, and with a bit latched
+that is the D118 step"; that is what 5661 fixed.)*
+
+**The identity set's read (ticket 5661, 2026-12-16)** `[C: branch task-5661, shell/composite/unit_filter.cpp]`.
+Before 5661 `ModelOnPresent` dropped the set in use as soon as the control block's `setGeneration` named a newer one and
+only then called `ApplySet`, which maps the server's set section (`Local\VPShellModelSet.<server pid>`, 4 MB) once per
+generation (7 in fork #99's 52-minute game). A map refused there (1455 as in 5659, or 8, 14, 1450) left no set: with a bit
+latched, filterState2 said `cannot drop: no identity set` (reason 9) at that very Present, and the server's D118 step ended
+the game, the same end as 5659's. Now:
+- `ApplySet` changes `g_set` only on a whole read (the new table swapped in, the old one retired 8 Presents as before); a
+  refused read leaves it as it is and returns the Windows error and the refused call (`OpenFileMapping`, `MapViewOfFile`,
+  or `malloc` / `calloc` for `VPMSET_NOMEM`).
+- A refusal for lack of memory (1455, 8, 14, 1450, or the heap) keeps the set in use and the read is retried at each
+  Present (a newer generation published meanwhile is the one retried) within `model_tap_retry_ms` (5659's bound, default
+  20,000 ms) from the first refusal of the run. One LOUD line at the first refusal names the generation, the error, the
+  commit limit and the page file and says which generation is kept (`... generation 1 (5 keys) is kept and the read retried
+  at each Present ...`) or, before any set, `no set yet: nothing is dropped, the model bits are reported "not reported
+  yet"` (filterState2 0 instead of reason 9 while the latch asks); a recovery line names the tries and the time
+  (`identity set generation N read after K refused tries in T ms`). Past the bound the set is dropped and the tap fails
+  LOUD as 5659's (`the tap failed (identity set generation N of server P: MapViewOfFile 1455 = ERROR_COMMITMENT_LIMIT: ...
+  the page file ...; refused K times in T ms)`), the D118 step at the server.
+- Any other refusal (torn, hash, magic, version, bounds, another server, another generation) drops the set as before; a set
+  of another server, a server no longer live, or `setGeneration` 0 drops it at once as before.
+
+**Why keeping the previous set is safe** `[C: srv_models_scene.cpp readiness() and publishIfChanged, srv_model_layer_c5r.cpp
+drawsAtP, srv_model_tap.cpp acked(), unit_filter.cpp PubPrepare / ModelState; I where marked]`:
+- The EXE's drops and the server's draws stay paired by record: the compositor drops a draw only when its key is in the
+  set in use (the kept one), and every dropped draw's record carries `VPMTAP_DRAW_DROPPED`, which the server always draws
+  (`ServerDrawsRecord`). A key new in the refused generation is not in the kept set: the EXE draws it (passed,
+  `NOT_IN_SET`), and the server's R5 rule draws a passed record only when its key is in the set of the frame's
+  `setGeneration`, which `PubPrepare` takes from the set in use, so the kept generation: drawn once, by the EXE.
+- The server is built for a compositor one generation behind: a live bit stays live on an older applied generation while
+  a newer one is on its way ("the older set is a subset", `readiness()`, case `scene_set_rule`), and a bit is SET only
+  once `setGenerationApplied` equals the generation published last, which a kept set never claims (the control block names
+  the kept generation and the refusal's `setResult`, 2 `OPEN` or 10 `NOMEM`). So a bit not yet live is not set during the
+  retries, and a live one stays: nothing is drawn twice and nothing is lost.
+- The server logs one `LOUD: models: the compositor refused identity set generation N (setResult 2)` per generation
+  (`acked()`, a counter, not fatal).
+- Residual `[I]`: the R5 rule looks the frame's generation up in the last `kOwnedSetHistory` (8) published generations and
+  takes the newest when it has fallen out; with the server publishing at most every 500 ms, 8 newer generations within one
+  run of retries (4 s or more, a load's burst) would let R5 draw a passed record of a key new in the newest set that the
+  EXE also draws (with the store's rules on): a visible double for those frames, not an end. The old rule could not reach
+  this (it ended the game). Not seen; not tested.
+- Not covered by 5661 (out of its scope, same file): a torn or another-generation read (the server republishing during the
+  read) still drops the set for one Present, which while a bit is latched is the same reason-9 step `[C; I for frequency:
+  the server writes at most every 500 ms and the read takes microseconds]`.
+
+**Tests** `[L, 2026-12-16, workstation stand-in host, branch task-5661]` in `shell/tests/test_model_filter.py`, TEST ONLY key
+`model_tap_test=set_fail:G:N` or `set_fail:G:always` (the first N maps, or all, of generation G and later refused as 1455):
+`test_refused_set_map_first_set_is_retried_then_drops` (the first set refused 3 times: filterState2 0, nothing dropped,
+then the drops), `test_refused_set_map_later_generation_keeps_the_set` (`--cpu --cpu-set held`: generation 1 applied and
+cities latched, generation 2 with the two CPU-built keys refused 4 times: the model cells go on dropping with checked
+records, the CPU-built cells pass until generation 2 is read and are dropped after), and
+`test_refused_set_map_past_the_bound_fails_loud[1]` / `[2]` (every map refused, bound 30 ms: one LOUD `the tap failed`,
+then nothing dropped and both bits cannot drop: the tap failed). Results: the 4 new and 5659's 3 refusal cases passed at the first run (18 s, `-k "refused_set_map or refused_data_map"`); plain build `test_model_filter.py` + `test_unit_filter.py` 166 passed (415 s); ASan build the same 166 passed (470 s), no ASan report (`server/evidence/5661/`). Not run live (no game, no real commit limit); no failing-first build of the old `ApplySet` was made (the cases need the new TEST ONLY key).
+
+**The latch's LOUD text after a tap failure (ticket 5663, 2026-12-17)** `[C: shell/composite/unit_filter.cpp at bf97598f8,
+ModelOnPresent]`. The latch's once-per-bit line `model_filter: LOUD: the latch asks for drops (...) but the model filter
+cannot drop the EXE's city|landmark draws: <why>` took `<why>` from `g_mUnableWhy` whenever that buffer was set, whatever
+the reason in filterState2. `g_mUnableWhy` is written only by model path 2 (`path 2 REFUSED: ...` at a refusal, and
+`model path 2 skipped: the composite refused the EXE image (camera validation)` when camera validation refuses the image).
+The stand-in host without `--fake-exe` always takes the second branch, and a game whose camera validation refused the EXE
+would too; a later tap failure (reason 10) then printed the path 2 skip instead of the tap failure (seen on the stand-in by
+5659's worker). The same stale text reached every later reason: an exception in a detour, the test table, the mark table,
+no hooks. Cosmetic: filterState2, the drops and the server's D118 step were right; only the log line misled.
+**The change** `[C: branch impl-5663, f4d138cb6]`: the text follows the reason. Reason 9: `no identity set of this server
+is applied` (as before); reason 10: `the tap failed (<TapFail's why>)`, kept from the first `TapFail` (main thread, written
+before the turn-off; a control-section failure, which has no `TapFail`, prints the plain name `the tap failed`); reasons 1
+and 2 (path 2 refused, not run): `g_mUnableWhy` as before; every other reason: its name from `kMReasonNames`. New
+stand-in case `test_tap_failure_latch_loud_names_the_tap` in `shell/tests/test_model_filter.py` (5659's bound arm:
+`view_fail:always`, retry bound 30 ms, 300 frames, word 6): checks that path 2 was not run (the precondition), one
+`LOUD: the tap failed (` line, and one latch line per bit that reads `draws: the tap failed (data section of ... MapViewOfFile
+1455 = ERROR_COMMITMENT_LIMIT ... refused N times in T ms); they are drawn by the EXE as well` with no `path 2` in it.
+Results `[L]` (2026-12-17 22:45-23:04 EST, workstation, impl-5663's GAP, desk entry 79; stand-in only, no game): the
+case FAILS on a build of the old `unit_filter.cpp` (bf97598f8) with this branch's host and tests: the latch line reads
+`... draws: model path 2 skipped: the composite refused the EXE image (camera validation); they are drawn by the EXE as
+well (filterState2 0xA02)`; it passes on the fix. `-k "tap_failure_latch or refused_data_map or refused_set_map"` 8 passed
+(18 s); plain build `test_model_filter.py` + `test_unit_filter.py` 167 passed (364 s); ASan build the same 167 passed
+(433 s), no ASan report. Shell builds about 1.5 min each (fix, old, ASan). (Replaces: "Not yet run [I] ... to be confirmed by
+the failing-first build".)
+
+### 10.10 The instance stream grows past the copy (ticket 5776, impl-5776, account B, 2026-12-18)
+
+**What happened** `[C, unit_filter.cpp at main 0a34d117d]`. The copy of a buffer (10.5) ends at the draws' mark + 25 % + 1 KB, and its
+length is fixed at the buffer's `Map`. All instanced models of a frame share one stream (5.4: 131,072 B, filled in draw order), so when
+a view brings more models the draws at the stream's END lie past the copy. Such a draw was passed without a record (`no_shadow`) and
+raised the mark for the next frame. For a model the server already drew, with frame P the frame of the growth:
+
+| Frame | The EXE | The server | The model |
+|---|---|---|---|
+| P | passes the draw | draws the tap of P - 1, which holds it | drawn twice |
+| P + 1 | holds the key once more (0788) if no other draw of the key had a record in P, else drops it | its store draws it (the tap of P lacks it) | twice with the hold, else once |
+| P + 2 | drops it | draws the record | once |
+
+**A model new in frame P** (often the reason for the growth) was drawn by nobody in P + 1 when another instance of its key had a record in P `[C: by reading;
+L stand-in: the same rule in the first frames]`: the key is then not held (0788 goes by the key), the tap of P lacks the instance and the store does not know it.
+With its record in P the server draws it in P + 1.
+
+Drawn twice, an opaque part (city blocks) keeps its pixels; a part drawn with blending (landmarks) is denser for those frames.
+- How often: from a mark of 98 instances (a still view) at most 11 times up to the full stream, from 10 instances 14 times, from 1
+  instance 15 times (computed with the code's formula; each time needs a stream 25 % + 1 KB longer than ever before in the process).
+- Live it is seen at a landmark box's sweep, at a load and at the first live switch (live-options.md 6.2; landmark-renderer.md 7.7.2).
+
+**The sizes** `[L: SLOT 5728's compositor log, 2026-12-18, instance c5h-551-b; C: the formula]`. Stream 128 KB, skinned ids
+at most 64 KB, bone palette 256 KB. At a still view with cities the copy of the stream was 9.8 KB a frame while the EXE had written 16 KB
+(whole pages). The cached maps' stagings (0719) hold the WHOLE buffers in the process already: `stage_kb` 128 with cities, 448 with
+landmarks, 1.1 to 1.2 MB in the huge T350 save (frame-cost-exe-side.md 5.1). Over 402 one-second lines `stage_fail`, `ww_fail` and
+`map_noover` were 0: every map of these buffers is a cached `WRITE_DISCARD` map.
+
+**The fix** `[C]`. From its `Unmap` to the buffer's next `Map` the staging holds every byte the EXE wrote in that map. A source past the copy
+is therefore read from the staging (`StageCovers`, `ShadowBase`; `Shadow::stageEnd` = how far the last map left it valid, 0 after a direct map):
+on the immediate context at the draw; for a deferred list at its `ExecuteCommandList`, as its other rows are, so a list recorded BEFORE the frame's
+Maps is covered too. The mark still grows, so the next frame's copy is long enough and the staging is read in the frame of the growth only.
+- Cost: no memory, no copy call, no map; an ordinary frame does one comparison per source, as before. In the frame of a growth the rows
+  come from the staging instead of the copy: the same ordinary memory, the same number of bytes.
+- `StageEnsure` swaps a staging for a larger one under 5221's copy lock, because a deferred draw may now read it (`PendingIds`).
+- The palette of a skinned model seen for the first time is covered one frame sooner (its first copy was 1 KB long).
+- Counter: `modelfilter growth totals: staging_reads=N`, a line of its own, written once a source was read so.
+
+**Rejected:** (a) the mark raised to the whole stream at the first overrun or at a live switch: up to 118 KB more for the stream
+(0.4 MB for the three buffers), a longer copy in every later frame, the unwritten pages below the mark written to the driver every frame, and the first overrun still passes.
+(c) the copy taken as far as the pages the EXE wrote: a few KB more each frame, and it does not help a list recorded before the Maps.
+
+**What stays** `[C]`
+- The first frame a buffer is seen in: its map was not captured, so there is no staging. Its draws pass; a model not handed over before is drawn once in it.
+  Closed by ticket 5774 (2026-12-18, 10.11, case 6). Was: if in that same frame other draws of the key DO have records, the next frame drops all of the key's draws and the ones passed
+  are missing for one frame (the hold goes by the key). In the stand-in: a deferred list recorded before the Maps beside the immediate context, frame 2 (before 5776 frames 2 and 3).
+  Live only where a buffer's first frame mixes both orders; not seen there.
+- A direct map (`stage_fail`: the 64 MB cap or no memory; `model_map_cache=0`; a `WRITE_NO_OVERWRITE` map, never seen live): the old rule, counted in `no_shadow`.
+- `[I]` Where a draw reads past what the EXE wrote (up to 512 B of a palette, frame-cost-exe-side.md 5.3) on a page not written in that map, the record
+  of the growth's frame holds the staging's older bytes and the GPU the driver's: both undefined in stock too. From the next frame on they agree.
+- A key joining the identity set was drawn twice for one frame by another cause: fixed by ticket 5774 (10.11).
+
+**Results:** see the acceptance record `server/evidence/5776/acceptance.txt`. What a live run would add: how often `staging_reads` fires in a real load and sweep,
+and that `no_shadow` falls to the first frames of each buffer.
+
+### 10.11 Who draws a model in the next frame: the compositor says it (ticket 5774, impl-5774, account B, 2026-12-18)
+
+The server draws frame P from tap C = P - 1 (10.5, 11.12). Until this ticket the compositor decided its drops in P (set, latch, 0788's hold) and the
+server decided what it draws of C by rules of its own (DROPPED, HELD, R5 of model-store.md, the store). Where the two differ, a model is drawn twice in one
+frame (a blended one flickers denser) or by nobody (a hole). `[C]` by code, `[L stand-in]` by `--server-draw` (both sides' draws counted per cell and frame).
+
+| # | Case (the frame P where it shows) | Before | Now |
+|---|---|---|---|
+| 1 | a key joins the set or the latch, compositor first | twice at P (HELD by the game, R5 or a passed record by the server) | once |
+| 2 | the same, the server's mode bit first | twice at P, and again in the latch's frame | once |
+| 3 | both in the same frame | twice | once |
+| 4 | a key leaves the set, or the latch goes off | twice (its DROPPED record and the game's draw); 5728's hand-over covered a switched class, not a key | once |
+| 5 | all of a dropped key's draws lose their records in P (no copy, budget, no memory) | twice at P, twice at P + 1 (skinned: once there) | once |
+| 6 | a draw lost its record at P - 1, other draws of its key had theirs | **nobody** (the hold goes by the key) | once |
+| 7 | a known model comes back into view, its whole key was out of view | twice (the store and the hold) | once |
+| 8 | the hold table has no free entry for the key | **nobody** for a draw without a record at P - 1 | once (the game's for good) |
+| 9 | a CPU-built mesh in the frame its section entry is freed | twice for one frame | **stays** (13.12.1) |
+| 10 | a really new model of a key already dropped | **nobody** for its first frame | **stays**, below |
+| 11 | a draw is passed because the bound shaders are not the tracked ones (`mismatch`), other draws of its key are dropped | twice, in every frame it lasts | twice in its first frame only (**stays**), then once; 0 in every live run so far |
+
+**The rule.** At the Present that ends C the compositor knows the set, the latch and the hold table that frame P will use, so it decides there and writes it
+into tap C. A key is the server's in P when (a) it was droppable in C, (b) no draw of it was lost in C (no record, or passed for a shader mismatch), (c) it is in P's set for its class and P's latch
+has the bit, (d) it has an entry in the hold table. Every record of any other key gets `VPMTAP_DRAW_EXE_NEXT` (0x40); the header bit
+`VPMTAP_RULE_NEXT` (`boxFlags` 0x400) says the records carry the word (`shell_model_tap.h`; the tap's version is unchanged, an older server ignores both).
+
+- **The compositor in P** (`HoldNote`, which replaces `HoldSeenBefore`) drops every draw of a key that is the server's, *also one that gets no record in P*
+  (the server draws it from C); then the key is the game's in P + 1. Was: "no drop without a record" (10.3, 5.).
+- **The server in P** (`srv_model_r5.h` `TapRule`, `ServerDrawsNext`) draws the records without EXE_NEXT, and of its store only keys that tap C names as its own.
+- **The rules before 5774 stay for a frame that the word is not for:** a tap without the header bit (an older compositor, `C5_SHELL_MODEL_HOLD=0`, a frame
+  published empty); a frame that does not follow its tap directly (lag other than 1) or has no Present number; and the first paired frame after a start, a load, a new device or a live
+  switch (`ModelsScene::m_ruleOff`, consumed by that frame). They draw a superset: twice at worst, never nobody. The header bit itself is *not*
+  cleared there: the server ignores it. A tap without the bit at a latch change would bring back cases 1 to 4.
+- **Nobody cannot happen while the server lives.** A draw dropped in P without a record was recorded in C and C names its key as the server's. If the server
+  builds frame P late, the game waits (lockstep, D242). If it never got tap C and uses the one before, its lag is 2 and the old rules draw that tap's DROPPED
+  record. If it draws no frame P at all it is dead or hung, and then every dropped model is missing, as before this ticket, until the latch clears.
+
+**Stays: case 10, a new model starts one frame late.** The compositor drops by the key; the server learns of an instance from the tap of its first frame. So a
+second obelisk of a kind already on screen (built, revealed, or scrolled into view for the first time) is missing for one frame where nothing stood before. So
+since the server draws the models from the older tap (ticket 4882, 2026-11-19), not since 0788; 0788 and 5774 cover whole keys. **The stock game does not have
+it** (it draws a model in its first frame). An instance seen once is in the server's store and has no such frame. A fix needs the instance's rows in the drop
+decision (a table of origins per key in the compositor); not done here, the owner may weigh it.
+
+**Cost** (`server/evidence/5774/next_word_bench.py`): x86 `/O2` with the two filters' own functions, workstation beside other builds, 2026-12-18 22:07 EST, medians of 200:
+
+| Records in the frame (keys) | The compositor's look-ups in `PubWrite` (the publication's worker thread) | Per droppable draw on the drawing thread: `HoldNote` / `HoldSeenBefore` before | The server's set of named parts per tap |
+|---|---|---|---|
+| 500 (500) | 31 to 85 us | 22 to 47 / 22 to 46 ns | 61 us |
+| 2,000 (637, a late game's frame) | 169 us | 25 / 25 ns | 99 us |
+| 16,384 (637; the most a tap can hold) | 1.12 ms | 22 / 22 ns | 222 us |
+| 16,384 (16,384) | 1.51 ms | 53 / 53 ns | - |
+
+The game's main thread does no more than before: the look-ups run in `PubWrite` only (on the main thread with `model_publish_async=0`, not the default), and
+a draw calls one hold function under the same lock. What counts is the number of records (draws), not of instances. The hold table grew from 256 to 384 KB.
+A mismatch or a lost draw makes one more call.
+
+**Counters.** Compositor: `modelfilter owner totals: exe_next= lost= dropped_lost= hold_full=` (records published with EXE_NEXT; draws of a key in the set that
+got no record; of them dropped; keys without an entry). Server, at the end of the `models store:` line: `word frames= old_rule= left recs= stored=` (frames drawn
+by the word, and by the old rules; records and stored instances left to the game). The frame check of ticket 5728 judges a record by the same word: a record
+without EXE_NEXT that the game drew too is `both`, LOUD; it no longer passes as `joined_set`, which stays for frames under the old rules.
+Test keys: `model_hold_test=full` (no key gets an entry).
+
+**Tests.** `shell/tests/test_model_filter.py` (the last block: 14 switches in both record orders, a model back in view, a new instance, a full table, a skipped tap,
+8 random runs of 60 frames; the blended pixels equal in every frame), `server/tests/render/cities/models_next_cases.h` (`next_word_*`). With main's filter 65 of the 81 new or changed stand-in cases fail. The server's real layer on
+eight recorded late-game frames (`replay_word.py`, 2,088 records): every key named the server's = the recorded pictures bit for bit; every key left = no city or
+landmark model. Record: `server/evidence/5774/acceptance.txt`.
+
+**Not verified:** no game run. One would show `word frames=` near all frames, `joined_set=` 0 outside the first frame of a switch, `both=0`, and the HELD and R5
+records of a fresh start (105 and 105 in SLOT 5728) no longer drawn twice. For the SLOT plan: in `owner totals:` `exe_next` grows
+by a small number per second only at a still camera, `hold_full=0`; in `word`, `old_rule=` grows only at the start, loads and switches.
+
 ## 11. The server's side (ticket 4875, worker-4875, 2026-11-18)
 
 Branch `task-4875-server-model-side` (team branch `epic-0561-cities-and-landmarks` at 93759fd86 merged). Layout:
@@ -826,7 +1092,7 @@ else one `shell: [Renderer] ServerCities = 1: ...` line says why. No compositor 
 `auto` (the mode word decides). Server keys (`ParseHostConfig`): `render_cities`, `render_landmarks` (0/1),
 `render_models_source` (exe | own: `own` is an empty scene with its reason, the bits never set; 4880 / 4881 parked),
 `render_models_no_frame_ms` (16..600000), `render_models_hold_ms` (1..600000), `render_models_install_ms`
-(0..3600000), `render_models_open_stall_ms` (0..3600000, default 60000) and `render_models_open_max_ms` (0..3600000,
+(0..3600000), `render_models_open_stall_ms` (0..3600000, default 300000 since ticket 5784, was 60000) and `render_models_open_max_ms` (0..3600000,
 default 0 = none since ticket 0947, was 600000) (ticket 4885, 11.13), `render_models_pair_wait_ms` (0..100, R1: 11.8), `render_test_models_draw_all` (TEST ONLY). The module draws **only the records the compositor
 DROPPED** (`VPMTAP_DRAW_DROPPED`), i.e. exactly what is missing from the EXE's picture, so a bit not latched draws
 nothing twice; `draw_all` draws every resolved record (frames made offline from a capture carry no DROPPED flag).
@@ -1098,7 +1364,7 @@ reconfigure keeps it.
 | Stage | Bound | Fatal text names |
 |---|---|---|
 | before the open begins (no game database copy yet) | `render_models_install_ms` from the load's first drawn frame, as before (since 0874, 11.15: of drawn-frame time) | "the model layer's open has not begun ... (no game database copy, or no model layer)" |
-| the open runs | no install bound; **no progress** for `render_models_open_stall_ms` (60000) and a **ceiling** `render_models_open_max_ms` (600000) from its begin, 0 = none | "the model layer's open ... made no progress for N ms" / "has not ended N ms after it began" |
+| the open runs | no install bound; **no progress** for `render_models_open_stall_ms` (300000 of step time since ticket 5784, 2026-12-18; was 60000 of wall time) and a **ceiling** `render_models_open_max_ms` (600000) from its begin, 0 = none | "the model layer's open ... made no progress for N ms" / "has not ended N ms after it began" |
 | the open fails | at once | the module's "models: the model layer cannot open: <reason>" (the writer's own line: "the model layer's open ... failed after N ms: <reason>") |
 | after the open | `render_models_install_ms` from the **later** of the load's first drawn frame and the open's end (identity set, compositor's verdict, tap frames, renderer); since 0874 (2026-11-28, 11.15) of drawn-frame time, was wall time | "... within render_models_install_ms=N of the later of the load's first drawn frame and the model layer's open (open after N ms; ...)" |
 
@@ -1116,7 +1382,8 @@ open ended after the load's first drawn frame (the 4879/4882 drivers match `" bi
 start line names `open_stall_ms` and `open_max_ms`; the models line gains ` | open state=not_begun|running|open|failed
 open_ms= max_gap_ms= progress= stall_fatal= max_fatal= fail_fatal=` after the two bits.
 
-**Choices.** The stall default (60 s) is about twice the slowest open seen live (more than 32 s, all of it making
+**Choices.** (Ticket 5784, 2026-12-18, replaced the stall default: 300 s of the writer's step clock, and a worker thread that ended
+without a result fails the open at once; `route-s-outer-bound.md` 10.) The stall default (60 s) is about twice the slowest open seen live (more than 32 s, all of it making
 progress) and far above any single file read; the ceiling (10 min) exists only for an open that "progresses" forever
 (a spin). Both are server.cfg keys only (no option id, K4). The pre-open wait keeps the old bound because the database
 copy is the one step before the open that can hang and has no worker to sample.
@@ -2957,6 +3224,123 @@ the cause is not established. The next step needs the reporter's `VP64Options.in
 one diagnostic the server lacks: a count of edges drawn with two bridge decks in one frame, the store's kept instances
 included (candidate 2), and a LOUD note when `m_bridgeVbs` is full (candidate 3).
 
+### 13.15 One mesh draw past its index buffer refuses the whole tap frame, and the server ends the game (ticket 5827, impl-5827, account B, 2026-12-20)
+
+Found in a run of reloads (2026-12-19, `../03-dll-engine-boundary/upstream-13810-terrain-memory.md` 9.5.1: set and builds), in the rest after the
+16th load of one session. Marks: `[C]` code read, `[L]` that run's logs, `[I]` inferred.
+
+**Chain.** `resolveCpu` (`render/src/landmarks/cpumesh.cpp`) returns `BadLayout` for the FRAME when one CPU-built draw's `startIndex + indexCount`
+lies past its held index buffer [C]. The models layer then counts the tap as refused; when it stays so for `render_models_hold_ms` (30,000 ms of
+frames that ran) the server ends with code render-models, exit 5, and the EXE's next call (`rt:LockSync`) finds the peer dead [C, L]. It is
+deliberate: `test_cpumesh.cpp` pins "refused whole". A draw with a missing buffer, a wrong stride or an unnamed texture is skipped singly in the
+same function; by the sense of D377 (drop one thing, with a LOUD line) the range case should be too. **A skip in the server is enough, no hole** [C]: a CPU-built
+key enters the identity set only after `resolveCpu` resolved it in an accepted tap (`srv_model_layer_c5r.cpp`, `m_cpuKeys`); the key holds the index
+buffer's hash and the range, so one refused for its range is refused every time and never enters; the compositor drops only keys in the set
+(`ModelDraw`, `wantDrop = latched && inSet`), so the EXE draws it. The logs agree [L]: at 14:55:33, with 540 / 414 refused, 4 of the 6 CPU-built
+draws of a frame counted `not_in_set` (3 wrong strides and this one, the stride being checked first). Other draws that refuse a frame: below.
+
+**Lines to search for** [L]: `LOUD: models: tap frame refused (content, ackResult 5; ...): frame 50377: BadLayout: tap draw 286: its range ends at
+index 372, past its held index buffer of 330` (first, 14:54:41.774), then `LOUD: models: cities: the readiness or the tap frames were lost in play
+for 30011 ms ... beyond render_models_hold_ms=30000` (14:56:03).
+
+**What the logs say** [L]: 0 frames refused in loads 1 to 15 (49,998 accepted), 1,726 in load 16. Range end and held size: 372 / 330, 456 / 372,
+456 / 414, and 540 / 414 from 14:55:18 to the end. From 14:55:13 to 14:55:30 also `stride=4` to `5` per tap (0 in every earlier line). So some meshes
+were recorded with another mesh's buffers. The copies are whole: `changed`, `failed`, `full`, `table_full`, `map_fail`, `oversize`, `res_full` all 0.
+Load 16 made as many buffers as its neighbours (`buf_init` 548, against 546 in load 15 and 560 in load 14), but 68 CPU-built buffers had contents not seen
+before (3 to 8 in each of loads 2 to 15), and its first decal set had 8,100 decals, the others' 2,261.
+
+**Why the draw was wrong: not established.** (a) The compositor's identity table gives a re-used buffer address its old content's hash [I]; no path to
+it found in the code (`ResPut` overwrites at every creation, before the EXE's call returns). (b) The EXE draws with a buffer that is not the
+mesh's [I]; without harm in stock, since Direct3D reads index 0 past the end. To separate them: log, at the first such draw in `ModelDraw`, the bound
+buffers' `GetDesc().ByteWidth`: large enough for the range is (a), too small is (b). Not cleared as a factor: `PackTerrain` was on in all 16 loads.
+
+**Other single records that cost the whole frame, or the game** [C, read 2026-12-20 on main 3607266a9; none but the first seen live]:
+
+| Where | Record | Effect |
+|---|---|---|
+| `render/src/landmarks/cpumesh.cpp` 113 `resolveCpu` | range past the held index buffer | frame refused, 30 s, end (seen) |
+| `render/src/landmarks/tap.cpp` 135 `checkFrame` | a draw of 0 indices; the compositor's `ModelDraw` records it unchecked | the same |
+| `render/src/landmarks/tap.cpp` 127 `checkFrame` | a material-3 draw with more than one instance; `ModelDraw` writes rows for each, the reader refuses | the same |
+| `server/src/render/srv_residency_source.cpp` 2622 `setDecals` (callers in `srv_render_scene.cpp`: 2585, 2599, 2782, 2807, 2846, 2883) | one decal texture name not in the install or the mods' folders | the game ends at once, no 30 s |
+| `server/src/units/srv_units_scene.cpp` 2231 | one unit art row that fails the pre-check for another reason than missing art or an undecodable clip | units never ready |
+
+The other checks of `checkFrame` and `readTap` test what the compositor itself computes or bounds before it records. Not of this kind: units in
+play (a unit's fault stays with the unit; only a device error, a camera that is not finite or the controller's own clock stops all); decal images
+refused in play (the last good set stays); resources and improvements (both are model draws, so the rows above cover them); trees, shadow, ice and
+fog end the game only for a missing source or a failed start, as far as read.
+
+**How often:** 1 load of 16 here; 0 in ticket 5780's two runs of 10 loads of the same save, and the line is in no other log kept on the workstation
+that was searched (5772, 5807, 5822, 5671, 5836, 5545, 5777, 5824). **Which builds:** every one since ticket 4879 (57032fdaa, 2026-11-19, the file's
+only commit up to 2026-12-20). **Mended by ticket 5857: 13.15.1** (the first three rows of the table; the decal name is ticket 5858).
+
+#### 13.15.1 The mend: one bad draw costs that draw (ticket 5857, impl-5857, account B, 2026-12-20)
+
+Three code commits, 9cf2982c1, 9a0c39c2b and 21eebdeda; they also apply without a conflict to the cut of 0.1b9h2 (51ff1e4a6). Replaces "refused whole" above.
+- `resolveCpu`: a range past the held index buffer is skipped and counted (`badRange`), as a wrong stride already was (`badStride`). `checkFrame`: a draw of 0
+  indices and a material-3 draw of several instances no longer refuse the frame. 0 indices: no item, counted (`ResolveReport::empty`), not a fault.
+- **Several instances on material 3: drawn once, no part is missing** [C]: the vertex program c4bb25da reads POSITION, NORMAL, TEXCOORD0, cb0[0-3] and
+  cb1, no instance number and no second stream (`evidence/2900/2902/shader_index.csv`), so all instances lie on one place. What differs: the material blends, the EXE
+  would lay a half-transparent pixel twice. A skip would be worse: the key holds no instance count, so the same mesh drawn once elsewhere puts the key into the set and
+  the compositor would drop both, a hole. No recorded draw of this material has more than one instance.
+- **Who draws a skipped one: the EXE.** Not an item, so its key is never in `m_cpuKeys`, the identity set or the drop (13.15, "no hole").
+- **Lines**: server, once per kind: `LOUD: models: one city mesh draw (wall, Great Wall or bridge) does not fit its buffers and is left to the game`, with indices, held count,
+  stride and hashes; the models line gets ` bad range= stride= empty=` once one is above 0. Compositor, the first eight: `model_filter: LOUD: a city mesh draw ... does not
+  fit its buffers, the game draws it`, each buffer's size by its hash and as bound (`GetDesc`), and the verdict: `OUR IDENTITY IS STALE` (the sizes differ, case (a) of 13.15)
+  or `the game's own draw` (equal sizes, case (b)). **In a player's log this line answers the open question of 13.15.**
+
+**Tests** (`server/evidence/5857/run_5857.sh`, 2026-12-20, workstation, no game) [L]:
+- `test_cpumesh` `resolve_cpu_one_bad_draw` and `test_tap` `tap_odd_draws_keep_the_frame`, plain and ASan; both fail on the old resolvers.
+- The server's real layer on a recorded Huge map (`replay_bad_draw.py`; 8 frames, 271 draws in the first, one wall made bad in each): all 8 drawn, 4,071 pixels differ, that wall, the same
+  pixels whether its range, stride or count is bad; a single-model draw with two instances: no pixel differs. Old resolvers: `the model module refuses the frame`, no picture.
+- `models_test` `scene_bad_draw_no_hold` (real resolvers behind the real module, stand-in layer): the bits live, then one bad draw in EVERY frame for 2 s, over three times the hold's
+  bound in the test: no frame refused, both bits stay, the game is not ended, the bad key is never an item. Old resolvers: 2 frames accepted, 59 refused, then
+  `models: cities: the readiness or the tap frames were lost in play for 609 ms ... beyond render_models_hold_ms=600: the server cannot draw them`, the end seen on 2026-12-19, for the
+  range, the 0 indices and the two instances; the wrong stride was already skipped.
+- Compositor: `test_cpu_meshes.py -k "past_its_buffer or buffers_end"`: a range past the end passes in every frame, the line names it eight times at most; the very last index is no misfit. The verdict `OUR IDENTITY IS STALE` has no test: the stand-in has no buffer with a stale identity.
+- The existing suites on the mend: render-host 405 of 405, scenebundle-py 42 of 42, offline-equals-live 18 of 18, the compositor's three suites 265 of 265, `test_models.py` 67 of 67; sceneshot_test 382 passed,
+  2 failed, both the known `unclaimed instance` of an install inside a pool instance (test-health-on-main.md, ticket 0614).
+- **On the cut of 0.1b9h2 with 5858 (a hotfix candidate, built and tested 2026-12-20, not released)** [L]: every suite as expected except offline-equals-live, 17 of 18: the red bundle (OVERTAKE_0009 of 2026-12-16) was recorded after 5596, which the cut lacks; against the bundle before it (`retired/`, 2026-12-15) 9 of 9 frames are equal. Hashes, counts: `server/evidence/5857/hotfix-20261220.txt`.
+- **Not tested**: the wrong texture content a stale identity could give when the range happens to fit; the live run is recorded in 13.15.2.
+
+#### 13.15.2 The live run of the mend (impl-5827, oldpc, 2026-12-20 05:49 to 08:26 EST) [L]
+
+Test copy of VP 5.5.1 (EXE 4390913), released 0.1b9h1 for 43 civilisations with the files of `server/evidence/5857/set5857.txt` over it, fork #114's save
+(turn 645, 180 x 94, 259 cities), the save loaded again from the running game, 25 s of rest after each load. Two launches: `PackTerrain` 1 with 31 loads
+(job 20261220-054940-7039), 0 with 16 (20261220-073109-8907). Both ended with exit 0; the copy was put back and equal by hash.
+
+| | PackTerrain 1 | PackTerrain 0 |
+|---|---|---|
+| loads without a misfit draw | 1 to 15 | 1 to 15 |
+| draws left out in load 16: range / stride / no indices | 2,515 / 5,585 / 0 | 2,568 / 5,652 / 0 |
+| after that | in every load, to 16,572 / 91,243 after load 31 | run ended |
+| frames refused, errors in the draw | 0, 0 | 0, 0 |
+
+- **The mend acted, and the game no longer ends**: at load 16, where run 1 ended (2026-12-19), both launches went on; the first for 15 more loads, with misfit draws in every one.
+  Mostly 3, at most 5 draws a frame were left to the game.
+- The server's two lines came as written (stride first, then range 456 of 414 held), the compositor's eight too, all `the game's own draw` (13.15.3).
+- `PackTerrain` is not a factor.
+- **What the player sees is not shown**: no picture was taken. The EXE draws the left-out meshes itself, with the wrong buffers, as it would without us.
+- The loads, pools and misfits side by side: `server/evidence/5857/loads.txt`.
+
+#### 13.15.3 Whose fault the wrong buffers are: the game's, not our identity table (impl-5857, 2026-12-20)
+
+Read from arm p of 5827's second run (oldpc, EXE 4390913, 31 loads of one save in one session, the live result itself is 13.15.2) and from the code.
+
+- **Reading (b) of 13.15 holds** [L]: the compositor named eight draws from 06:39:46.577, in load 16; in all eight the size by our hash equals the size bound in D3D
+  (`the game's own draw`), none says stale. Draws with 372 and 456 indices run in turn with ONE pair of buffers (1,320 B index, 3,920 B vertex); the first had a wall's
+  pair (17,856 B / 73,472 B, stride 32) under the bridge programs.
+- **No path to a stale identity in `unit_filter.cpp`** [C]: `g_res` (65,536 addresses) never removes an entry and there is no Release hook, but `ResPut` overwrites a known address at
+  every creation, also when the table is full, before `CreateBuffer` returns to the game. Full means no entry for a NEW address (the draw is unhashed, the EXE draws it), never a
+  neighbour's. `GeomRec` goes by content hash. `res_full` was 0.
+- **It stays** [L]: from load 16 to 31 CPU-built draws count as not in the set (about 90 a load before, 8,471 in load 16, 13,000 to 18,000 after); the geometry section filled to its 512 entries
+  (69 before), 22 of 32 MB, with 1,129 evictions by the end.
+- **The cause** [C, L]: the EXE's vertex and index buffer pools (6,144 handles each) lose 246 handles a load, one pair for each walled city of this save, and are both full in load 16
+  (arm o, live handles 6,040 and 6,053 at load 15, 6,142 at load 16). A maker that gets no handle uses number 0 unchecked, so all later meshes draw with the last refused mesh's buffers.
+  The game does it without VP64 too (+246 a load). Code, numbers, who else is hit and the mend: `../02-exe-internals/renderer-handle-pools.md`; ticket 5872.
+- *Corrected 2026-12-20:* this section said that only the index pool leaks, that it is full from about load 21, and that the draw record pool is the candidate. Those came from one mesh's
+  handle. Measured: the vertex pool grows alike, both are full at load 16, the draw records (79,976 of 131,072 ever used) are not.
+- Not shown draw by draw: that the eight named draws had handle 0. Arm p, where they were named, had no pool reading; the load number is the same in both arms.
+
 ## 14. The model pass's cost on the server (ticket 4884, worker-4884, 2026-11-19)
 
 Branch `task-4884-model-pass-cost` (team branch ca5a6ee7c merged). Why: 4882's live run (11.12 (b)) found the server's frame
@@ -4027,7 +4411,7 @@ Fault [L, 0922's cold arm c5h-55-mpk2 on a slow F:, 2026-11-29 17:38, report-fix
 render-models) 600004 ms after the model layer's open began, beyond `render_models_open_max_ms=600000`, while the longest
 time without progress was 2608 ms. A slow disk (SetActiveDLCandMods alone took 661 s) made a healthy, progressing open
 longer than the ceiling. Correction of 11.13 and its table row (the ceiling was default 600000): the freeze guard of the open
-is the no-progress bound `render_models_open_stall_ms` (60000, cycle count of the open's worker thread, unchanged); the
+is the no-progress bound `render_models_open_stall_ms` (60000 then, 300000 of step time since ticket 5784; cycle count of the open's worker thread); the
 ceiling `render_models_open_max_ms` now defaults to 0 (none) in `srv_models_mode.h` (`kModelsOpenMaxMsDefault`) and
 `ModelsOptions::openMaxMs` (`srv_models_scene.h`), and still bounds the open when a server.cfg sets it (0..3600000).
 Risk accepted: an open whose worker spins for ever with cycles growing is not ended; no such case is known.

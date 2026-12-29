@@ -28,6 +28,8 @@
 #include <map>
 #include <string>
 
+namespace Vp64Opt { struct Options; }   // options/include/vp64_options.h (ticket 5670)
+
 namespace srvrender {
 
 typedef void (*HostLogFn)(const char* line);
@@ -102,6 +104,12 @@ struct HostConfig
 	// ticket 5554 (design 3 step 1; SceneOptions::recordAheadJobs): render_record_ahead_jobs = auto (-1, absent) | 0 | 1; auto
 	// is off (the default's A/B is a later ticket); resolved by Scene::init (W9). Server configuration, no installer option
 	int recordAheadJobs = -1;
+	// ticket 5708 (research/08-performance/server-models-frame-cost.md 6.2): render_models_poll_job = auto (-1, absent) | 0 |
+	// 1: the model module's poll (the tap reader's poll and the layer's accept) forked as a frame job in the polls of a
+	// prepare pass or of a pass with a camera waiting, joined before the module's first use in the drawing pass (Scene::
+	// setModelsPollJob). auto = 1. Either value needs a pool worker (render_frame_jobs) and no recorder, else the poll runs
+	// inline as before. Server configuration, no installer option (the picture is the same; D255)
+	int modelsPollJob = -1;
 	// ticket 0713 (the prepare phase; research/07-architecture-decisions/architect-2026-11-23-frame-overlap.md 6):
 	// render_prepare = 1 (default) | 0: the feed's drain and the taps' polls run on the composite's <base>.Tap (after the
 	// last tap of its Present hook), and a camera whose tap number was prepared goes straight to decide; 0 = every pass
@@ -131,6 +139,13 @@ struct HostConfig
 // runDir: render_log's default folder.
 bool ParseHostConfig(const std::function<std::string(const char* key)>& get, const std::string& gameDir, const std::string& runDir,
                      HostConfig& out, std::string& why);
+// Ticket 5670 (live options, research/06-tooling-and-workflows/live-options.md 5.4): ParseHostConfig with o in place of
+// SrvOptions() wherever it derives a value from the options file (the road layout, the farm fields under routes, the fight
+// options, the wonder placement, the model store); a key of get that overrides an option wins as at the start. The option-made
+// globals of this file then hold what a start with o would hold. Same thread rules as ParseHostConfig (the render thread
+// once the host runs: the only reader of those globals).
+bool ParseHostConfigWith(const Vp64Opt::Options& o, const std::function<std::string(const char* key)>& get,
+                         const std::string& gameDir, const std::string& runDir, HostConfig& out, std::string& why);
 
 // Ticket 0674 (research/05-graphics-composition/pan-coherence.md 3): render_fow_mask_window = camera (default: when camera
 // N sees ground outside the overlay pair's window, the fog's mask is built in a window made from camera N and the overlay

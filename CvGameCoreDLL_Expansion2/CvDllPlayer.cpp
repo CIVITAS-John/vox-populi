@@ -352,6 +352,10 @@ void CvDllPlayer::Read(FDataStream& kStream)
 void CvDllPlayer::Write(FDataStream& kStream) const
 {
 	CvBufferedWriteStream kBuffered(kStream);
+#if defined(VP64_MT_AI_C8)
+	VP64SaveBlocks::Scope kBlocks(kBuffered);
+#endif
+#line 355
 	m_pPlayer->Write(kBuffered);
 	kBuffered.Flush();
 }

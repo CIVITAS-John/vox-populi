@@ -156,11 +156,11 @@ def render(syms, tabs):
 
 
 # Vox Deorum: verified two-build header. Keep the carried addresses local (D202).
-VD_HEADER_SHA256 = 'baa05038af4293c1d8c6c69af1c058e52a1dc8a96cc13cf4774ccaefe1a9f97e'
+VD_HEADER_SHA256 = '1affdc93c0762c8fce4c17a65089a3997f42f4d8d7b334b8a1c184cca958f446'
 
 
 def desktop_header(server, symbols_dir=None):
-    """Read the stock 0.1b9 standard server as data. Offsets are file positions in that release."""
+    """Read the stock 0.1b10 standard server as data. Offsets are file positions in that release."""
     data = Path(server).read_bytes()
     syms = table.symbols(symbols_dir)
     single = [s for s in syms if s.kind != 'array']
@@ -169,10 +169,10 @@ def desktop_header(server, symbols_dir=None):
     anchor_rows = table.parse_array_file(table.REPO / sites.array_file, cols)
     # 26577625: kVpExeSymVa[1] and kVpExeArr_render_shader_create_sites_26577625.
     try:
-        values = struct.unpack_from(f'<{len(single)}I', data, 12610204)
-        cells = struct.unpack_from(f'<{len(anchor_rows) * cols}I', data, 13340320)
+        values = struct.unpack_from(f'<{len(single)}I', data, 13314588)
+        cells = struct.unpack_from(f'<{len(anchor_rows) * cols}I', data, 14092944)
     except struct.error as e:
-        raise EmitError('Incomplete VP64 0.1b9 desktop tables') from e
+        raise EmitError('Incomplete VP64 0.1b10 desktop tables') from e
     rows = [cells[i:i + cols] for i in range(0, len(cells), cols)]
 
     def entry(addresses, sites_rows):

@@ -1962,6 +1962,118 @@ C5R_TEST(draw_exe_lod_picks_the_level_and_keeps_state) {
     CHECK(fx.r.lodState().value == 0.0f && fx.r.lodState().lodMip == 0.0f && fx.r.lodState().hyst == 0.0f);
 }
 
+// Ticket 5676 (VP64 fork issue #101): BicubicTerrainTessSubdiv from a GraphicsSettingsDX11.ini text, by the EXE's
+// start-up rule (a value that is not a power of two goes down to one, 0x45411D..0x454138) and the module's bounds (missing,
+// not a plain decimal integer, or 0: 2; above 64: 64); only [GraphicsDetailSettings] counts (the EXE registers it there).
+C5R_TEST(tess_subdiv_from_ini) {
+    auto in = [](const std::string& value) {
+        return tessSubdivFromIni("[LeaderheadSettings]\r\n\r\n[GraphicsDetailSettings]\r\n\r\nFOWLevel = 3\r\n\r\n"
+                                 "; Default level of patch subdivision\r\nBicubicTerrainTessSubdiv = " + value +
+                                 "\r\n\r\n[UserSettings]\r\nMSAASamples = 1\r\n");
+    };
+    struct Case {
+        const char* text;
+        int value;
+        bool found;
+    };
+    const Case cases[] = {{"2", 2, true},  {"1", 1, true},  {"4", 4, true},       {"3", 2, true},   {"5", 4, true},
+                          {"7", 4, true},  {"16", 16, true}, {"33", 32, true},    {"64", 64, true}, {"65", 64, true},
+                          {"1000", 64, true}, {"99999999999999999999", 64, true},  {"0", 2, true},   {"00", 2, true},
+                          {"01", 1, true}, {"-1", 2, true}, {"+1", 2, true},     {"1.5", 2, true}, {"abc", 2, true},
+                          {"", 2, true},   {"2 ; two", 2, true}, {"1\t ", 1, true}};
+    for (const Case& c : cases) {
+        const TessSubdivSetting t = in(c.text);
+        std::printf("  '%s' -> %d (%s)\n", c.text, t.value, t.why.c_str());
+        CHECK_EQ(t.value, c.value);
+        CHECK_EQ(t.found, c.found);
+        CHECK(!t.why.empty());
+    }
+    // what was read is kept, trimmed
+    CHECK_EQ(in(" 3 ").read, std::string("3"));
+    CHECK_EQ(in("3").why, std::string("rounded down to a power of two, as the EXE does"));
+    CHECK_EQ(in("2").why, std::string("as set"));
+    // missing key, empty text, the key in another section or commented out: the default, not found
+    const TessSubdivSetting none = tessSubdivFromIni("");
+    CHECK(none.value == kDefaultTessSubdiv && !none.found && none.read.empty() && !none.why.empty());
+    CHECK(!tessSubdivFromIni("[GraphicsDetailSettings]\nFOWLevel = 3\n").found);
+    CHECK(!tessSubdivFromIni("[UserSettings]\nBicubicTerrainTessSubdiv = 1\n").found);
+    CHECK(!tessSubdivFromIni("BicubicTerrainTessSubdiv = 1\n").found);   // before any section
+    CHECK(!tessSubdivFromIni("[GraphicsDetailSettings]\n; BicubicTerrainTessSubdiv = 1\n").found);
+    CHECK(!tessSubdivFromIni("[GraphicsDetailSettings]\nBicubicTerrainTessSubdivX = 1\n").found);
+    CHECK(!tessSubdivFromIni("[GraphicsDetailSettings]\nBicubicTerrainTessSubdiv 1\n").found);   // no '='
+    // names case-insensitive, LF, tabs, no trailing newline; the first occurrence in the section counts
+    CHECK_EQ(tessSubdivFromIni("[graphicsdetailsettings]\n\tbicubicterraintesssubdiv\t=\t1").value, 1);
+    CHECK_EQ(tessSubdivFromIni("[ GraphicsDetailSettings ]\nBicubicTerrainTessSubdiv=8\nBicubicTerrainTessSubdiv=1\n").value, 8);
+    CHECK_EQ(tessSubdivFromIni("[UserSettings]\nBicubicTerrainTessSubdiv = 8\n[GraphicsDetailSettings]\nBicubicTerrainTessSubdiv = 1\n")
+                 .value, 1);
+}
+
+// Ticket 5676: Options::lodSubdiv 1 against the shipped 2 in a draw by the EXE's rule. The tile LOD value falls by exactly
+// 1 (q = p * 0.5 / TriSize / Subdiv doubles), TessFactor = Subdiv; and a LOD state no frame has accepted yet (no listed
+// tile in view) draws at TessFactor = Subdiv, the EXE's TR+0x2428 at terrain creation (0x678C53), where it took 2 before.
+C5R_TEST(draw_exe_lod_at_subdiv_one) {
+    Fixture fx;
+    if (!fx.ok) return;
+    heightfield::HeightGrid g = makeGrid(4, 4, bumpy);
+    CHECK_OK(fx.r.setHeightField(g, 1));
+    std::vector<uint8_t> listed(16);
+    for (uint32_t i = 0; i < 16; ++i) listed[i] = exeTileClass3(g, i % 4, i / 4) ? 1 : 0;
+    const uint32_t W = 1280, H = 960;
+    Target rt(fx.d.dev, W, H, DXGI_FORMAT_R8G8B8A8_UNORM);
+    Options o2;
+    o2.color = ColorSource::Constant;
+    o2.water = false;
+    CHECK_EQ(o2.lodSubdiv, kDefaultTessSubdiv);
+    Options o1 = o2;
+    o1.lodSubdiv = 1;
+    const Camera a = downCamera(0, 0, 400, W, H);
+    float vp[16];
+    mul44t(a.view, a.proj, vp);
+    LodFrame f1, f2;
+    CHECK_OK(exeFrameLod(g.samplesX, g.samplesY, g.sx, g.sy, g.sz, g.ox, g.oy, vp, W, 4, 1, f1, listed.data()));
+    CHECK_OK(exeFrameLod(g.samplesX, g.samplesY, g.sx, g.sy, g.sz, g.ox, g.oy, vp, W, 4, 2, f2, listed.data()));
+    CHECK(f2.minLod > 1.0f && f2.minLod < 4.0f);
+    CHECK(std::fabs((f2.minLod - f1.minLod) - 1.0f) < 1e-4f);
+    CHECK_EQ(f1.visible, f2.visible);   // the list does not depend on Subdiv
+    FrameStats s1, s2;
+    fx.r.resetLod();
+    CHECK_OK(fx.r.draw(fx.d.ctx, rt.rtv, nullptr, a, o2, &s2));
+    fx.r.resetLod();
+    CHECK_OK(fx.r.draw(fx.d.ctx, rt.rtv, nullptr, a, o1, &s1));
+    LodState w1;
+    exeLodUpdate(w1, f1.minLod, 1);
+    std::printf("  height 400: subdiv 2 min %.4f L%d tess %.0f; subdiv 1 min %.4f L%d tess %.0f\n", s2.lodMin, s2.lodLevel,
+                s2.tessFactorUsed, s1.lodMin, s1.lodLevel, s1.tessFactorUsed);
+    CHECK(s1.lodAccepted && s1.lodMin == f1.minLod && s2.lodMin == f2.minLod);
+    CHECK_EQ(s2.tessFactorUsed, 2.0f);
+    CHECK_EQ(s1.tessFactorUsed, 1.0f);
+    CHECK_EQ(s1.lodLevel, static_cast<int>(w1.lodMip));
+    CHECK_EQ(s1.lodLevel, s2.lodLevel - 1);
+    CHECK_EQ(fx.r.lodState().tessFactor, 1);
+    // render_tess (Options::tessFactor) still fixes the factor; Subdiv still moves the level
+    Options f = o1;
+    f.tessFactor = 2.0f;
+    fx.r.resetLod();
+    CHECK_OK(fx.r.draw(fx.d.ctx, rt.rtv, nullptr, a, f, &s1));
+    CHECK(s1.tessFactorUsed == 2.0f && s1.lodLevel == s2.lodLevel - 1);
+    // no listed tile in view (the camera far off the map): no frame accepted, the state's start TessFactor = Subdiv
+    const Camera away = downCamera(1.0e5f, 1.0e5f, 400, W, H);
+    for (int sub : {1, 2, 4}) {
+        Options os = o2;
+        os.lodSubdiv = sub;
+        fx.r.resetLod();
+        FrameStats st;
+        CHECK_OK(fx.r.draw(fx.d.ctx, rt.rtv, nullptr, away, os, &st));
+        CHECK(st.lodVisible == 0 && !st.lodAccepted);
+        CHECK_EQ(st.tessFactorUsed, static_cast<float>(sub));
+    }
+    // the state, once accepted, keeps the factor it took until the next acceptance
+    fx.r.resetLod();
+    CHECK_OK(fx.r.draw(fx.d.ctx, rt.rtv, nullptr, a, o1, &s1));
+    CHECK_OK(fx.r.draw(fx.d.ctx, rt.rtv, nullptr, away, o1, &s1));
+    CHECK(!s1.lodAccepted && s1.tessFactorUsed == 1.0f && fx.r.lodState().value == f1.minLod);
+}
+
 // The huge ground truth at Thebes (plot (101, 25), sample (6496, 1728)) at L = 1 (the EXE's level at the default zoom on
 // the workstation), TessFactor 2: an orthographic top-down target with one pixel per sample puts every pixel centre on a
 // tessellated vertex, so the read-back z is the vertex height. It equals the CPU rule over the EXE's mip-1 page at every

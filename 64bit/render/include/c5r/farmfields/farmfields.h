@@ -136,6 +136,11 @@ struct LayoutInput {
     FarmTypes types;
     std::vector<FarmPlot> plots;     // every farm plot, ascending by y then x, each once, inside the map
     CoastInput coast;                // ticket 5660: the coast lines' source (have false: none)
+    // Ticket 5850: the height field's margin columns left of the map (c5r::heightfield::marginLeft: 2 on a map that does not
+    // wrap, 0 on one that wraps; fog-of-war.md 15.2). layoutFarms lays out in the frame of plotCentre (plot column 0 at
+    // x = 32), with the world rectangle moved by -64 x marginLeft, and moves its fields and tracks 64 x marginLeft east;
+    // placeBuildings' plot centres move with them. 0: the frame of every earlier layout.
+    uint32_t marginLeft = 0;
 };
 
 // The seed of one plot: a 32-bit mix of the game's seed and the plot's coordinates (same input, same value; no state).

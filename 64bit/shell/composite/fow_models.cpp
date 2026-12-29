@@ -4,11 +4,14 @@
 // fog-of-war.md sections 3.10 and 9, research/02-exe-internals/disable-systems-and-masks.md "The white mask on the product
 // path" (behaviour only, D83; nothing of the EXE is in this file but the patterns' few bytes, as in overlay_tap.cpp).
 #include "fow_models.h"
+#include "log_lines.h"   // ticket 5949: how many lines this module may write
 #include "exe_camera.h"   // VPCAM_OK (the camera block's status)
 #include "shell_exe.h"    // the EXE build table (epic 0590, ticket 4965)
 #include "shell_fowmask.h"
 #include "vp_shared_tex.h"
 #include "vp_exe_box.h"   // ticket 5109: the EXE's modal boxes, left out of the wait for the first mask
+#include "lk_hung.h"      // ticket 0997's HeldStepMs: what one step of a clock counts at most
+#include "lk_quiet.h"     // ticket 5947: when a missing mask is LOUD
 #include <d3d11_1.h>
 #include <math.h>
 #include <stdio.h>
@@ -63,7 +66,7 @@ struct FmSlotTex
 
 static int g_mode = M_INIT;
 static void (*g_log)(const char*, ...);
-static uint32_t g_logs;
+static vplines::ModuleLog g_lines = { "fow_models", 2000 };
 static double g_qpcMs;
 static wchar_t g_dir[MAX_PATH];
 static wchar_t g_secName[96];
@@ -95,6 +98,15 @@ static bool g_noSectionLoud;
 // this at fow_models_wait_ms.
 static const uint32_t kWaitFrames = 60;
 static const double kWaitSlowFactor = 6.0;
+// Ticket 5784: a step between two map frames counts at most lkhung::kFreezeGapMs (HeldStepMs, ticket 0997's rule): a main
+// thread that stood still (a slow or sleeping disk, a system sleep, a lockstep wait for a busy server) or a stretch without
+// the map says nothing about the server, which draws only the frames the EXE asks for. Before it the first frame after a
+// standstill of 30 s ended the game. While at least one map frame a second passes, every millisecond counts as before;
+// slower frames count 1 s each, so the wait then ends at the kWaitFrames-th one. At the default keys fewer than kWaitFrames
+// frames can no longer reach the slow-load bound (59 steps count at most 59 s of its 180).
+static double g_waitCountedMs;       // the wait's time so far: what both bounds compare
+static double g_waitStillMs;         // left out of it as standstills
+static uint32_t g_waitStills;
 static uint32_t g_waitFrames;        // map frames since g_firstMapMs
 static bool g_slowNoted;             // the slow-load note of this wait was written
 // Ticket 5109 (K46): a modal box of the EXE stops its main thread (no Present) and stock waits for the player; the wait
@@ -119,6 +131,11 @@ static uint32_t g_copies, g_restores, g_staleEpisodes;
 static uint32_t g_lastHeartbeat;
 static double g_heartbeatMs;
 static bool g_staleNow;   // STOPPED (g_staleEpisodes counts those since ticket 0415)
+// Ticket 5947: the time from a stop to the next mask copied, on the map frames' clock. A redraw's stop is quiet; LOUD when no
+// mask comes back in time or when the stops do not end (lk_quiet.h)
+static lkquiet::MaskOut g_out;
+static VpExeBoxPause g_outBox;       // the EXE's boxes in that time, not counted (ticket 5109's rule)
+static uint32_t g_outHeartbeat, g_outPublished;   // the server's counters at the stop
 // ticket 0415 (research/05-graphics-composition/fow-models-compile.md section 6): the server's heartbeat still for
 // fow_models_stale_ms of map frames is a "late" episode: the server's render thread is held up (a decal apply, a field on a
 // loaded board), its last mask is still the fog the player has, so it stays bound (0339 put the white view back here: the
@@ -225,6 +242,7 @@ enum { T_NONE, T_OK, T_FOREIGNVIEW, T_FOWANIM, T_STOLEN, T_FAULT, T_NOWHITE, T_N
 	T_PATTERNS, T_EXITCLEAR, T_RUNCLEAR, T_COUNT };
 static const char* kTestNames[T_COUNT] = { "", "ok", "foreignview", "fowanim", "stolen", "fault", "nowhite", "nobase", "basemismatch",
 	"badprogram", "reload", "slowload", "patterns", "exitclear", "runclear" };
+static int g_testLines;   // ticket 5949, fow_models_test_lines=<n>: n ordinary lines at the install
 static int g_testPattern = -1;
 static char g_testBuild[32], g_testDrop[96];
 static double g_slowLastMapMs;       // test mode slowload: the last map frame
@@ -252,7 +270,8 @@ static uint32_t g_swapFrame;   // the test frame of the swap (test mode stolen)
 static double g_swapTestMs;    // its time (test mode reload)
 static void Report();
 
-#define FLOG(...) do { if (g_log && g_logs < 2000) { g_logs++; g_log(__VA_ARGS__); } } while (0)
+#define FLOG(...) do { if (g_lines.Ordinary(g_log)) g_log(__VA_ARGS__); } while (0)
+#define FLOUD(...) g_lines.Loud(g_log, NowMs(), __VA_ARGS__)   // a fault: LOUD, FAILED (tickets 5947, 5949)
 
 static double NowMs()
 {
@@ -348,6 +367,7 @@ static void ReadKeys()
 	g_test = T_NONE;
 	for (int i = 1; i < T_COUNT; ++i) if (!_stricmp(a, kTestNames[i])) g_test = i;
 	if (a[0] && !g_test) FLOG("fow_models: fow_models_test=%s is not a known mode - ignored", a);
+	get(L"fow_models_test_lines", L"VPSHELL_FOW_MODELS_TEST_LINES", v, 96); g_testLines = v[0] ? _wtoi(v) : 0;
 	get(L"fow_models_test_pattern", L"VPSHELL_FOW_MODELS_TEST_PATTERN", v, 96); g_testPattern = v[0] ? _wtoi(v) : -1;
 	get(L"fow_models_test_build", L"VPSHELL_FOW_MODELS_TEST_BUILD", v, 96);
 	WideCharToMultiByte(CP_ACP, 0, v, -1, g_testBuild, sizeof(g_testBuild), nullptr, nullptr);
@@ -413,7 +433,7 @@ static bool PutBack(const char* why, bool d3d)
 		else
 		{
 			ok = false;
-			FLOG("fow_models: LOUD: the entry of handle 0x%X holds 0x%08X, not our view 0x%08X%s (%s): not written", g_white, seen,
+			FLOUD("fow_models: LOUD: the entry of handle 0x%X holds 0x%08X, not our view 0x%08X%s (%s): not written", g_white, seen,
 				(uint32_t)(uintptr_t)g_localSrv, fault ? " (fault)" : "", why);
 		}
 		g_swapped = false;
@@ -431,7 +451,7 @@ static bool PutBack(const char* why, bool d3d)
 		else
 		{
 			ok = false;
-			FLOG("fow_models: LOUD: FOWAnim (fow_anim) is not the value written last%s (%s): not written", fault ? " (fault)" : "", why);
+			FLOUD("fow_models: LOUD: FOWAnim (fow_anim) is not the value written last%s (%s): not written", fault ? " (fault)" : "", why);
 		}
 		g_fowWritten = false;
 	}
@@ -469,7 +489,8 @@ static void Fail(uint32_t reason, const char* fmt, ...)
 	PutBack("the model fog failed", true);
 	ReleaseTextures();
 	g_mode = M_FAILED;
-	FLOG("fow_models: LOUD: FAILED %s: %s; the white view and FOWAnim are put back; the server's fog ends the game%s",   // the D125 route
+	g_lines.OffForGood();
+	FLOUD("fow_models: LOUD: FAILED %s: %s; the white view and FOWAnim are put back; the server's fog ends the game%s",   // the D125 route
 		reason < VPFMCF_COUNT ? kFailNames[reason] : "?", why, g_sec ? "" : " (no section yet: the server is told when it opens one)");
 	memcpy(g_failText, why, sizeof(why));
 	g_failReason = reason;
@@ -615,6 +636,8 @@ static void Install(const FowModelsEnv& env)
 	if (g_test)
 	{
 		FLOG("fow_models: TEST MODE fow_models_test=%s: a synthetic EXE in this DLL, the EXE is not read", kTestNames[g_test]);
+		if (g_testLines) FLOG("fow_models: TEST ONLY fow_models_test_lines=%d: so many ordinary lines follow", g_testLines);
+		for (int i = 0; i < g_testLines; ++i) FLOG("fow_models: TEST line %d", i + 1);
 		if (!BuildTestWorld(env.dev)) { Fail(VPFMCF_DEVICE, "the test world could not be built"); return; }
 		g_aWhite = (uintptr_t)&g_tw->white; g_aBase = (uintptr_t)&g_tw->base; g_aViewTab = (uintptr_t)g_tw->viewtab;
 		g_aFowAnim = (uintptr_t)g_tw->fowAnim; g_aNumViews = (uintptr_t)&g_tw->numViews; g_aProj = (uintptr_t)g_tw->proj;
@@ -777,7 +800,7 @@ static void TestVerify(ID3D11DeviceContext* ctx)
 	else
 	{
 		g_testBad++;
-		FLOG("fow_models: TEST VERIFY BAD: texel (%u,%u) 0x%08X, the copy's pair generation %u (made %s, shift %d,%d)%s", (uint32_t)u,
+		FLOUD("fow_models: TEST VERIFY BAD: texel (%u,%u) 0x%08X, the copy's pair generation %u (made %s, shift %d,%d)%s", (uint32_t)u,
 			(uint32_t)v, texel, g_copied.pairGeneration, kShiftNames[g_app.kind], g_app.sx, g_app.sy, extra);
 	}
 }
@@ -808,7 +831,7 @@ static ID3D11Texture2D* SlotTexture(ID3D11Device* dev, uint32_t i, const VPShell
 	if (FAILED(hr) || !t)
 	{
 		char why[400];
-		FLOG("fow_models: %s", VPSharedFailText(why, sizeof(why), how, name, g_sec->serverPid, rec.ntHandle));
+		FLOUD("fow_models: %s", VPSharedFailText(why, sizeof(why), how, name, g_sec->serverPid, rec.ntHandle));
 		return nullptr;
 	}
 	VPShellFowMaskSlot again;
@@ -1005,7 +1028,7 @@ static bool RsInit(ID3D11Device* dev)
 	const char* dc = GetModuleHandleW(L"d3dcompiler_47.dll") ? "loaded by another module" : "not loaded";
 	if (why || !g_localRtv || !g_srcSrv)
 	{
-		FLOG("fow_models: LOUD: the resample pass is not available (%s): a window of another size reads the mask as built (0339's lag "
+		FLOUD("fow_models: LOUD: the resample pass is not available (%s): a window of another size reads the mask as built (0339's lag "
 			"on those frames); set-up %.3f ms, d3dcompiler_47.dll %s", why ? why : "no render target or source view of the mask", ms, dc);
 		return false;
 	}
@@ -1431,39 +1454,37 @@ static void MeasureLag(const FowModelsEnv& env, double now)
 				2.0 / (double)g_effect.proj[0][5], nv, g_effect.numViews);
 	}
 	if (!g_winStartMs) g_winStartMs = now;
-	if (now - g_winStartMs >= 10000.0)
+	if (now - g_winStartMs >= 10000.0 && g_log && g_lines.Periodic(now))   // after 10 s, then once a minute (ticket 5949)
 	{
-		FLOG("fow_models: 10 s: %u map frames, %u with a window lag (the mask's OverlayProj differs from the frame's), max %.2f texels; "
+		const int winS = (int)((now - g_winStartMs) / 1000.0);
+		g_log("fow_models: %d s: %u map frames, %u with a window lag (the mask's OverlayProj differs from the frame's), max %.2f texels; "
 			"totals %llu frames, %llu exact, %llu lag (mean %.2f texels, max %.2f), mean %.2f Presents from the pair to the frame; copies %u; "
 			"late episodes %u (%s, longest ended %.0f ms), STOPPED %u, map loads %u",
-			g_winFrames, g_winLag, g_winTexMax, (unsigned long long)g_mapFrames, (unsigned long long)g_exactFrames,
+			winS, g_winFrames, g_winLag, g_winTexMax, (unsigned long long)g_mapFrames, (unsigned long long)g_exactFrames,
 			(unsigned long long)g_lagFrames, g_lagFrames ? g_lagTexSum / (double)g_lagFrames : 0.0, g_lagTexMax,
 			g_presLagN ? g_presLagSum / (double)g_presLagN : -1.0, g_copies, g_lateEpisodes, g_lateNow ? "one running" : "none running",
 			g_lateMaxMs, g_staleEpisodes, g_loadPutBacks);
-		FLOG("fow_models: 10 s shifted: %u map frames, %u moved to the frame's window, %u still off (max %.2f texels); totals %llu effective "
+		g_log("fow_models: %d s shifted: %u map frames, %u moved to the frame's window, %u still off (max %.2f texels); totals %llu effective "
 			"exact (residual max %.3f texels), %llu effective lag (max %.2f texels), made: %llu shifted, %llu resampled (another size), %llu "
 			"as built for another size, %llu too far, %llu views; %llu frames whose window moved after the frame start; %u local masks made (%u at a frame start), fill %s, "
-			"shift %s", g_winFrames, g_winShifted, g_winEffLag, g_winEffTexMax, (unsigned long long)g_effExactFrames, g_resMax,
+			"shift %s", winS, g_winFrames, g_winShifted, g_winEffLag, g_winEffTexMax, (unsigned long long)g_effExactFrames, g_resMax,
 			(unsigned long long)g_effLagFrames, g_effTexMax, (unsigned long long)g_shiftedFrames, (unsigned long long)g_resampledFrames,
 			(unsigned long long)g_scaleFrames,
 			(unsigned long long)g_farFrames, (unsigned long long)g_viewsFrames, (unsigned long long)g_movedAfterStart, g_applies,
 			g_appliesAtStart, kFillNames[g_fill], g_shiftOn ? "on" : "off");
-		FLOG("fow_models: 10 s strip: totals %llu frames read a strip with the fill, %llu of them reach the screen (%llu of %llu "
-			"strip samples on screen); window centre on screen in %llu of %llu frames (the projection's check)",
+		g_log("fow_models: %d s strip: totals %llu frames read a strip with the fill, %llu of them reach the screen (%llu of %llu "
+			"strip samples on screen); window centre on screen in %llu of %llu frames (the projection's check)", winS,
 			(unsigned long long)g_stripFrames, (unsigned long long)g_stripOnFrames, (unsigned long long)g_stripOnScreen,
 			(unsigned long long)g_stripSamples, (unsigned long long)g_centreOn, (unsigned long long)g_centreN);
-		if (g_test) FLOG("fow_models: TEST totals: verify %u ok %u bad; swapped %d", g_testOk, g_testBad, g_swapped ? 1 : 0);
+		if (g_test) g_log("fow_models: TEST totals: verify %u ok %u bad; swapped %d", g_testOk, g_testBad, g_swapped ? 1 : 0);
 		g_winFrames = g_winLag = 0; g_winTexMax = 0; g_winStartMs = now;
 		g_winEffLag = g_winShifted = 0; g_winEffTexMax = 0;
 		if (g_traceF) fflush(g_traceF);
 	}
 }
 
-// Ticket 0491: one map frame of the wait for the first mask (no section or no mask yet). True when the wait is over: past
-// fow_models_wait_ms with at least kWaitFrames map frames, or past the slow-load bound; noted once when fow_models_wait_ms
-// passes with fewer map frames (an EXE still loading).
-// Ticket 5109: the box time of one step of the wait (from its previous map frame), left out of `waited`.
-static void WaitBoxStep(double now, double stepMs)
+// Ticket 5109: the box time of one step of the wait (from its previous map frame), left out of the counted time.
+static double WaitBoxStep(double now, double stepMs)
 {
 	int ev = 0;
 	const double b = g_waitBox.Take(g_exeBox, now, g_qpcMs, stepMs, &ev);
@@ -1471,23 +1492,38 @@ static void WaitBoxStep(double now, double stepMs)
 	if (ev & VpExeBoxPause::kEnded)
 		FLOG("fow_models: the EXE showed a box for %.0f ms (\"%s\", box %u): not counted in the wait for the first mask (%.0f ms of "
 			"boxes left out of it in all; ticket 5109)", g_waitBox.episodeMs, g_waitBox.title, g_waitBox.boxNo, g_waitBoxMs);
+	return b;
 }
 
+// Ticket 0491: one map frame of the wait for the first mask (no section or no mask yet). True when the wait is over: past
+// fow_models_wait_ms with at least kWaitFrames map frames, or past the slow-load bound; noted once when fow_models_wait_ms
+// passes with fewer map frames (an EXE still loading). Ticket 5784: the time counted step by step (g_waitCountedMs).
 static bool WaitTick(double now)
 {
 	if (!g_firstMapMs)
 	{
 		g_firstMapMs = now; g_waitFrames = 0; g_slowNoted = false;
 		g_waitBox.Reset(); g_waitBoxMs = 0; g_waitLastMs = now;
+		g_waitCountedMs = g_waitStillMs = 0; g_waitStills = 0;
 		WaitBoxStep(now, 0.0);   // ticket 5109: the base
 	}
 	else
 	{
-		WaitBoxStep(now, now > g_waitLastMs ? now - g_waitLastMs : 0.0);
+		const double step = now > g_waitLastMs ? now - g_waitLastMs : 0.0;
+		const double own = step - WaitBoxStep(now, step);
+		const double counted = lkhung::HeldStepMs(own);
 		g_waitLastMs = now;
+		g_waitCountedMs += counted;
+		if (own > counted)
+		{
+			g_waitStillMs += own - counted;
+			if (++g_waitStills <= 5)
+				FLOG("fow_models: no map frame for %.0f ms in the wait for the first mask (the main thread stood still or drew no map): "
+					"%.0f ms of it count (%.0f ms not counted so far; ticket 5784)", own, counted, g_waitStillMs);
+		}
 	}
 	g_waitFrames++;
-	const double waited = now - g_firstMapMs - g_waitBoxMs;
+	const double waited = g_waitCountedMs;
 	if (waited <= g_waitMs) return false;
 	if (g_waitFrames >= kWaitFrames || waited > g_waitMs * kWaitSlowFactor) return true;
 	if (!g_slowNoted)
@@ -1500,18 +1536,40 @@ static bool WaitTick(double now)
 	return false;
 }
 
+// Ticket 5947: one map frame without the server's mask after a stop
+static void OutTick(double now)
+{
+	if (!g_out.out) return;
+	int ev = 0;
+	const double box = g_outBox.Take(g_exeBox, now, g_qpcMs, now > g_out.lastMs ? now - g_out.lastMs : 0.0, &ev);
+	if (!g_out.Frame(now, box)) return;
+	const uint32_t st = g_sec->producerState;
+	FLOUD("fow_models: LOUD: no mask from the server is back %.0f ms after %s (episode %u; %u map frames shown without it; bound "
+		"%.0f ms): the server's mask is %s, its fog %s since then, %u masks handed over since; the models keep the white mask "
+		"until one comes (ticket 5947)", g_out.ms, g_out.load ? "the map load" : "its stop", g_staleEpisodes, g_out.frames, g_out.Bound(),
+		st == VPFMSK_STOPPED ? "still stopped" : st == VPFMSK_ACTIVE ? "active but not taken" : "not started again",
+		g_sec->heartbeat != g_outHeartbeat ? "has run" : "has not run", g_sec->publishedTotal - g_outPublished);
+}
+
+static void OutComesAndGoes(const char* what)
+{
+	FLOUD("fow_models: LOUD: the server's mask comes and goes: %s (%u stops since the map load, %u of them of %.0f ms or longer; episode "
+		"%u; said once per map load, ticket 5947)", what, g_out.stops, g_out.slow, lkquiet::kMaskSlowMs, g_staleEpisodes);
+}
+
 static void Run(const FowModelsEnv& env, double now)
 {
 	if (!OpenSection())
 	{
 		if (!g_noSectionLoud && WaitTick(now))
 		{
-			FLOG("fow_models: LOUD: no mask section '%S' after %u ms of map frames (the server's fog is off or not started): the "
+			FLOUD("fow_models: LOUD: no mask section '%S' after %u ms of map frames (the server's fog is off or not started): the "
 				"models keep the white mask", g_secName, g_waitMs);
 			g_noSectionLoud = true;
 		}
 		return;
 	}
+	OutTick(now);   // ticket 5947
 	if (g_sec->magic != VPSHELL_FOWMASK_MAGIC || g_sec->version != VPSHELL_FOWMASK_VERSION || g_sec->slotCount != VPSHELL_FOWMASK_SLOTS ||
 		g_sec->slotBytes != sizeof(VPShellFowMaskSlot) || g_sec->sectionBytes != VPSHELL_FOWMASK_SECTION_BYTES)
 	{
@@ -1538,8 +1596,12 @@ static void Run(const FowModelsEnv& env, double now)
 		g_loadPutBacks++;
 		FLOG("fow_models: a new map load (load %u -> %u; %u in this process): the white view %s until a mask the server built after "
 			"it is copied", g_lastLoad, load, g_loadPutBacks, g_swapped ? "is put back" : "stays");
+		const bool hadMask = g_swapped;
 		if (g_swapped) PutBack("a new map load", true);
 		g_haveEffect = false;
+		// ticket 5947: also the clock of a mask that never comes after the load (nothing else says so: g_loadWait stays set)
+		if (!g_out.out) { g_outBox.Reset(); g_outHeartbeat = g_sec->heartbeat; g_outPublished = g_sec->publishedTotal; }
+		g_out.Load(now, hadMask);
 	}
 	if (load) g_lastLoad = load;
 	// the server's liveness: STOPPED puts the white view back; (ticket 0415) its heartbeat still for fow_models_stale_ms of
@@ -1561,8 +1623,14 @@ static void Run(const FowModelsEnv& env, double now)
 		if (!g_staleNow)
 		{
 			g_staleEpisodes++;
-			FLOG("fow_models: LOUD: the server's mask is STOPPED (episode %u): the white view is put back until masks come again",
+			// ticket 5947: not LOUD in itself (each redraw of the server's world does it); OutTick says it when none comes back
+			FLOG("fow_models: the server's mask is STOPPED (episode %u): the white view is put back until masks come again",
 				g_staleEpisodes);
+			g_outBox.Reset();
+			int ev = 0;
+			g_outBox.Take(g_exeBox, now, g_qpcMs, 0.0, &ev);   // the base
+			g_outHeartbeat = g_sec->heartbeat; g_outPublished = g_sec->publishedTotal;
+			if (g_out.Stop(now, g_loadWait || !g_copies)) OutComesAndGoes("ten stops within a minute");
 			if (g_swapped) PutBack("the server's mask stopped", true);
 			g_staleNow = true;
 			g_haveEffect = false;
@@ -1602,7 +1670,7 @@ static void Run(const FowModelsEnv& env, double now)
 		else if (!g_lateLoud && g_lateLoudMs && now - lateRefMs > (double)g_lateLoudMs)
 		{
 			g_lateLoud = true;
-			FLOG("fow_models: LOUD: the server's mask has been late for %.0f ms (late episode %u, fow_models_late_loud_ms %u): the "
+			FLOUD("fow_models: LOUD: the server's mask has been late for %.0f ms (late episode %u, fow_models_late_loud_ms %u): the "
 				"server's fog has drawn nothing since; %s", now - g_lateStartMs, g_lateEpisodes, g_lateLoudMs,
 				g_swapped ? "the last mask stays bound" : "no mask bound");
 		}
@@ -1614,7 +1682,7 @@ static void Run(const FowModelsEnv& env, double now)
 		if (!g_haveCopied && WaitTick(now))
 			Fail(VPFMCF_TIMEOUT, "no mask from the server within %u ms of map frames (%u map frames in %.0f ms, slow-load bound %.0f ms; "
 				"producer state %u, %u published; EXE boxes %.0f ms not counted)", g_waitMs, g_waitFrames,
-				now - g_firstMapMs - g_waitBoxMs, g_waitMs * kWaitSlowFactor, state, g_sec->publishedTotal, g_waitBoxMs);
+				g_waitCountedMs, g_waitMs * kWaitSlowFactor, state, g_sec->publishedTotal, g_waitBoxMs);
 		return;
 	}
 	if (g_copyInflight || (gen == g_sec->ackGeneration && g_haveCopied)) return;
@@ -1682,6 +1750,12 @@ static void Run(const FowModelsEnv& env, double now)
 		now - g_verifyLastMs >= (double)g_verifyMs;
 	g_copied = m;
 	g_haveCopied = true;
+	if (g_out.out)   // ticket 5947
+	{
+		FLOG("fow_models: the server's mask is back after %.0f ms, %u map frames (episode %u%s%s)", g_out.ms, g_out.frames, g_staleEpisodes,
+			g_out.load ? ", a map load" : "", g_out.loud ? ", reported above" : "");
+		if (g_out.Back()) OutComesAndGoes("the third stop that lasted a second or longer");
+	}
 	if (verifyNow) VerifyShift(env.ctx, now);
 	// ticket 0394: the local mask for the window of the frame just presented (the next frame's, unless it steps: the
 	// frame-start hook moves it again then)
@@ -1779,9 +1853,10 @@ void FowModels_OnPresent(const FowModelsEnv& env)
 
 void FowModels_Shutdown(const char* why)
 {
-	if (g_mode != M_RUN) { ReleaseTextures(); return; }
+	if (g_mode != M_RUN) { ReleaseTextures(); g_lines.End(g_log); return; }
 	PutBack(why, true);
 	ReleaseTextures();
+	g_lines.End(g_log);
 	if (g_sec) SetConsumer(VPFMC_WAITING);
 	g_mode = M_INIT;   // the next map frame installs again on the device the composite has then
 	FLOG("fow_models: released (%s): %u copies, %u restores, %llu map frames measured, %llu with a window lag; late episodes %u (longest "
@@ -1792,10 +1867,11 @@ void FowModels_Shutdown(const char* why)
 void FowModels_ProcessExit(void (*log)(const char* fmt, ...))
 {
 	g_log = log;
-	if (g_mode != M_RUN) return;
+	if (g_mode != M_RUN) { g_lines.End(g_log); return; }
 	if (g_test == T_EXITCLEAR && g_tw && g_swapped) g_tw->viewtab[g_white * 3] = 0;   // the EXE's teardown at UI.ExitGame
 	PutBack("the process ends", false);
 	if (g_traceF) fflush(g_traceF);
+	g_lines.End(g_log);
 	FLOG("fow_models: at the process's end: %u copies, %u restores, %llu map frames, %llu exact, %llu with a window lag (mean %.2f, max %.2f "
 		"texels); late episodes %u (%.0f ms in all, longest ended %.0f ms), STOPPED %u, map loads %u", g_copies, g_restores,
 		(unsigned long long)g_mapFrames, (unsigned long long)g_exactFrames, (unsigned long long)g_lagFrames,

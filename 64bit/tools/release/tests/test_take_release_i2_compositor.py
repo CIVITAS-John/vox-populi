@@ -82,9 +82,14 @@ class TestThinUnchanged(I2Fixture):
             self.skipTest("an export: compares with an older file of this repository's git history")
         f = self.tmp / 'basestages' / 'build.py'
         f.parent.mkdir()
-        f.write_bytes(subprocess.run(['git', '-C', str(REPO), 'show', f'{BASE}:tools/release/stages/build.py'],
-                                     capture_output=True, check=True).stdout)
-        self.assertNotIn(b'0464', f.read_bytes())
+        src = subprocess.run(['git', '-C', str(REPO), 'show', f'{BASE}:tools/release/stages/build.py'],
+                             capture_output=True, check=True).stdout
+        self.assertNotIn(b'0464', src)
+        # Ticket 5700: 5135 (07dd48d31, D366) renamed the server the build links to VP64Server.exe, in build_server.py
+        # and in tests/fake_tool.py; BASE's stage still asks for bin/server.exe and failed on every fixture build after
+        # it. The rename is the one intended difference, so BASE's stage is compared with it applied (its four names).
+        self.assertEqual(src.count(b'server.exe'), 4)
+        f.write_bytes(src.replace(b'server.exe', b'VP64Server.exe'))
         return f
 
     def run_build(self, build_file=None):

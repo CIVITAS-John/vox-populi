@@ -98,8 +98,8 @@ struct RoadLayoutChoice
 	int junction = 0;   // layout 2 only: a plot centre with 4-6 links: 0 through, 1 cross, 2 ring, 3 rosette (roads::Junction)
 	int jitter = 0;     // layout 2 only: each plot's pass point moved by a fixed per-plot offset of up to this (0..7 iso samples)
 	// ticket 0807 (either layout; MC #19459): the look of a city connection's plots (route states 6 and 7), roads and
-	// railroads separately, RoadConnectionLook / RailConnectionLook's value 0..6 (ConnectionLookOf: 0 stock's connection
-	// band, 1-3 1.25x / 1.5x / 1.75x, 4-6 two lanes at 1x / 1.5x / 1.75x)
+	// railroads separately, RoadConnectionLook / RailConnectionLook's value 0..7 (ConnectionLookOf: 0 stock's connection
+	// band, 1-3 1.25x / 1.5x / 1.75x, 4-6 two lanes at 1x / 1.5x / 1.75x; ticket 5853: 7 two lanes as wide as 5's with 4's gap)
 	int roadConn = 0, railConn = 0;
 	// ticket 0892 (D328): [Extras] FixPillageAtOnce for our layout's pillaged plots. 1 (the default): a plot's band follows its
 	// pillaged state at once; 0: as stock, the pillaged state is the one the load's first production of the plot saw (a
@@ -114,7 +114,7 @@ inline RoadLayoutChoice& RoadLayoutChoiceSlot()
 	static RoadLayoutChoice c;
 	return c;
 }
-// The ranges the parsers check (layout 1..2, junction 0..3, jitter 0..7; ticket 0807: the connection looks 0..6);
+// The ranges the parsers check (layout 1..2, junction 0..3, jitter 0..7; ticket 0807: the connection looks 0..6, 0..7 since 5853);
 // false with why naming the first value out of range.
 inline bool ValidRoadLayoutChoice(const RoadLayoutChoice& c, std::string& why)
 {
@@ -124,10 +124,10 @@ inline bool ValidRoadLayoutChoice(const RoadLayoutChoice& c, std::string& why)
 		why = "junction " + std::to_string(c.junction) + " is not 0..3";
 	else if(c.jitter < 0 || c.jitter > 7)
 		why = "jitter " + std::to_string(c.jitter) + " is not 0..7";
-	else if(c.roadConn < 0 || c.roadConn > 6)
-		why = "road connection look " + std::to_string(c.roadConn) + " is not 0..6";
-	else if(c.railConn < 0 || c.railConn > 6)
-		why = "railroad connection look " + std::to_string(c.railConn) + " is not 0..6";
+	else if(c.roadConn < 0 || c.roadConn > 7)
+		why = "road connection look " + std::to_string(c.roadConn) + " is not 0..7";
+	else if(c.railConn < 0 || c.railConn > 7)
+		why = "railroad connection look " + std::to_string(c.railConn) + " is not 0..7";
 	else if(c.clearance < 0 || c.clearance > 1)   // ticket 4936
 		why = "clearance " + std::to_string(c.clearance) + " is not 0 or 1";
 	else

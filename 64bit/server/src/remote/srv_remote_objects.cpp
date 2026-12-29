@@ -30,6 +30,10 @@ namespace
 	// (a raise can be made inside a raise; CoreLockLend).
 	__declspec(thread) int t_iLent = 0;
 	volatile LONG* s_pWant = NULL;
+	// Ticket 5792 (fork #116): the wait note in the same page: what each channel's thread waits in, for the proxy's report
+	// when the server does not answer.
+	vpwn::Page* s_pNote = NULL;
+	__declspec(thread) vpwn::Thread t_note = {};
 	// D30 conditions 2 and 4 (2026-11-10): per channel, the DLL -> engine calls this server thread made (crossing or
 	// answered here), published in want words 4..6 so the proxy can see that a read it wants to keep made none; and
 	// DLL -> engine calls from a thread that is not inside a served call (must stay 0: no DLL code runs outside one).
@@ -557,6 +561,8 @@ namespace
 
 namespace SrvRemote
 {
+ICvEngineUtility1* EngineUtility() { return s_pEngineUtility; }   // ticket 6046
+
 void LockInit()
 {
 	InitializeCriticalSection(&s_csCore);
@@ -607,6 +613,8 @@ int CoreLockLend(int& iBase)
 	return n;
 }
 
+int CoreLockDepth() { return t_iLockDepth; }   // ticket 5440
+
 void CoreLockTake(int iBase)
 {
 	for(; t_iLent > iBase; --t_iLent)
@@ -628,10 +636,23 @@ bool LockOpen(uint32_t uProxyPid)
 		       name, GetLastError());
 		return false;
 	}
-	s_pWant = static_cast<volatile LONG*>(MapViewOfFile(h, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 64));
+	s_pWant = static_cast<volatile LONG*>(MapViewOfFile(h, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, vpwn::kPageBytes));
 	Report("local: lock-want memory %s %s", name, s_pWant ? "mapped" : "NOT mapped");
+	if(s_pWant)
+	{
+		vpwn::Page* p = reinterpret_cast<vpwn::Page*>(reinterpret_cast<char*>(const_cast<LONG*>(s_pWant)) + vpwn::kPageOffset);
+		vpwn::InitPage(p, GetCurrentProcessId());
+		s_pNote = p;
+	}
 	return s_pWant != NULL;
 }
+
+vpwn::Slot* WaitNoteSlot()
+{
+	const int ch = ThreadChannel();
+	return s_pNote && ch >= 0 && ch < (int)vpwn::kSlots ? &s_pNote->slot[ch] : NULL;
+}
+vpwn::Thread& WaitNoteThread() { return t_note; }
 
 void LockSync(uint32_t uChannel)
 {

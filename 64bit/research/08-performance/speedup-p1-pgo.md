@@ -888,3 +888,176 @@ the same way (16.1's file is kept, never locked). Source copy `C:/c5-64bit-work/
 
 **Identity** [L] (`ident2-3.sh`; old = 79e4e8100 `9b90c03e`, c41 = c41c088bd `165b60e6`, pgo = 126d6de1a `c67b360e`,
 instr = 126d6de1a's pgo-instr): **IDENTICAL** on every pair, G 56,752, L 64,684, S 20,249 rows.
+
+## 17. A training window that writes a save (ticket 5747, 2026-12-18)
+
+Pin 5e3ed4743 (VP 5.5.1 line), its locked profile `vp64-5e3ed4743.profdata` 489e012d (windows G, L, S), its kept release-pgo DLL
+69e7688b. impl-5646 found on the pin before it (mt-ai-c8.md 8.6, branch task-5646) that no function that writes a save has a count.
+State: 17.1 to 17.4 are the plan, written and committed before the first build or run. **Result (17.6, 17.8): a save is 22 to 24 % faster
+in the DLL with no code change, and no turn time is worse by 0.5 % or more. Accepted: the next pin trains with G,L,S,W.**
+
+### 17.1 What is missing today [C]
+
+- The profile has counts for 30,179 functions; **381 functions that write a save are all zero, among them 70 of 70
+  `CvStreamSaveVisitor` functions** (`server/evidence/5747/profcmp.py save`). The reading side has counts, because G and L load.
+- What the compiler does with that: a function whose counts are all zero is marked cold, so it is optimised for size and not
+  inlined; its indirect calls (every field goes through the stream's virtual `WriteIt`) get no call-target profile, so none of them
+  is turned into a direct or inlined call. The limits of this profile: hot from 101,462 executions of a block, cold up to 11.
+- Who pays: the DLL's own part of a save. A player's autosave comes every 10 turns by default; the same code runs for manual saves.
+
+### 17.2 The window
+
+**W**: load G's save (`VP55-HUGE_0350-B`, so no new input), play no turn, write it twice with the server's own save (right after the
+load and at the end), in its own process with its own raw file (`runs.py` SETS W, `runs.TRAIN_SETS`; `train.py` plays G,L,S,W by default).
+
+- **Same DLL code as a player's save** [C]: the server's save and the product's autosave call the same entry points in the same order
+  (pregame, game, map, 64 teams, 64 players, supporting data). Different, and not in the DLL: the target stream (in the product a fresh
+  memory stream per entry point, sent on to the EXE; headless the server's own), the EXE's compression and file.
+- **Weight**: two saves beside 65 trained turns; a player's game has one per 10 turns. So the saves count about a third of their real
+  share; they are not scaled up. Blocks of the save code that run per plot or per field still pass the hot limit by far [I].
+- **The other windows**: a window is a process and a raw file of its own, and `llvm-profdata merge` adds the files, so W cannot change
+  what G, L and S counted. It can change two things, both checked in 17.4: the hot and cold limits (they come from the sum of all
+  counts), and the counts of functions that W runs too (start and load once more).
+- **Not used for identity**: `identity.py` keeps G,L,S (`DEFAULT_SETS`); W's game is G's.
+- `train.py` now stops when W leaves no save or when no save-visitor function has counts, and prints a LOUD line when no window saves.
+- Found on the way: `train.py` took `S` alone as the default on a Release-5.5.1 pin and refused G and L there, so since beta 8 each pin
+  ticket trained from its own copy of the script (last: `server/evidence/5652/train_5652.py`, which would leave W out). Both are
+  fixed: Release-5.5.1 trains G,L,S,W from `train.py` itself.
+
+### 17.3 The measurement and the rule (fixed before the first run)
+
+Two release-pgo DLLs of the pin: **old** (69e7688b, kept) and **sav** (the same source copy, stubs, tools, command and
+`SOURCE_DATE_EPOCH`, only the profile differs). One quiet oldpc job, `server/evidence/5747/job5747.py`, headless, rounds interleaved
+with rotating order, both arms on the same test server: our server with a save timer put into a copy of its source
+(`add_savebench.py`; the product's server is not changed).
+
+- **Games**: huge = G's save, timed turns 351-355, 13 rounds; large = L's save (a save no window writes: the held-out case), timed
+  turns 201-210, 9 rounds. Round 1 of each is the warm-up and is left out: n = 12 and 8 pairs. About 35 minutes [I].
+- **Save time, the main figure** (`prod`): after the load, before the first turn, the game is written 8 times as the product's server
+  does it, each time after a 64 MB write that empties the caches; per run the mean of the sum of all sections in ms. Beside it, for the
+  explanation only: `null` (the stream only counts: the DLL's share alone), the first save, and the sections.
+- **Turn time**: the mean of the timed turns per run. Earlier series of this kind had 0.3 % spread from run to run, so a difference of
+  about 0.3 % can be seen [L, 5630's oldpc job of 2026-12-16].
+- **Statistic**: paired by round, sav - old in % of old, 95 % t interval. **Expected**: the save faster (10 to 30 %, a guess [I]), turn
+  time unchanged: the series holds no save inside a timed turn, and the gain per 10 turns would be about 0.1 % of them.
+- **Rule**, in this order: (a) unsound, no judgement: a run failed, the written bytes differ between any two runs of a game, or the two
+  games differ in `stats.db`; (b) reject: a turn time or a save time whose whole interval is above 0 in either game; (c) not shown:
+  the huge save's interval is not wholly below 0; (d) save faster but turn time open: the upper end of a turn-time interval is
+  +0.5 % or more, and the MC decides with 17.4's structural checks; (e) otherwise **accept**.
+- **Stopping**: one job with these rounds, no look at it before it ends, no second series because of its result. A job stopped by a
+  fault is repeated whole and judged alone. Rounds with foreign load above windowcheck.py's bound are marked; the rule is applied with
+  and without them, and if the two disagree the result is "open", not the better one.
+- **Limits**: one build per arm, so a shift that comes only from where the linker put a function cannot be told from a real one; headless
+  on one machine; the EXE's part of a save is not in it.
+
+### 17.4 The checks of the profile and the DLL
+
+| Check (`pgo5747.py check`, `maps`, `ident`) | Expected | If not |
+|---|---|---|
+| W run twice, every counter (`profcmp.py same`) | equal | reported; the window is not deterministic and needs another form |
+| G+L+S trained anew against the locked profile (`same`) | equal | reported: training was not repeatable before either |
+| new profile = G+L+S + W, counter by counter (`sum`) | exact | stop |
+| functions and blocks that ran before and become colder (`heat`) | few, named | named with their counts; a hot one that stops being hot is a risk for turn time |
+| save functions with counts (`save`) | most of 381, visitor 70 of 70 or the rest named | named |
+| other functions whose size in the linker map changes (`mapcmp.py`) | few | their number and names are the structural evidence for turn time |
+| the pin linked once more from this ticket's source copy with the OLD profile, against the kept 69e7688b (`pgo5747.py relink`; MC-B #47474, added 2026-12-18 before the place) | the same bytes: the two arms differ in the profile only | the own link is the old arm, and the difference is written down |
+| unmatched functions of the build, private details (`check_profile.py`) | 0, none new | stop |
+| the games G, L, S old against sav, and W's two saves byte for byte | identical | stop |
+
+The table of `check_profile.py` holds no count tolerance (it checks for private details only), so the ticket's "within its tolerance" is
+replaced by the first four rows.
+
+### 17.5 The profile and the two DLLs (2026-12-18 10:29-10:50 EST, workstation) [L]
+
+Written before the oldpc job. Logs: `server/evidence/5747/place-lto/`. pgo-instr DLL 84a96846 (288 s), training G,L,S,W 179 s (W itself
+6 s), release-pgo with the new profile 320 s, with the old one 307 s; unmatched functions 0 in both.
+
+| | old | sav |
+|---|---|---|
+| profile | 489e012d (locked) | 175630bb, 7,436,576 B (trial, in no lock) |
+| DLL | **cb0e3c4d**, 17,257,984 B (own link) | **c14e5b06**, 17,333,248 B |
+| save-visitor functions with counts | 0 of 70 | **65 of 70** (the 5 others write contracts, replay info, requests and a vote part that this save does not hold) |
+| save functions hot / warm / cold / zero | 0 / 0 / 0 / 381 | 5 / 165 / 35 / 176 (most of the 176 are small operators that the compiler inlined before it counted [I]) |
+| hot and cold limit | 101,462 and 11 | 100,627 and 10 (the sum of all counts grew by 0.80 %) |
+
+- **The relink with the old profile is the kept DLL except for 20 bytes that are no code and no data**: the link stamp (three times 4
+  bytes: file header and two debug entries) and the 8-byte identity of the PDB [C]. The stubs lay at another relative path, which the
+  PDB records [I]. So the arms differ in the profile only. By 17.4 the own link is the old arm.
+- **Training does not repeat exactly, with or without W.** G+L+S trained anew differ from the locked profile in 27 of 30,179
+  functions: maps keyed by pointers (their tree shape follows the addresses), the city lists and strings, and the rows that call
+  them; the functions called often move by less than 0.1 %. W twice: 9 functions, of the same kinds. This corrects the expectation
+  "equal" of 17.4. The new profile is exactly G+L+S + W, counter by counter.
+- **Nothing that ran before became cooler.** 21 functions outside the save code went from warm to hot, most of them just under the old limit
+  (plot search nodes, database rows read at start); 65 that run once or a few times at start went from cold to warm.
+- **The code outside the save path did change a little**: 306 of 17,555 functions have another size, +43,680 B net of 13.26 MB
+  (+0.3 %); the tactical search and the path search are among them (`getPreferredAssignmentsForUnit` +3 %, `PathCost` +5 %,
+  `FindPathWithCurrentConfiguration` +1 %). 17.4 expected "few": this is more, so the turn time is an open question
+  for the series, not a formality.
+- **The save code grew**: +74,640 B in 30 functions, 63 others inlined away (`CvPlayer` 10,960 to 38,624 B, `CvCity` 6,416 to 26,400 B,
+  `CvBufferedWriteStream::WriteIt` 112 to 176 B; that function runs 28.6 million times in two saves).
+- **Games identical** (`identity.py`, G, L, S, old against sav) and **both saves of W byte for byte the same**, also as `.Civ5Save`.
+- `check_profile.py` reports the same three known false hits for the old and the new profile (16, table row (4)), none new.
+
+### 17.6 The oldpc series: the save is 22 to 24 % faster, turn time open on Large (closed by 17.8; 2026-12-18) [L]
+
+Job `20261218-110811-22c5`, oldpc, quiet, 11:08-11:24 EST, commit 29138cc02, old cb0e3c4d, sav c14e5b06, test server 45eb9c4e; all 44 runs
+ok; written bytes equal in every run of a game, round 1's games identical. Evidence: `server/evidence/5747/oldpc-22c5/`.
+Judged by 17.3: **"save faster, turn time not shown within +0.5 %": the coordinators decide. It is not an accept.**
+
+| | pairs | old | sav | sav - old, 95 % interval | detectable |
+|---|---|---|---|---|---|
+| huge, save | 12 | 99.00 ms | 75.09 ms | **-24.2 % (-25.3 .. -23.0)** | 1.6 % |
+| Large, save (in no window) | 8 | 71.04 ms | 55.18 ms | **-22.3 % (-24.1 .. -20.5)** | 2.4 % |
+| huge, turn time | 12 | 2.625 s | 2.597 s | -1.10 % (-1.80 .. -0.40) | 1.0 % |
+| Large, turn time | 8 | 1.574 s | 1.566 s | -0.48 % (-2.12 .. **+1.16**) | 2.2 % |
+| Large, turn time without the disturbed rounds | 5 | 1.564 s | 1.564 s | -0.01 % (-0.35 .. +0.33) | 0.4 % |
+
+- **Why it is open.** Other programs used 0.35 to 0.54 cores in two windows of the Large game, against 0.17 as usual: rounds 6, 7 and 9 are
+  marked, and the old run of round 6 is 5 % slow. The largest named one is Defender's service `MsMpEng.exe` (0.12 to 0.17 cores); half
+  of the load has no process name in the proof. It was **no scheduled scan**: oldpc's Defender log (read only, 11:3x EST) has
+  no scan start since 2026-12-17, and that one was skipped. `MsMpEng.exe` rises to 0.10 cores in every fourth or fifth window of the
+  whole job: its check of newly written files [I]. With all rounds a loss of up to 1.16 % is not excluded. Without the marked rounds the
+  interval lies inside the limit, but 5 pairs are fewer than the 6 the rule asks for, so that row is a description, not a judgement.
+- **The huge game's turn time fell by 1.1 %.** That was not expected (no timed turn saves). 306 other functions changed size and 21 became hot
+  (17.5), so a real effect is possible, but with one build per arm it cannot be told from where the linker put the code. Not claimed.
+- **Why the save got faster.** The gain is in the DLL's own work: with a stream that only counts it is 24.6 ms, with the product's stream
+  23.9 ms. It sits where the single fields are written: map 49.3 to 34.8 ms, players 46.5 to 37.8 ms (Large: 24.3 to 16.8 and 43.7 to 35.9).
+  A save of the huge game makes about 14.3 million calls of `CvBufferedWriteStream::WriteIt`, so the gain is 1.7 ns per call: the size of one
+  avoided call or a few instructions on each [I]. It fits the maps: code compiled for speed and inlined in place of small cold functions (17.5).
+- **What a player gets.** About 24 ms less per save of a huge game, in the DLL's part only; the stream to the EXE, the compression and the file are
+  not in it. At one autosave per 10 turns that is 0.1 % of these turns: a small thing, worth taking because it costs no code.
+- **For the two save forms of 5646**: their pair was trained with saves in both arms (mt-ai-c8.md 8.5), so it already compares them on top of this.
+- Not shown here: any effect in a live game; more than one build per arm; other machines. The job took 16 minutes, not the 35 planned.
+
+### 17.7 The confirmation of the Large turn time: the rule (2026-12-18, written and pushed before its start)
+
+Ordered by MC-B (ticket 5747, #47837, TB_GRANT 5747-O2) because 17.3 allows no second series of its own. One quiet headless oldpc job:
+the Large game only, the same two DLLs, server and inputs (`inputs.json`, by hash), timed turns 201-210. **Judged alone, never
+pooled with 17.6.** No look before it ends, no third series. Code: `analyze_5747.py --confirm` (tests in `test_5747.py`).
+
+- **Rounds**: one warm-up and 24 rounds, about 17 minutes. Judged are the **first 16 clean pairs in order**. That is "until 16 clean pairs
+  or 24 rounds": the job runs on to its end because the load is known only afterwards, and the pairs after the 16th count for nothing.
+- **Clean**: neither run of the pair overlaps a 30-second window of the job's quiet proof in which programs outside the job used more than
+  0.15 cores above the lower quartile of the job's windows (windowcheck.py's bound, as in 17.3). Turn times play no part in it.
+- **Figure**: turn time sav - old in % of old, paired, 95 % t interval. **Verdict**, the first that fits: a failed run, differing bytes or
+  differing games: no judgement; fewer than 12 clean pairs: **open**; interval wholly above 0: **not accepted**, also when it stays below
+  +0.5 %; interval wholly below +0.5 %: **accept**, together with the save result of 17.6; else **open**, to the MC with MC-B's word.
+- The all-rounds figure and the save time are printed for description only.
+
+### 17.8 The confirmation: accepted (2026-12-18) [L]
+
+Job `20261218-112917-9c0f`, oldpc, quiet, 11:30-11:48 EST, commit 3d2d1000f, the same DLLs and server; 50 of 50 runs ok, bytes and
+games identical. Evidence: `server/evidence/5747/oldpc-9c0f/`.
+
+| Large, turn time | pairs | old | sav | sav - old, 95 % interval | detectable |
+|---|---|---|---|---|---|
+| **judged: the first 16 clean pairs** | 16 | 1.5699 s | 1.5686 s | **-0.08 % (-0.54 .. +0.37)** | 0.64 % |
+| description only: all rounds | 24 | | | -0.09 % (-0.53 .. +0.35) | |
+
+- **Verdict by 17.7: accept.** Rounds 8, 11, 19, 20 and 21 were left out for foreign load. The save time, for description only: 71.8 to
+  55.0 ms, -23.3 % (-24.3 .. -22.3), as in 17.6.
+- The 306 functions outside the save code that changed size (17.5) cost no turn time that this series can see. A loss under about 0.4 %
+  on Large is not excluded. The huge game's 1.1 % gain (17.6) has no counterpart here and stays unclaimed.
+- **What changes**: `train.py` trains G,L,S,W by default on Release-5.5 and 5.5.1. A pin's next profile gets the window; the locked
+  profile and the pin are not changed by this ticket, and the trial profile 175630bb ships nowhere.
+- **Open**: a save in a live game was not timed; one build per arm. Each new pin trains anew, so its own identity check stays needed.

@@ -8,6 +8,7 @@
 // Documents folder: DefaultPath is checked for its shape only. Exit 0 when every check passes, 1 otherwise, 2 on usage.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vp64_options.h"
+#include "vp64_presets.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -672,7 +673,7 @@ void TestServerFarmFields()
 void TestServerMinimap()
 {
 	Options o;
-	CHECK(kServerMinimap == 51 && kAirAnimationMaxSeconds == 50 && kCount == 62);
+	CHECK(kServerMinimap == 51 && kAirAnimationMaxSeconds == 50 && kCount == 76);
 	CHECK(o.ServerMinimap() == 0 && o.Get(kServerMinimap) == 0 && o.fromFile[kServerMinimap] == 0);
 	const Def& d = Definition(kServerMinimap);
 	CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1 && d.type == kTypeInt && strcmp(d.section, "Renderer") == 0 &&
@@ -705,6 +706,52 @@ void TestServerMinimap()
 	      strstr(buf, "0 = off (default): the game draws the minimap itself.") != NULL);
 	Sink s4;
 	CHECK(Parse(buf, n, o, Collect, &s4) == 0 && o.ServerMinimap() == 0 && o.fromFile[kServerMinimap] == 0);
+}
+
+// Ticket 5701 (follows 5677, VP64 fork issue #102, D255): [Renderer] TerrainFactor2Grid, id 68, 0 (default) or 1;
+// everything else gives the default with one warning; not an extra; group A, picture only; in the default file under
+// [Renderer], after ServerMinimap; independent of the other server options.
+void TestTerrainFactor2Grid()
+{
+	Options o;
+	CHECK(kTerrainFactor2Grid == 68 && kFixMusicKeptSound == 67 && kCount == 76);
+	CHECK(o.TerrainFactor2Grid() == 0 && o.Get(kTerrainFactor2Grid) == 0 && o.fromFile[kTerrainFactor2Grid] == 0);
+	const Def& d = Definition(kTerrainFactor2Grid);
+	CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1 && d.type == kTypeInt && strcmp(d.section, "Renderer") == 0 &&
+	      strcmp(d.key, "TerrainFactor2Grid") == 0 && d.category == kCatNone && d.needsKey == NULL && d.testOnly == 0);
+	CHECK(d.title != NULL && strcmp(d.title, "Terrain without tessellation stages") == 0);
+	CHECK(d.live == kLiveAtOnce && d.multiplayer == kMpPictureOnly);
+	CHECK(FindKey("terrainfactor2grid", 18) == kTerrainFactor2Grid && FindKey("TERRAINFACTOR2GRID", 18) == kTerrainFactor2Grid &&
+	      FindKey("TerrainFactor2Gri", 17) == kCount && FindKey("TerrainFactor2Grids", 19) == kCount);
+	Sink s;
+	CHECK(P("[Renderer]\nTerrainFactor2Grid = 1\n", o, s) == 0 && o.TerrainFactor2Grid() == 1 &&
+	      o.fromFile[kTerrainFactor2Grid] == 1 && o.ServerRenderer() == 0 && o.ServerMinimap() == 0 && o.ServerUnits() == 1);
+	Sink s1;
+	CHECK(P("[Renderer]\nServerRenderer = 1\nTerrainFactor2Grid = 0\n", o, s1) == 0 && o.TerrainFactor2Grid() == 0 &&
+	      o.fromFile[kTerrainFactor2Grid] == 1 && o.ServerRenderer() == 1);
+	const char* bad[] = {"2", "-1", "on", "", "0x1", "1.0"};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+	{
+		char text[128];
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Renderer]\nTerrainFactor2Grid = %s\n", bad[i]);
+		Sink sb;
+		CHECK(P(text, o, sb) == 1 && o.TerrainFactor2Grid() == 0 && o.fromFile[kTerrainFactor2Grid] == 0);
+	}
+	Sink s3;
+	CHECK(P("[Renderer]\nTerrainFactor2Grid = 2\n", o, s3) == 1);
+	CHECK(s3.Has("TerrainFactor2Grid = 2: not a whole number from 0 to 1; the default 0 is used"));
+	char buf2[200];
+	DescribeExtra(o, kTerrainFactor2Grid, buf2, sizeof(buf2));
+	CHECK(strstr(buf2, "not an extra") != NULL);
+	static char buf[65536];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	const char* row = strstr(buf, "\r\n; TerrainFactor2Grid = 0\r\n");
+	const char* minimap = strstr(buf, "\r\n; ServerMinimap = 0\r\n");
+	const char* extras = strstr(buf, "\r\n[Extras]\r\n");
+	CHECK(n < sizeof(buf) && row != NULL && minimap != NULL && extras != NULL && minimap < row && row < extras &&
+	      strstr(buf, "  0 = off (default): the tessellation stages, as the game.") != NULL);
+	Sink s4;
+	CHECK(Parse(buf, n, o, Collect, &s4) == 0 && o.TerrainFactor2Grid() == 0 && o.fromFile[kTerrainFactor2Grid] == 0);
 }
 
 // Ticket 4662 (D165 option 3): [Performance] AiUpdateTickMs, -1 (stock) or 0..100; everything else gives the default
@@ -877,7 +924,7 @@ void TestAiDrainUnordered()
 {
 	Options o;
 	CHECK(o.AiDrainUnordered() == 0 && o.fromFile[kAiDrainUnordered] == 0);
-	CHECK(kAiDrainUnordered == 10 && kCount == 62);   // 11 GameEventsOneCrossing (0504), 14 reserved, 12 and 13 the models' (4875),
+	CHECK(kAiDrainUnordered == 10 && kCount == 76);   // 11 GameEventsOneCrossing (0504), 14 reserved, 12 and 13 the models' (4875),
 	                                                  // 15 HiddenEmbarks (0573), 16-27 [Extras] (4931; 16 before it; 22 4938,
 	                                                  // 23-27 epic 0455), 28 ServerCombat (4783)
 	CHECK(Definition(kAiDrainUnordered).defaultValue == 0 && Definition(kAiDrainUnordered).minValue == 0 &&
@@ -990,7 +1037,7 @@ void TestModelOption(Id id, const char* key, Id other)
 void TestModelOptions()
 {
 	CHECK(kServerCities == 12 && kServerLandmarks == 13 && kGameEventsOneCrossing == 11 && kFixUnknownWonderBase == 14 &&
-	      kCount == 62);   // 16 until 4931, 22 until 4938, 23 until 0455, 28 until 4783
+	      kCount == 76);   // 16 until 4931, 22 until 4938, 23 until 0455, 28 until 4783
 	TestModelOption(kServerCities, "ServerCities", kServerLandmarks);
 	TestModelOption(kServerLandmarks, "ServerLandmarks", kServerCities);
 	Options o;
@@ -1020,7 +1067,7 @@ void TestGameEventsOneCrossing()
 {
 	Options o;
 	CHECK(o.GameEventsOneCrossing() == 0 && o.fromFile[kGameEventsOneCrossing] == 0);
-	CHECK(kGameEventsOneCrossing == 11 && kCount == 62);   // 16 when 0504 was cut; 29 with 4783's ServerCombat (28)
+	CHECK(kGameEventsOneCrossing == 11 && kCount == 76);   // 16 when 0504 was cut; 29 with 4783's ServerCombat (28)
 	CHECK(Definition(kGameEventsOneCrossing).defaultValue == 0 && Definition(kGameEventsOneCrossing).minValue == 0 &&
 	      Definition(kGameEventsOneCrossing).maxValue == 1);
 	CHECK(strcmp(Definition(kGameEventsOneCrossing).section, "Performance") == 0);
@@ -1060,7 +1107,7 @@ void TestHiddenEmbarks()
 {
 	Options o;
 	CHECK(o.HiddenEmbarks() == 0 && o.fromFile[kHiddenEmbarks] == 0);
-	CHECK(kHiddenEmbarks == 15 && kGameEventsOneCrossing == 11 && kFixUnknownWonderBase == 14 && kCount == 62);   // 16 until 4931,
+	CHECK(kHiddenEmbarks == 15 && kGameEventsOneCrossing == 11 && kFixUnknownWonderBase == 14 && kCount == 76);   // 16 until 4931,
 	                                                                                                    // 22 until 4938, 23 until 0455, 28 until 4783
 	CHECK(Definition(kHiddenEmbarks).defaultValue == 0 && Definition(kHiddenEmbarks).minValue == 0 &&
 	      Definition(kHiddenEmbarks).maxValue == 1);
@@ -1114,7 +1161,7 @@ void TestServerCombat()
 {
 	Options o;
 	CHECK(o.ServerCombat() == 1 && o.fromFile[kServerCombat] == 0);
-	CHECK(kServerCombat == 28 && kCount == 62);
+	CHECK(kServerCombat == 28 && kCount == 76);
 	CHECK(Definition(kServerCombat).defaultValue == 1 && Definition(kServerCombat).minValue == 0 &&
 	      Definition(kServerCombat).maxValue == 1);
 	CHECK(strcmp(Definition(kServerCombat).section, "Renderer") == 0 && Definition(kServerCombat).category == kCatNone &&
@@ -1170,7 +1217,7 @@ void TestModelStore()
 {
 	Options o;
 	CHECK(o.ModelStore() == 1 && o.fromFile[kModelStore] == 0);
-	CHECK(kModelStore == 40 && kReserved39 == 39 && kCount == 62);
+	CHECK(kModelStore == 40 && kReserved39 == 39 && kCount == 76);
 	CHECK(Definition(kModelStore).defaultValue == 1 && Definition(kModelStore).minValue == 0 &&
 	      Definition(kModelStore).maxValue == 1);
 	CHECK(strcmp(Definition(kModelStore).section, "Renderer") == 0 && Definition(kModelStore).category == kCatNone &&
@@ -1223,7 +1270,7 @@ void TestModelCaptureStaging()
 {
 	Options o;
 	CHECK(o.ModelCaptureStaging() == 1 && o.fromFile[kModelCaptureStaging] == 0);
-	CHECK(kModelCaptureStaging == 48 && kAirRebaseFlight == 47 && kCount == 62);
+	CHECK(kModelCaptureStaging == 48 && kAirRebaseFlight == 47 && kCount == 76);
 	const Def& d = Definition(kModelCaptureStaging);
 	CHECK(d.defaultValue == 1 && d.minValue == 0 && d.maxValue == 1);
 	CHECK(strcmp(d.section, "Performance") == 0 && strcmp(d.key, "ModelCaptureStaging") == 0 && d.category == kCatNone &&
@@ -1288,7 +1335,7 @@ void TestMaxFrameRate()
 {
 	Options o;
 	CHECK(o.MaxFrameRate() == 0 && o.fromFile[kMaxFrameRate] == 0);
-	CHECK(kMaxFrameRate == 49 && kModelCaptureStaging == 48 && kCount == 62);
+	CHECK(kMaxFrameRate == 49 && kModelCaptureStaging == 48 && kCount == 76);
 	const Def& d = Definition(kMaxFrameRate);
 	CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1000);
 	CHECK(strcmp(d.section, "Performance") == 0 && strcmp(d.key, "MaxFrameRate") == 0 && d.category == kCatNone &&
@@ -1359,7 +1406,7 @@ void TestMaxFrameRate()
 void TestSaveStreamReadAhead()
 {
 	Options o;
-	CHECK(kSaveStreamReadAhead == 58 && kPlotYieldsOneCrossing == 57 && kCount == 62);
+	CHECK(kSaveStreamReadAhead == 58 && kPlotYieldsOneCrossing == 57 && kCount == 76);
 	CHECK(o.SaveStreamReadAhead() == 1 && o.Get(kSaveStreamReadAhead) == 1 && o.fromFile[kSaveStreamReadAhead] == 0);
 	const Def& d = Definition(kSaveStreamReadAhead);
 	CHECK(d.defaultValue == 1 && d.minValue == 0 && d.maxValue == 1 && d.type == kTypeInt);
@@ -1415,7 +1462,7 @@ void TestSaveStreamReadAhead()
 void TestFreeTerrainReserve()
 {
 	Options o;
-	CHECK(kFreeTerrainReserve == 59 && kSaveStreamReadAhead == 58 && kCount == 62);
+	CHECK(kFreeTerrainReserve == 59 && kSaveStreamReadAhead == 58 && kCount == 76);
 	CHECK(o.FreeTerrainReserve() == 0 && o.Get(kFreeTerrainReserve) == 0 && o.fromFile[kFreeTerrainReserve] == 0);
 	const Def& d = Definition(kFreeTerrainReserve);
 	CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1 && d.type == kTypeInt);
@@ -1465,12 +1512,96 @@ void TestFreeTerrainReserve()
 	      back.fromFile[kFreeTerrainReserve] == 0);
 }
 
+// Ticket 5780 (D255; upstream #13810 part two): [Memory] PackTerrain, id 63, 0 or 1, default 0; no extra; counts from the next
+// load. Written in [Memory] after FreeTerrainReserve, commented out at its default.
+void TestPackTerrain()
+{
+	Options o;
+	CHECK(kPackTerrain == 63 && kWarSongsOnly == 62 && kCount == 76);
+	CHECK(o.PackTerrain() == 0 && o.fromFile[kPackTerrain] == 0);
+	const Def& d = Definition(kPackTerrain);
+	CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1 && d.type == kTypeInt && d.live == kLiveNextLoad);
+	CHECK(strcmp(d.section, "Memory") == 0 && strcmp(d.key, "PackTerrain") == 0 && d.category == kCatNone && d.needsKey == NULL &&
+	      d.title != NULL && d.title[0] && strlen(d.title) <= 45 && !d.testOnly && d.valueCategory == NULL);
+	CHECK(FindKey("packterrain", 11) == kPackTerrain && FindKey("PackTerrai", 10) == kCount);
+	CHECK(Extra(o, kPackTerrain).why == kExtraNotAnExtra);
+	Options g;
+	Sink s1;
+	CHECK(P("[Memory]\nPackTerrain = 1\n", g, s1) == 0 && g.PackTerrain() == 1 && g.FreeTerrainReserve() == 0);
+	const char* bad[] = {"2", "-1", "yes", "", "0.5"};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+	{
+		char text[128];
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Memory]\nPackTerrain = %s\n", bad[i]);
+		Options b;
+		Sink sb;
+		CHECK(P(text, b, sb) == 1 && b.PackTerrain() == 0 && b.fromFile[kPackTerrain] == 0);
+	}
+	static char buf[65536];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	const char* first = strstr(buf, "\r\n; FreeTerrainReserve = 0\r\n");
+	const char* own = strstr(buf, "\r\n; PackTerrain = 0\r\n");
+	const char* extras = strstr(buf, "\r\n[Extras]\r\n");
+	CHECK(n < sizeof(buf) && first && own && extras && first < own && own < extras);
+}
+
+// Ticket 5822 (D255; the find of 5807): [Memory] LeaderScenesKept, id 64, -1 to 42, default 0 = automatic; no extra; counts
+// from the next load. A bad value gives the default with one warning. Written in [Memory] after FreeTerrainReserve.
+void TestLeaderScenesKept()
+{
+	Options o;
+	CHECK(kLeaderScenesKept == 64 && kPackTerrain == 63 && kCount == 76);
+	CHECK(o.LeaderScenesKept() == 0 && o.Get(kLeaderScenesKept) == 0 && o.fromFile[kLeaderScenesKept] == 0);   // absent
+	const Def& d = Definition(kLeaderScenesKept);
+	CHECK(d.defaultValue == 0 && d.minValue == -1 && d.maxValue == 42 && d.type == kTypeInt && d.live == kLiveNextLoad &&
+	      d.multiplayer == kMpPictureOnly);
+	CHECK(strcmp(d.section, "Memory") == 0 && strcmp(d.key, "LeaderScenesKept") == 0 && d.category == kCatNone &&
+	      d.needsKey == NULL && d.title != NULL && d.title[0] && strlen(d.title) <= 45 && !d.testOnly && d.valueCategory == NULL);
+	CHECK(FindKey("leadersceneskept", 16) == kLeaderScenesKept && FindKey("LeaderScenesKep", 15) == kCount &&
+	      FindKey("LeaderScenes", 12) == kLeaderScenes);
+	CHECK(Extra(o, kLeaderScenesKept).why == kExtraNotAnExtra);
+	const int good[] = {-1, 0, 1, 4, 42};
+	for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); ++i)
+	{
+		char text[64];
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Memory]\nLeaderScenesKept = %d\n", good[i]);
+		Options g;
+		Sink sg;
+		CHECK(P(text, g, sg) == 0 && g.LeaderScenesKept() == good[i] && g.fromFile[kLeaderScenesKept] == 1 &&
+		      g.FreeTerrainReserve() == 0 && g.LeaderScenes() == 0);
+	}
+	const char* bad[] = {"-2", "43", "4294967297", "all", "", "1.5", "1 4"};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+	{
+		char text[128];
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Memory]\nLeaderScenesKept = %s\n", bad[i]);
+		Options g;
+		Sink sb;
+		CHECK(P(text, g, sb) == 1 && g.LeaderScenesKept() == 0 && g.fromFile[kLeaderScenesKept] == 0);
+	}
+	{
+		Options g;
+		Sink sb;
+		CHECK(P("[Memory]\nLeaderScenesKept = 43\n", g, sb) == 1 &&
+		      sb.Has("line 2: LeaderScenesKept = 43: not a whole number from -1 to 42; the default 0 is used"));
+	}
+	static char buf[65536];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	const char* first = strstr(buf, "\r\n; FreeTerrainReserve = 0\r\n");
+	const char* own = strstr(buf, "\r\n; LeaderScenesKept = 0\r\n");
+	const char* extras = strstr(buf, "\r\n[Extras]\r\n");
+	CHECK(n < sizeof(buf) && first && own && extras && first < own && own < extras);
+	Options back;
+	Sink s4;
+	CHECK(Parse(buf, n, back, Collect, &s4) == 0 && back.LeaderScenesKept() == 0 && back.fromFile[kLeaderScenesKept] == 0);
+}
+
 // Ticket 0635 (MC #9004, #9011; D224, D225): [Proxy] GuardsWhenOff, id 29, default 1 (after 4783's ServerCombat, 28).
 void TestGuardsWhenOff()
 {
 	Options o;
 	CHECK(o.GuardsWhenOff() == 1 && o.fromFile[kGuardsWhenOff] == 0);
-	CHECK(kServerCombat == 28 && kGuardsWhenOff == 29 && kCount == 62);
+	CHECK(kServerCombat == 28 && kGuardsWhenOff == 29 && kCount == 76);
 	const Def& d = Definition(kGuardsWhenOff);
 	CHECK(strcmp(d.key, "GuardsWhenOff") == 0 && strcmp(d.section, "Proxy") == 0 && d.defaultValue == 1 &&
 	      d.minValue == 0 && d.maxValue == 1 && d.category == kCatNone && d.needsKey == NULL);
@@ -1523,7 +1654,7 @@ void TestGuardsWhenOff()
 void TestD255Options()
 {
 	Options o;
-	CHECK(kKeyboardHookThread == 34 && kLeaderScenes == 35 && kRenderFrameJobs == 36 && kCount == 62);
+	CHECK(kKeyboardHookThread == 34 && kLeaderScenes == 35 && kRenderFrameJobs == 36 && kCount == 76);
 	CHECK(o.KeyboardHookThread() == 1 && o.LeaderScenes() == 0 && o.RenderFrameJobs() == -1);
 	CHECK(o.fromFile[kKeyboardHookThread] == 0 && o.fromFile[kLeaderScenes] == 0 && o.fromFile[kRenderFrameJobs] == 0);
 	struct Row
@@ -1609,7 +1740,7 @@ void TestD255Options()
 void TestKeepRuns()
 {
 	Options o;
-	CHECK(kKeepRuns == 38 && kCount == 62 && o.KeepRuns() == 10 && o.fromFile[kKeepRuns] == 0);
+	CHECK(kKeepRuns == 38 && kCount == 76 && o.KeepRuns() == 10 && o.fromFile[kKeepRuns] == 0);
 	const Def& d = Definition(kKeepRuns);
 	CHECK(strcmp(d.section, "Logs") == 0 && strcmp(d.key, "KeepRuns") == 0 && d.defaultValue == 10 && d.minValue == 1 &&
 	      d.maxValue == 100 && d.category == kCatNone && d.needsKey == NULL && d.title && strlen(d.title) <= 45 &&
@@ -1670,7 +1801,7 @@ void TestKeepRuns()
 // and a player's line for the old key, 0 or 1 or anything else, is an unknown option (one warning, ignored, no value moves).
 void TestHideTreadEffect()
 {
-	CHECK(kReserved39 == 39 && kKeepRuns == 38 && kModelStore == 40 && kCount == 62);   // kCount unchanged: ids never renumber
+	CHECK(kReserved39 == 39 && kKeepRuns == 38 && kModelStore == 40 && kCount == 76);   // kCount unchanged: ids never renumber
 	const Def& d = Definition(kReserved39);
 	CHECK(d.key[0] == 0 && d.title == NULL && d.category == kCatNone && d.needsKey == NULL &&
 	      strcmp(d.section, "Renderer") == 0 && d.testOnly == 0 && d.valueCategory == NULL);
@@ -1730,6 +1861,8 @@ const char* const kApprovedDefaults[] = {
 	"FixPillageAtOnce",   // ticket 0891: D328 (the owner, 2026-11-29, via the MC #22228): on by default
 	"FixHitlessCityStrike",   // ticket 5159 (D255, D169/D170: a bugfix is on by default; the ticket's "default 1", the MC 2026-12-03)
 	"FixFieldsOverRoads",   // ticket 5175 (fork #45, D255, D169: a bugfix is on by default; the MC's choice D255 option b, "default 1", 2026-12-03)
+	"FixWallBuffers",   // ticket 5899: D432 (the owner, 2026-12-21, "yes, ship FixWallBuffers on by default"; ticket 5872's mend)
+	"FixMusicKeptSound",   // ticket 5905: D433 (the owner, 2026-12-21, "yes, ship FixMusicKeptSound on by default"; ticket 5874's mend)
 };
 
 bool StartsWith(const char* s, const char* prefix) { return strncmp(s, prefix, strlen(prefix)) == 0; }
@@ -1864,7 +1997,7 @@ void TestExtrasTable()
 	      kServerCombat == 28 && kGuardsWhenOff == 29 && kRoadJunction == 30 && kRoadJitter == 31 &&
 	      kPerimeterGarrisons == 32 && kFixMinimapUnexplored == 33 && kFixSmoothWheel == 37 && kDeferAIDiplomacy == 41 &&
 	      kQuickCombatAnimations == 42 && kEnableGameplayChanges == 43 && kFixPillageAtOnce == 46 && kAirRebaseFlight == 47 &&
-	      kAirAnimationMaxSeconds == 50 && kCount == 62);   // 23-26: MC #7491, #7901; 27: MC #8114; 28: MC #8627 (4783); 29: MC #9004 (0635);
+	      kAirAnimationMaxSeconds == 50 && kCount == 76);   // 23-26: MC #7491, #7901; 27: MC #8114; 28: MC #8627 (4783); 29: MC #9004 (0635);
 	                       // 46: ticket 0891 (MC #22209); 47: ticket 4987 (the ticket's next free id);
 	                       // 50: ticket 4988 (the ticket's next free id);
 	                       // 30-31: MC #10673 (4940); 18 renamed FixRoadLayout -> RoadLayout (4940, MC #8258);
@@ -2188,15 +2321,17 @@ void TestExtra()
 	// ticket 5146's RoadConnectionAnyOwner (id 52, 20 rows until it); ticket 5159's FixHitlessCityStrike (id 53, 21 rows
 	// until it); ticket 5175's FixFieldsOverRoads (id 54, 22 rows until it); ticket 5213's ExperimentBriefMovement (id 55, 23
 	// rows until it); ticket 4989's AircraftDamageSmoke (id 60, 24 rows until it); ticket 5512's WonderPlacement (id 61, 25
+	// rows until it); ticket 5548's WarSongsOnly (id 62, 26 rows until it); ticket 5549's LeaderWarThemeAtWar (id 65, 27
+	// rows until it); ticket 5872's FixWallBuffers (id 66, 28 rows until it); ticket 5874's FixMusicKeptSound (id 67, 29
 	// rows until it)
-	int extras = 0, extraIds[26] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+	int extras = 0, extraIds[30] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 	for (int i = 0; i < kCount; ++i)
 		if (Definition((Id)i).category == kCatBugfix || Definition((Id)i).category == kCatVisual)
 		{
-			if (extras < 26) extraIds[extras] = i;
+			if (extras < 30) extraIds[extras] = i;
 			++extras;
 		}
-	CHECK(extras == 26 && extraIds[25] == kWonderPlacement && extraIds[24] == kAircraftDamageSmoke && extraIds[23] == kExperimentBriefMovement && extraIds[22] == kFixFieldsOverRoads &&extraIds[21] == kFixHitlessCityStrike &&extraIds[20] == kRoadConnectionAnyOwner && extraIds[0] == kFixUnknownWonderBase && extraIds[1] == kRoadLayout &&
+	CHECK(extras == 30 && extraIds[29] == kFixMusicKeptSound && extraIds[28] == kFixWallBuffers && extraIds[27] == kLeaderWarThemeAtWar && extraIds[26] == kWarSongsOnly && extraIds[25] == kWonderPlacement && extraIds[24] == kAircraftDamageSmoke && extraIds[23] == kExperimentBriefMovement && extraIds[22] == kFixFieldsOverRoads &&extraIds[21] == kFixHitlessCityStrike &&extraIds[20] == kRoadConnectionAnyOwner && extraIds[0] == kFixUnknownWonderBase && extraIds[1] == kRoadLayout &&
 	      extraIds[2] == kRoadClearance && extraIds[3] == kVisibleAreaOutline && extraIds[4] == kFixUnitPlacement &&
 	      extraIds[5] == kGarrisonVisible && extraIds[6] == kShipsMoored && extraIds[7] == kFixAirBases &&
 	      extraIds[8] == kAirInterceptPatrol && extraIds[9] == kRoadJunction && extraIds[10] == kRoadJitter &&
@@ -2422,7 +2557,7 @@ void TestExtra()
 		}
 	}
 	// ticket 0807 (MC #19459): the city connections' look, one visual addition per kind (0 stock's connection look, the
-	// default; 1-3 wider; 4-6 two lanes), no needed extra (the server reads them only while RoadLayout is 1 or 2 in effect)
+	// default; 1-3 wider; 4-6 two lanes; ticket 5853: 7 two lanes with 4's gap), no needed extra (the server reads them only while RoadLayout is 1 or 2 in effect)
 	{
 		const Id ids07[2] = {kRoadConnectionLook, kRailConnectionLook};
 		const char* keys[2] = {"RoadConnectionLook", "RailConnectionLook"};
@@ -2430,7 +2565,7 @@ void TestExtra()
 		{
 			const Def& d = Definition(ids07[k]);
 			CHECK(strcmp(d.section, "Extras") == 0 && strcmp(d.key, keys[k]) == 0 && d.category == kCatVisual &&
-			      d.needsKey == NULL && d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 6 &&
+			      d.needsKey == NULL && d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 7 &&
 			      d.valueCategory == NULL && d.testOnly == 0 && d.title && d.title[0]);
 			CHECK(FindKey(keys[k], strlen(keys[k])) == ids07[k]);
 		}
@@ -2447,7 +2582,8 @@ void TestExtra()
 			{"[Extras]\nRoadConnectionLook = 2\nRailConnectionLook = 5\n", 0, 0, 0},   // the visual switch off: both 0
 			{"[Extras]\nEnableVisualAdditions = 1\nRoadConnectionLook = 2\nRailConnectionLook = 5\n", 2, 5, 0},
 			{"[Extras]\nEnableVisualAdditions = 1\nRoadConnectionLook = 6\nRailConnectionLook = 1\n", 6, 1, 0},
-			{"[Extras]\nEnableVisualAdditions = 1\nRoadConnectionLook = 7\nRailConnectionLook = -1\n", 0, 0, 2},   // out of range
+			{"[Extras]\nEnableVisualAdditions = 1\nRoadConnectionLook = 7\nRailConnectionLook = 7\n", 7, 7, 0},   // ticket 5853
+			{"[Extras]\nEnableVisualAdditions = 1\nRoadConnectionLook = 8\nRailConnectionLook = -1\n", 0, 0, 2},   // out of range
 		};
 		for (size_t i = 0; i < sizeof(cc) / sizeof(cc[0]); ++i)
 		{
@@ -2614,7 +2750,7 @@ void TestDescribeExtra()
 	DescribeExtra(def, kRoadLayout, buf, sizeof(buf));
 	CHECK(strcmp(buf, "RoadLayout: off: EnableVisualAdditions = 0 (default) switches off every visual addition") == 0);
 	DescribeExtra(def, kCount, buf, sizeof(buf));
-	CHECK(strcmp(buf, "option 62: not an extra") == 0);   // 61 until 5512's WonderPlacement   // 60 until 4989's AircraftDamageSmoke   // 59 until 5297's FreeTerrainReserve   // 58 until 5252's SaveStreamReadAhead   // 57 until 5242's PlotYieldsOneCrossing   // 56 until 5260's ProtonDescriptorHeapOff   // 55 until 5213's ExperimentBriefMovement   // 54 until 5175's FixFieldsOverRoads   // 53 until 5159's FixHitlessCityStrike   // 52 until 5146's RoadConnectionAnyOwner   // 51 until 5203s ServerMinimap   // 50 until 4988's AirAnimationMaxSeconds   // 49 until 0959's MaxFrameRate   // 48 until 0925's ModelCaptureStaging   // 47 until 4987's AirRebaseFlight   // 46 until 0891's FixPillageAtOnce   // 44 until 0807's two rows   // 23 until epic 0455's rows, 28 until 4783's ServerCombat, 29 until 0635,
+	CHECK(strcmp(buf, "option 76: not an extra") == 0);   // 75 until 6046's SyncCheck   // 70 until 5645's five keys   // 69 until 5605's LeanLuaCrossing   // 68 until 5701's TerrainFactor2Grid   // 67 until 5874's FixMusicKeptSound   // 66 until 5872's FixWallBuffers   // 65 until 5549's LeaderWarThemeAtWar   // 64 until 5822's LeaderScenesKept   // 63 until 5780's PackTerrain   // 62 until 5548's WarSongsOnly   // 61 until 5512's WonderPlacement   // 60 until 4989's AircraftDamageSmoke   // 59 until 5297's FreeTerrainReserve   // 58 until 5252's SaveStreamReadAhead   // 57 until 5242's PlotYieldsOneCrossing   // 56 until 5260's ProtonDescriptorHeapOff   // 55 until 5213's ExperimentBriefMovement   // 54 until 5175's FixFieldsOverRoads   // 53 until 5159's FixHitlessCityStrike   // 52 until 5146's RoadConnectionAnyOwner   // 51 until 5203s ServerMinimap   // 50 until 4988's AirAnimationMaxSeconds   // 49 until 0959's MaxFrameRate   // 48 until 0925's ModelCaptureStaging   // 47 until 4987's AirRebaseFlight   // 46 until 0891's FixPillageAtOnce   // 44 until 0807's two rows   // 23 until epic 0455's rows, 28 until 4783's ServerCombat, 29 until 0635,
 	                                                      // 30 until 4940's RoadJunction and RoadJitter, 32 until 4983's
 	                                                      // PerimeterGarrisons, 33 until 0727's FixMinimapUnexplored, 34
 	                                                      // until 0745's rows, 37 until 0755's FixSmoothWheel, 38 until
@@ -2969,7 +3105,7 @@ void TestFixPillageAtOnce()
 void TestFixHitlessCityStrike()
 {
 	Options o;
-	CHECK(kFixHitlessCityStrike == 53 && kRoadConnectionAnyOwner == 52 && kCount == 62);
+	CHECK(kFixHitlessCityStrike == 53 && kRoadConnectionAnyOwner == 52 && kCount == 76);
 	CHECK(o.Get(kFixHitlessCityStrike) == 1 && o.fromFile[kFixHitlessCityStrike] == 0);
 	CHECK(FindKey("fixhitlesscitystrike", 20) == kFixHitlessCityStrike && FindKey("FixHitlessCityStrik", 19) == kCount &&
 	      FindKey("FixHitlessCityStrikes", 21) == kCount);
@@ -3008,7 +3144,7 @@ void TestFixHitlessCityStrike()
 void TestFixFieldsOverRoads()
 {
 	Options o;
-	CHECK(kFixFieldsOverRoads == 54 && kFixHitlessCityStrike == 53 && kCount == 62);
+	CHECK(kFixFieldsOverRoads == 54 && kFixHitlessCityStrike == 53 && kCount == 76);
 	CHECK(o.Get(kFixFieldsOverRoads) == 1 && o.fromFile[kFixFieldsOverRoads] == 0);
 	CHECK(FindKey("fixfieldsoverroads", 18) == kFixFieldsOverRoads && FindKey("FixFieldsOverRoad", 17) == kCount &&
 	      FindKey("FixFieldsOverRoadss", 19) == kCount);
@@ -3041,6 +3177,134 @@ void TestFixFieldsOverRoads()
 	CHECK(n < sizeof(buf) && extras && hitless && line && extras < hitless && hitless < line);
 }
 
+// Ticket 5872 (K89, D255): [Extras] FixWallBuffers, id 66, a bugfix, 1 by default since ticket 5899 (D432, the owner,
+// 2026-12-21; kApprovedDefaults; 0 before). In effect by default, off with its own 0 (as the game) or with
+// EnableBugfixes = 0; a bad value gives the default with one warning; read at each end of a game (group D); written in the
+// [Extras] block after FixFieldsOverRoads and before the visual additions.
+void TestFixWallBuffers()
+{
+	Options o;
+	CHECK(kFixWallBuffers == 66 && kCount == 76);
+	CHECK(o.Get(kFixWallBuffers) == 1 && o.fromFile[kFixWallBuffers] == 0);
+	CHECK(FindKey("fixwallbuffers", 14) == kFixWallBuffers && FindKey("FixWallBuffer", 13) == kCount &&
+	      FindKey("FixWallBufferss", 15) == kCount);
+	const Def& d = Definition(kFixWallBuffers);
+	CHECK(strcmp(d.section, "Extras") == 0 && strcmp(d.key, "FixWallBuffers") == 0 && d.category == kCatBugfix &&
+	      d.needsKey == NULL && d.type == kTypeInt && d.defaultValue == 1 && d.minValue == 0 && d.maxValue == 1 && d.title &&
+	      d.title[0] && strlen(d.title) <= 45 && d.testOnly == 0 && d.valueCategory == NULL && d.live == kLiveNextLoad &&
+	      d.multiplayer == kMpPictureOnly);
+	ExtraState e = Extra(o, kFixWallBuffers);
+	CHECK(e.on && e.value == 1 && e.why == kExtraOn && e.decidedBy == kFixWallBuffers);
+	Options o0;
+	Sink s0;
+	CHECK(P("[Extras]\nFixWallBuffers = 0\n", o0, s0) == 0 && o0.Get(kFixWallBuffers) == 0 && o0.fromFile[kFixWallBuffers] == 1);
+	e = Extra(o0, kFixWallBuffers);
+	CHECK(!e.on && e.value == 0 && e.why == kExtraFlagOff && e.decidedBy == kFixWallBuffers);
+	Options oc;
+	Sink sc;
+	CHECK(P("[Extras]\nEnableBugfixes = 0\n", oc, sc) == 0 && oc.Get(kFixWallBuffers) == 1);
+	e = Extra(oc, kFixWallBuffers);
+	CHECK(!e.on && e.why == kExtraCategoryOff && e.decidedBy == kEnableBugfixes);
+	Options o2;
+	Sink s2;
+	CHECK(P("[Extras]\nFixWallBuffers = 2\n", o2, s2) == 1 && o2.Get(kFixWallBuffers) == 1 && o2.fromFile[kFixWallBuffers] == 0);
+	CHECK(s2.Has("line 2: FixWallBuffers = 2: not a whole number from 0 to 1; the default 1 is used"));
+	// ticket 5899 (D432): an update from a build with the default 0. A file without the key (0.1b9h2 and earlier wrote it
+	// commented out, as every default line) takes the new default 1; a line the player wrote keeps its value, 0 included;
+	// a commented line counts as no line
+	{
+		Options ou;
+		Sink su;
+		CHECK(P("[Extras]\r\nEnableBugfixes = 1\r\nFixFieldsOverRoads = 1\r\n", ou, su) == 0 && ou.Get(kFixWallBuffers) == 1 &&
+		      ou.fromFile[kFixWallBuffers] == 0 && Extra(ou, kFixWallBuffers).on);
+		CHECK(P("[Extras]\r\n; FixWallBuffers = 0\r\n", ou, su) == 0 && ou.Get(kFixWallBuffers) == 1 &&
+		      ou.fromFile[kFixWallBuffers] == 0 && Extra(ou, kFixWallBuffers).on);
+		CHECK(P("[Extras]\r\nFixWallBuffers = 0\r\n", ou, su) == 0 && ou.Get(kFixWallBuffers) == 0 &&
+		      ou.fromFile[kFixWallBuffers] == 1 && !Extra(ou, kFixWallBuffers).on);
+		CHECK(P("[Extras]\r\nFixWallBuffers = 1\r\n", ou, su) == 0 && ou.Get(kFixWallBuffers) == 1 &&
+		      ou.fromFile[kFixWallBuffers] == 1 && Extra(ou, kFixWallBuffers).on);
+		CHECK(su.text[0] == 0);
+	}
+	static char buf[65536];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	const char* fields = strstr(buf, "\r\n; FixFieldsOverRoads = 1\r\n");
+	const char* line = strstr(buf, "\r\n; FixWallBuffers = 1\r\n");   // 0 until ticket 5899 (D432)
+	const char* visual = strstr(buf, "\r\n; AirInterceptPatrol = 0\r\n");
+	const char* help = fields ? strstr(fields, "\r\n;   1 = on (the default): the walls are given back at the end of "
+	                                           "each game\r\n;       (also needs EnableBugfixes = 1).\r\n;   0 = off: as the game.\r\n") : NULL;
+	const char* old = fields ? strstr(fields, "\r\n;   0 = off (the default): as the game.\r\n") : NULL;   // the old line
+	CHECK(n < sizeof(buf) && fields && line && visual && fields < line && line < visual && help && fields < help &&
+	      help < line && (old == NULL || old > line));
+	Options ob;
+	Sink sb;
+	CHECK(Parse(buf, n, ob, Collect, &sb) == 0 && ob.Get(kFixWallBuffers) == 1 && ob.fromFile[kFixWallBuffers] == 0);
+}
+
+// Ticket 5874 (D255): [Extras] FixMusicKeptSound, id 67, a bugfix, 1 by default since ticket 5905 (D433, the owner,
+// 2026-12-21; kApprovedDefaults; 0 before). In effect by default, off with its own 0 (as the game) or with
+// EnableBugfixes = 0; a bad value gives the default with one warning; group A since ticket 5924 (E before); written in
+// the [Extras] block after FixWallBuffers and before the visual additions.
+void TestFixMusicKeptSound()
+{
+	Options o;
+	CHECK(kFixMusicKeptSound == 67 && kFixWallBuffers == 66 && kCount == 76);
+	CHECK(o.Get(kFixMusicKeptSound) == 1 && o.fromFile[kFixMusicKeptSound] == 0);
+	CHECK(FindKey("fixmusickeptsound", 17) == kFixMusicKeptSound && FindKey("FixMusicKeptSoun", 16) == kCount &&
+	      FindKey("FixMusicKeptSounds", 18) == kCount);
+	const Def& d = Definition(kFixMusicKeptSound);
+	CHECK(strcmp(d.section, "Extras") == 0 && strcmp(d.key, "FixMusicKeptSound") == 0 && d.category == kCatBugfix &&
+	      d.needsKey == NULL && d.type == kTypeInt && d.defaultValue == 1 && d.minValue == 0 && d.maxValue == 1 && d.title &&
+	      d.title[0] && strlen(d.title) <= 45 && d.testOnly == 0 && d.valueCategory == NULL && d.live == kLiveAtOnce &&
+	      strstr(d.help, "A change counts at once.") != NULL && d.multiplayer == kMpPictureOnly);
+	ExtraState e = Extra(o, kFixMusicKeptSound);
+	CHECK(e.on && e.value == 1 && e.why == kExtraOn && e.decidedBy == kFixMusicKeptSound);
+	Options o0;
+	Sink s0;
+	CHECK(P("[Extras]\nFixMusicKeptSound = 0\n", o0, s0) == 0 && o0.Get(kFixMusicKeptSound) == 0 &&
+	      o0.fromFile[kFixMusicKeptSound] == 1);
+	e = Extra(o0, kFixMusicKeptSound);
+	CHECK(!e.on && e.value == 0 && e.why == kExtraFlagOff && e.decidedBy == kFixMusicKeptSound);
+	Options oc;
+	Sink sc;
+	CHECK(P("[Extras]\nEnableBugfixes = 0\n", oc, sc) == 0 && oc.Get(kFixMusicKeptSound) == 1);
+	e = Extra(oc, kFixMusicKeptSound);
+	CHECK(!e.on && e.why == kExtraCategoryOff && e.decidedBy == kEnableBugfixes);
+	Options o2;
+	Sink s2;
+	CHECK(P("[Extras]\nFixMusicKeptSound = 2\n", o2, s2) == 1 && o2.Get(kFixMusicKeptSound) == 1 &&
+	      o2.fromFile[kFixMusicKeptSound] == 0);
+	CHECK(s2.Has("line 2: FixMusicKeptSound = 2: not a whole number from 0 to 1; the default 1 is used"));
+	// ticket 5905 (D433): an update from a build with the default 0. A file without the key (0.1b9h3 and earlier did not
+	// know it; 5874's builds wrote it commented out, as every default line) takes the new default 1; a line the player
+	// wrote keeps its value, 0 included; a commented line counts as no line
+	{
+		Options ou;
+		Sink su;
+		CHECK(P("[Extras]\r\nEnableBugfixes = 1\r\nFixWallBuffers = 1\r\n", ou, su) == 0 && ou.Get(kFixMusicKeptSound) == 1 &&
+		      ou.fromFile[kFixMusicKeptSound] == 0 && Extra(ou, kFixMusicKeptSound).on);
+		CHECK(P("[Extras]\r\n; FixMusicKeptSound = 0\r\n", ou, su) == 0 && ou.Get(kFixMusicKeptSound) == 1 &&
+		      ou.fromFile[kFixMusicKeptSound] == 0 && Extra(ou, kFixMusicKeptSound).on);
+		CHECK(P("[Extras]\r\nFixMusicKeptSound = 0\r\n", ou, su) == 0 && ou.Get(kFixMusicKeptSound) == 0 &&
+		      ou.fromFile[kFixMusicKeptSound] == 1 && !Extra(ou, kFixMusicKeptSound).on);
+		CHECK(P("[Extras]\r\nFixMusicKeptSound = 1\r\n", ou, su) == 0 && ou.Get(kFixMusicKeptSound) == 1 &&
+		      ou.fromFile[kFixMusicKeptSound] == 1 && Extra(ou, kFixMusicKeptSound).on);
+		CHECK(su.text[0] == 0);
+	}
+	static char buf[65536];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	const char* walls = strstr(buf, "\r\n; FixWallBuffers = 1\r\n");   // 0 until ticket 5899 (D432)
+	const char* line = strstr(buf, "\r\n; FixMusicKeptSound = 1\r\n");   // 0 until ticket 5905 (D433)
+	const char* visual = strstr(buf, "\r\n; AirInterceptPatrol = 0\r\n");
+	const char* help = walls ? strstr(walls, "\r\n;   1 = on (the default): the music forgets the song it let go\r\n;       "
+	                                         "(also needs EnableBugfixes = 1).\r\n;   0 = off: as the game.\r\n") : NULL;
+	const char* old = walls ? strstr(walls, "\r\n;   0 = off (the default): as the game.\r\n") : NULL;   // the old line
+	CHECK(n < sizeof(buf) && walls && line && visual && walls < line && line < visual && help && walls < help &&
+	      help < line && (old == NULL || old > line));
+	Options ob;
+	Sink sb;
+	CHECK(Parse(buf, n, ob, Collect, &sb) == 0 && ob.Get(kFixMusicKeptSound) == 1 && ob.fromFile[kFixMusicKeptSound] == 0);
+}
+
 // Ticket 5213 (epic 0455 X9, D169/D170): [Extras] ExperimentBriefMovement, id 55, a visual addition, 0 by default: off
 // under the defaults (by the visual switch), on with the switch and its own 1, off with its own 0 or with the switch 0;
 // a bad value gives the default with one warning; written in the [Extras] block after AirAnimationMaxSeconds and before
@@ -3048,7 +3312,7 @@ void TestFixFieldsOverRoads()
 void TestExperimentBriefMovement()
 {
 	Options o;
-	CHECK(kExperimentBriefMovement == 55 && kFixFieldsOverRoads == 54 && kCount == 62);
+	CHECK(kExperimentBriefMovement == 55 && kFixFieldsOverRoads == 54 && kCount == 76);
 	CHECK(o.Get(kExperimentBriefMovement) == 0 && o.fromFile[kExperimentBriefMovement] == 0);
 	CHECK(FindKey("experimentbriefmovement", 23) == kExperimentBriefMovement && FindKey("ExperimentBriefMovemen", 22) == kCount &&
 	      FindKey("ExperimentBriefMovements", 24) == kCount);
@@ -3106,7 +3370,7 @@ void TestExperimentBriefMovement()
 void TestProtonDescriptorHeapOff()
 {
 	Options o;
-	CHECK(kProtonDescriptorHeapOff == 56 && kExperimentBriefMovement == 55 && kCount == 62);
+	CHECK(kProtonDescriptorHeapOff == 56 && kExperimentBriefMovement == 55 && kCount == 76);
 	CHECK(o.ProtonDescriptorHeapOff() == 1 && o.Get(kProtonDescriptorHeapOff) == 1 && o.fromFile[kProtonDescriptorHeapOff] == 0);
 	CHECK(FindKey("protondescriptorheapoff", 23) == kProtonDescriptorHeapOff && FindKey("ProtonDescriptorHeapOf", 22) == kCount &&
 	      FindKey("ProtonDescriptorHeapOffs", 24) == kCount);
@@ -3168,7 +3432,7 @@ void TestPlotYieldsOneCrossing()
 {
 	Options o;
 	CHECK(o.PlotYieldsOneCrossing() == 0 && o.fromFile[kPlotYieldsOneCrossing] == 0);
-	CHECK(kPlotYieldsOneCrossing == 57 && kProtonDescriptorHeapOff == 56 && kCount == 62);
+	CHECK(kPlotYieldsOneCrossing == 57 && kProtonDescriptorHeapOff == 56 && kCount == 76);
 	const Def& d = Definition(kPlotYieldsOneCrossing);
 	CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1 && strcmp(d.section, "Performance") == 0 &&
 	      strcmp(d.key, "PlotYieldsOneCrossing") == 0 && d.category == kCatNone && d.needsKey == NULL && d.title &&
@@ -3207,6 +3471,164 @@ void TestPlotYieldsOneCrossing()
 	Options o4;
 	Sink s4;
 	CHECK(Parse(buf, n, o4, Collect, &s4) == 0 && o4.PlotYieldsOneCrossing() == 0 && o4.fromFile[kPlotYieldsOneCrossing] == 0);
+}
+
+// Ticket 5605 (fork #90): [Performance] LeanLuaCrossing, id 69, 0 (the default until the grade A series and the identity
+// checks, MC #44183) or 1; everything else gives the default with one warning; written in the [Performance] block as
+// "= 0".
+void TestLeanLuaCrossing()
+{
+	Options o;
+	CHECK(o.LeanLuaCrossing() == 0 && o.fromFile[kLeanLuaCrossing] == 0);
+	CHECK(kLeanLuaCrossing == 69 && kTerrainFactor2Grid == 68 && kCount == 76);
+	const Def& d = Definition(kLeanLuaCrossing);
+	CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1 && strcmp(d.section, "Performance") == 0 &&
+	      strcmp(d.key, "LeanLuaCrossing") == 0 && d.category == kCatNone && d.needsKey == NULL && d.title &&
+	      d.title[0] && strlen(d.title) <= 45 && d.testOnly == 0);
+	CHECK(FindKey("leanluacrossing", 15) == kLeanLuaCrossing && FindKey("LeanLuaCrossin", 14) == kCount &&
+	      FindKey("LeanLuaCrossings", 16) == kCount);
+	Sink s;
+	CHECK(P("[Performance]\nLeanLuaCrossing = 0\n", o, s) == 0 && o.LeanLuaCrossing() == 0 && o.fromFile[kLeanLuaCrossing] == 1);
+	Options o1;
+	Sink s1;
+	CHECK(P("[Performance]\nLeanLuaCrossing = 1\n", o1, s1) == 0 && o1.LeanLuaCrossing() == 1 &&
+	      o1.fromFile[kLeanLuaCrossing] == 1);
+	const char* bad[] = {"2", "-1", "on", "off", "yes", "1.0", ""};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+	{
+		Options ob;
+		char text[128];
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Performance]\nLeanLuaCrossing = %s\n", bad[i]);
+		Sink sb;
+		const unsigned n = P(text, ob, sb);
+		const bool ok = n == 1 && ob.LeanLuaCrossing() == 0 && ob.fromFile[kLeanLuaCrossing] == 0;
+		if (!ok)
+			printf("  LeanLuaCrossing bad value '%s': %u warnings, value %d: %s", bad[i], n, ob.LeanLuaCrossing(), sb.text);
+		CHECK(ok);
+	}
+	Options o3;
+	Sink s3;
+	CHECK(P("[Performance]\nLeanLuaCrossing = 2\n", o3, s3) == 1);
+	CHECK(s3.Has("line 2: LeanLuaCrossing = 2: not a whole number from 0 to 1; the default 0 is used"));
+	Options o5;  // the key in another section: one warning naming its section, read anyway (the parser's rule)
+	Sink s5;
+	CHECK(P("[Proxy]\nLeanLuaCrossing = 1\n", o5, s5) == 1 && o5.LeanLuaCrossing() == 1 &&
+	      s5.Has("line 2: LeanLuaCrossing belongs in [Performance], not [Proxy]; it is read anyway"));
+	static char buf[65536];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	const char* perf = strstr(buf, "\r\n[Performance]\r\n");
+	const char* own = strstr(buf, "\r\n; LeanLuaCrossing = 0\r\n");
+	CHECK(n < sizeof(buf) && perf && own && perf < own);
+	Options o4;
+	Sink s4;
+	CHECK(Parse(buf, n, o4, Collect, &s4) == 0 && o4.LeanLuaCrossing() == 0 && o4.fromFile[kLeanLuaCrossing] == 0);
+}
+
+// Ticket 6046 (epic 5393): [Multiplayer] SyncCheck, id 75, 0 (default) or 1, from the next start, one value on every machine;
+// everything else gives the default with one warning. The one key of [Multiplayer], whose block stands between [Memory] and
+// [Shell]; its help says what every player needs and that the checks do not cover everything.
+void TestSyncCheck()
+{
+	Options o;
+	CHECK(o.SyncCheck() == 0 && o.fromFile[kSyncCheck] == 0);
+	CHECK(kSyncCheck == 75 && kBakeFreshFirst == 74 && kCount == 76);
+	const Def& d = Definition(kSyncCheck);
+	CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1 && strcmp(d.section, "Multiplayer") == 0 &&
+	      strcmp(d.key, "SyncCheck") == 0 && d.category == kCatNone && d.needsKey == NULL && d.title && d.title[0] &&
+	      strlen(d.title) <= 45 && d.testOnly == 0);
+	CHECK(d.live == kLiveNextStart && d.multiplayer == kMpMustMatch);
+	CHECK(strstr(d.help, "Every player needs the same VP64 build and this option on") != NULL &&
+	      strstr(d.help, "are taken from the player they belong to. After such a repair the games may\nstill differ in other values. "
+	                     "The checks do not cover everything; gold, for example, is not\namong the values they compare.\n") != NULL);
+	for (int i = 0; i < kCount; ++i)
+		if (i != kSyncCheck) CHECK(strcmp(Definition((Id)i).section, "Multiplayer") != 0);
+	CHECK(FindKey("synccheck", 9) == kSyncCheck && FindKey("SyncChec", 8) == kCount && FindKey("SyncChecks", 10) == kCount);
+	Sink s;
+	CHECK(P("[Multiplayer]\nSyncCheck = 0\n", o, s) == 0 && o.SyncCheck() == 0 && o.fromFile[kSyncCheck] == 1);
+	Options o1;
+	Sink s1;
+	CHECK(P("[multiplayer]\nSyncCheck = 1\n", o1, s1) == 0 && o1.SyncCheck() == 1 && o1.fromFile[kSyncCheck] == 1);
+	const char* bad[] = {"2", "-1", "on", "off", "yes", "1.0", ""};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+	{
+		Options ob;
+		char text[128];
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Multiplayer]\nSyncCheck = %s\n", bad[i]);
+		Sink sb;
+		const unsigned n = P(text, ob, sb);
+		const bool ok = n == 1 && ob.SyncCheck() == 0 && ob.fromFile[kSyncCheck] == 0;
+		if (!ok) printf("  SyncCheck bad value '%s': %u warnings, value %d: %s", bad[i], n, ob.SyncCheck(), sb.text);
+		CHECK(ok);
+	}
+	Options o3;
+	Sink s3;
+	CHECK(P("[Multiplayer]\nSyncCheck = 2\n", o3, s3) == 1);
+	CHECK(s3.Has("line 2: SyncCheck = 2: not a whole number from 0 to 1; the default 0 is used"));
+	Options o5;
+	Sink s5;
+	CHECK(P("[Proxy]\nSyncCheck = 1\n", o5, s5) == 1 && o5.SyncCheck() == 1 &&
+	      s5.Has("line 2: SyncCheck belongs in [Multiplayer], not [Proxy]; it is read anyway"));
+	static char buf[65536];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	const char* memory = strstr(buf, "\r\n[Memory]\r\n");
+	const char* own = strstr(buf, "\r\n[Multiplayer]\r\n");
+	const char* line = strstr(buf, "\r\n; SyncCheck = 0\r\n");
+	const char* shell = strstr(buf, "\r\n[Shell]\r\n");
+	CHECK(n < sizeof(buf) && memory && own && line && shell && memory < own && own < line && line < shell);
+	Options o4;
+	Sink s4;
+	CHECK(Parse(buf, n, o4, Collect, &s4) == 0 && o4.SyncCheck() == 0 && o4.fromFile[kSyncCheck] == 0);
+}
+
+// Ticket 5645 (epic 5628, D420, D255): the five keys of the port of the build "VP64 Multithreaded AI", ids 70-74 under
+// [Performance]: each 0 by default, 0 or 1, experimental by its title and its help, which names the build's author.
+void TestMtAiKeys()
+{
+	struct Row
+	{
+		Id id;
+		int number;
+		const char* key;
+		int live;
+	};
+	const Row rows[] = {{kSaveWriteBlocks, 70, "SaveWriteBlocks", kLiveNextStart},
+	                    {kBackgroundAutosave, 71, "BackgroundAutosave", kLiveNextStart},
+	                    {kAutosaveBufferReuse, 72, "AutosaveBufferReuse", kLiveNextStart},
+	                    {kEndTurnQuickTick, 73, "EndTurnQuickTick", kLiveAtOnce},
+	                    {kBakeFreshFirst, 74, "BakeFreshFirst", kLiveNextStart}};
+	CHECK(kCount == 76);
+	static char buf[65536];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	CHECK(n < sizeof(buf));
+	for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
+	{
+		const Row& r = rows[i];
+		const Def& d = Definition(r.id);
+		CHECK((int)r.id == r.number && strcmp(d.key, r.key) == 0 && strcmp(d.section, "Performance") == 0);
+		CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1 && d.category == kCatNone && d.needsKey == NULL &&
+		      d.testOnly == 0 && d.live == r.live && d.multiplayer == kMpPictureOnly);
+		CHECK(d.title && strlen(d.title) <= 45 && strstr(d.title, "(experimental)") != NULL);
+		CHECK(strncmp(d.help, "Experimental.", 13) == 0 && strstr(d.help, "dapted from") != NULL &&
+		      strstr(d.help, "OberjarlMagnus's build \"VP64 Multithreaded AI\"") != NULL);
+		char text[128];
+		Options o;
+		Sink s;
+		CHECK(o.Get(r.id) == 0);
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Performance]\n%s = 1\n", r.key);
+		CHECK(P(text, o, s) == 0 && o.Get(r.id) == 1 && o.fromFile[r.id] == 1);
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Performance]\n%s = 2\n", r.key);
+		Options o2;
+		Sink s2;
+		CHECK(P(text, o2, s2) == 1 && o2.Get(r.id) == 0 && o2.fromFile[r.id] == 0);
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "\r\n; %s = 0\r\n", r.key);
+		CHECK(strstr(buf, text) != NULL);
+	}
+	Options a;
+	Sink sa;
+	CHECK(P("[Performance]\nSaveWriteBlocks = 1\nBackgroundAutosave = 0\nAutosaveBufferReuse = 1\nEndTurnQuickTick = 0\n"
+	        "BakeFreshFirst = 1\n", a, sa) == 0 &&
+	      a.SaveWriteBlocks() == 1 && a.BackgroundAutosave() == 0 && a.AutosaveBufferReuse() == 1 &&
+	      a.EndTurnQuickTick() == 0 && a.BakeFreshFirst() == 1);
 }
 
 // Ticket 4987 (epic 0455 X6c): [Extras] AirRebaseFlight, id 47, a visual addition, 0 by default: off under the defaults
@@ -3251,7 +3673,7 @@ void TestAirRebaseFlight()
 void TestAircraftDamageSmoke()
 {
 	Options o;
-	CHECK(kAircraftDamageSmoke == 60 && kFreeTerrainReserve == 59 && kCount == 62);
+	CHECK(kAircraftDamageSmoke == 60 && kFreeTerrainReserve == 59 && kCount == 76);
 	CHECK(o.Get(kAircraftDamageSmoke) == 0 && o.fromFile[kAircraftDamageSmoke] == 0);
 	CHECK(FindKey("aircraftdamagesmoke", 19) == kAircraftDamageSmoke && FindKey("AircraftDamageSmok", 18) == kCount &&
 	      FindKey("AircraftDamageSmokes", 20) == kCount);
@@ -3314,7 +3736,7 @@ void TestAircraftDamageSmoke()
 void TestWonderPlacement()
 {
 	Options o;
-	CHECK(kWonderPlacement == 61 && kAircraftDamageSmoke == 60 && kCount == 62);
+	CHECK(kWonderPlacement == 61 && kAircraftDamageSmoke == 60 && kCount == 76);
 	CHECK(o.Get(kWonderPlacement) == 0 && o.fromFile[kWonderPlacement] == 0);
 	CHECK(FindKey("wonderplacement", 15) == kWonderPlacement && FindKey("WonderPlacemen", 14) == kCount &&
 	      FindKey("WonderPlacements", 16) == kCount);
@@ -3368,6 +3790,134 @@ void TestWonderPlacement()
 	Options back;
 	Sink s4;
 	CHECK(Parse(buf, n, back, Collect, &s4) == 0 && back.Get(kWonderPlacement) == 0 && back.fromFile[kWonderPlacement] == 0);
+}
+
+// Ticket 5548 (fork #83's idea): [Extras] WarSongsOnly, id 62, a visual addition (what the player hears), 0 by default until
+// the owner decides: off under the defaults (by the visual switch), on with the switch and its own 1, off with its own 0; a
+// bad value gives the default with one warning; written in the [Extras] block after WonderPlacement and before the roads.
+void TestWarSongsOnly()
+{
+	Options o;
+	CHECK(kWarSongsOnly == 62 && kWonderPlacement == 61 && kCount == 76);
+	CHECK(o.Get(kWarSongsOnly) == 0 && o.fromFile[kWarSongsOnly] == 0);
+	CHECK(FindKey("warsongsonly", 12) == kWarSongsOnly && FindKey("WarSongsOnl", 11) == kCount &&
+	      FindKey("WarSongsOnlyx", 13) == kCount);
+	const Def& d = Definition(kWarSongsOnly);
+	CHECK(strcmp(d.section, "Extras") == 0 && d.category == kCatVisual && d.needsKey == NULL && d.defaultValue == 0 &&
+	      d.minValue == 0 && d.maxValue == 1 && d.title && strlen(d.title) <= 45 && d.testOnly == 0 &&
+	      d.valueCategory == NULL && strstr(d.help, "also needs EnableVisualAdditions = 1") != NULL);
+	ExtraState e = Extra(o, kWarSongsOnly);
+	CHECK(!e.on && e.why == kExtraCategoryOff && e.decidedBy == kEnableVisualAdditions);
+	Options o1;
+	Sink s1;
+	CHECK(P("[Extras]\nEnableVisualAdditions = 1\nWarSongsOnly = 1\n", o1, s1) == 0 && o1.Get(kWarSongsOnly) == 1 &&
+	      o1.fromFile[kWarSongsOnly] == 1);
+	e = Extra(o1, kWarSongsOnly);
+	CHECK(e.on && e.value == 1 && e.why == kExtraOn && e.decidedBy == kWarSongsOnly);
+	Options oc;
+	Sink sc;
+	CHECK(P("[Extras]\nEnableVisualAdditions = 0\nWarSongsOnly = 1\n", oc, sc) == 0);
+	e = Extra(oc, kWarSongsOnly);
+	CHECK(!e.on && e.why == kExtraCategoryOff && e.decidedBy == kEnableVisualAdditions);
+	Options o0;
+	Sink s0;
+	CHECK(P("[Extras]\nEnableVisualAdditions = 1\nWarSongsOnly = 0\n", o0, s0) == 0);
+	e = Extra(o0, kWarSongsOnly);
+	CHECK(!e.on && e.why == kExtraFlagOff && e.decidedBy == kWarSongsOnly);
+	const char* bad[] = {"2", "-1", "yes", "", "0.5"};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+	{
+		char text[128];
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Extras]\nWarSongsOnly = %s\n", bad[i]);
+		Options g;
+		Sink sb;
+		const unsigned n = P(text, g, sb);
+		const bool ok = n == 1 && g.Get(kWarSongsOnly) == 0 && g.fromFile[kWarSongsOnly] == 0;
+		if (!ok) printf("  WarSongsOnly bad value '%s': %u warnings: %s", bad[i], n, sb.text);
+		CHECK(ok);
+	}
+	{
+		Options g;
+		Sink sb;
+		CHECK(P("[Extras]\nWarSongsOnly = 2\n", g, sb) == 1 &&
+		      sb.Has("line 2: WarSongsOnly = 2: not a whole number from 0 to 1; the default 0 is used"));
+	}
+	static char buf[65536];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	const char* extras = strstr(buf, "\r\n[Extras]\r\n");
+	const char* wonder = strstr(buf, "\r\n; WonderPlacement = 0\r\n");
+	const char* line = strstr(buf, "\r\n; WarSongsOnly = 0\r\n");
+	const char* road = strstr(buf, "\r\n; RoadLayout = 0\r\n");
+	CHECK(n < sizeof(buf) && extras && wonder && line && road && extras < wonder && wonder < line && line < road);
+	Options back;
+	Sink s4;
+	CHECK(Parse(buf, n, back, Collect, &s4) == 0 && back.Get(kWarSongsOnly) == 0 && back.fromFile[kWarSongsOnly] == 0);
+}
+
+// Ticket 5549 (fork #83's idea): [Extras] LeaderWarThemeAtWar, id 65, a visual addition (what the player hears), 0 by default
+// until the owner decides, live group A since ticket 5924 (the music's next poll; E before). Off under the defaults (by the
+// visual switch), on
+// with the switch and its own 1, off with its own 0; a bad value gives the default with one warning; written in the
+// [Extras] block after WarSongsOnly and before the roads.
+void TestLeaderWarThemeAtWar()
+{
+	Options o;
+	CHECK(kLeaderWarThemeAtWar == 65 && kLeaderScenesKept == 64 && kCount == 76);
+	CHECK(o.Get(kLeaderWarThemeAtWar) == 0 && o.fromFile[kLeaderWarThemeAtWar] == 0);
+	CHECK(FindKey("leaderwarthemeatwar", 19) == kLeaderWarThemeAtWar && FindKey("LeaderWarThemeAtWa", 18) == kCount &&
+	      FindKey("LeaderWarThemeAtWarx", 20) == kCount);
+	const Def& d = Definition(kLeaderWarThemeAtWar);
+	CHECK(strcmp(d.section, "Extras") == 0 && d.category == kCatVisual && d.needsKey == NULL && d.defaultValue == 0 &&
+	      d.minValue == 0 && d.maxValue == 1 && d.title && strlen(d.title) <= 45 && d.testOnly == 0 &&
+	      d.valueCategory == NULL && strstr(d.help, "also needs EnableVisualAdditions = 1") != NULL &&
+	      d.live == kLiveAtOnce && d.multiplayer == kMpPictureOnly);
+	ExtraState e = Extra(o, kLeaderWarThemeAtWar);
+	CHECK(!e.on && e.why == kExtraCategoryOff && e.decidedBy == kEnableVisualAdditions);
+	Options o1;
+	Sink s1;
+	CHECK(P("[Extras]\nEnableVisualAdditions = 1\nLeaderWarThemeAtWar = 1\n", o1, s1) == 0 &&
+	      o1.Get(kLeaderWarThemeAtWar) == 1 && o1.fromFile[kLeaderWarThemeAtWar] == 1);
+	e = Extra(o1, kLeaderWarThemeAtWar);
+	CHECK(e.on && e.value == 1 && e.why == kExtraOn && e.decidedBy == kLeaderWarThemeAtWar);
+	CHECK(!Extra(o1, kWarSongsOnly).on);   // each extra by its own key
+	Options oc;
+	Sink sc;
+	CHECK(P("[Extras]\nEnableVisualAdditions = 0\nLeaderWarThemeAtWar = 1\n", oc, sc) == 0);
+	e = Extra(oc, kLeaderWarThemeAtWar);
+	CHECK(!e.on && e.why == kExtraCategoryOff && e.decidedBy == kEnableVisualAdditions);
+	Options o0;
+	Sink s0;
+	CHECK(P("[Extras]\nEnableVisualAdditions = 1\nLeaderWarThemeAtWar = 0\n", o0, s0) == 0);
+	e = Extra(o0, kLeaderWarThemeAtWar);
+	CHECK(!e.on && e.why == kExtraFlagOff && e.decidedBy == kLeaderWarThemeAtWar);
+	const char* bad[] = {"2", "-1", "yes", "", "0.5"};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+	{
+		char text[128];
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Extras]\nLeaderWarThemeAtWar = %s\n", bad[i]);
+		Options g;
+		Sink sb;
+		const unsigned n = P(text, g, sb);
+		const bool ok = n == 1 && g.Get(kLeaderWarThemeAtWar) == 0 && g.fromFile[kLeaderWarThemeAtWar] == 0;
+		if (!ok) printf("  LeaderWarThemeAtWar bad value '%s': %u warnings: %s", bad[i], n, sb.text);
+		CHECK(ok);
+	}
+	{
+		Options g;
+		Sink sb;
+		CHECK(P("[Extras]\nLeaderWarThemeAtWar = 2\n", g, sb) == 1 &&
+		      sb.Has("line 2: LeaderWarThemeAtWar = 2: not a whole number from 0 to 1; the default 0 is used"));
+	}
+	static char buf[65536];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	const char* songs = strstr(buf, "\r\n; WarSongsOnly = 0\r\n");
+	const char* line = strstr(buf, "\r\n; LeaderWarThemeAtWar = 0\r\n");
+	const char* road = strstr(buf, "\r\n; RoadLayout = 0\r\n");
+	CHECK(n < sizeof(buf) && songs && line && road && songs < line && line < road);
+	Options back;
+	Sink s4;
+	CHECK(Parse(buf, n, back, Collect, &s4) == 0 && back.Get(kLeaderWarThemeAtWar) == 0 &&
+	      back.fromFile[kLeaderWarThemeAtWar] == 0);
 }
 
 // Ticket 0755 (D255): [Extras] FixSmoothWheel, id 37, a bugfix, 1 by default as the ticket proposes (the owner confirms at
@@ -3428,7 +3978,7 @@ void TestFixSmoothWheel()
 void TestQuickCombatAnimations()
 {
 	Options o;
-	CHECK(kQuickCombatAnimations == 42 && kDeferAIDiplomacy == 41 && kModelStore == 40 && kCount == 62);
+	CHECK(kQuickCombatAnimations == 42 && kDeferAIDiplomacy == 41 && kModelStore == 40 && kCount == 76);
 	CHECK(o.QuickCombatAnimations() == 0 && o.Get(kQuickCombatAnimations) == 0 && o.fromFile[kQuickCombatAnimations] == 0);
 	const Def& d = Definition(kQuickCombatAnimations);
 	CHECK(strcmp(d.section, "Extras") == 0 && strcmp(d.key, "QuickCombatAnimations") == 0 && d.type == kTypeInt &&
@@ -3579,7 +4129,7 @@ void TestQuickCombatAnimations()
 void TestAirAnimationMaxSeconds()
 {
 	Options o;
-	CHECK(kAirAnimationMaxSeconds == 50 && kMaxFrameRate == 49 && kCount == 62);
+	CHECK(kAirAnimationMaxSeconds == 50 && kMaxFrameRate == 49 && kCount == 76);
 	CHECK(o.AirAnimationMaxSeconds() == 0 && o.Get(kAirAnimationMaxSeconds) == 0 && o.fromFile[kAirAnimationMaxSeconds] == 0);
 	const Def& d = Definition(kAirAnimationMaxSeconds);
 	CHECK(strcmp(d.section, "Extras") == 0 && strcmp(d.key, "AirAnimationMaxSeconds") == 0 && d.type == kTypeInt &&
@@ -3719,7 +4269,7 @@ void TestAirAnimationMaxSeconds()
 void TestDeferAIDiplomacy()
 {
 	Options o;
-	CHECK(kDeferAIDiplomacy == 41 && kEnableGameplayChanges == 43 && kQuickCombatAnimations == 42 && kCount == 62);
+	CHECK(kDeferAIDiplomacy == 41 && kEnableGameplayChanges == 43 && kQuickCombatAnimations == 42 && kCount == 76);
 	CHECK(o.DeferAIDiplomacy() == 0 && o.EnableGameplayChanges() == 0 && o.fromFile[kDeferAIDiplomacy] == 0 &&
 	      o.fromFile[kEnableGameplayChanges] == 0);
 	const Def& d = Definition(kDeferAIDiplomacy);
@@ -3849,6 +4399,108 @@ void TestDeferAIDiplomacy()
 	      !Extra(back, kDeferAIDiplomacy).on);
 }
 
+// Ticket 5667 (D426 step 2): every option carries its live-change group (A-E, design 4.3) and its multiplayer field
+// (design 4.4), both set from where the code takes the value (research/06-tooling-and-workflows/live-options.md
+// section 2). A row with a key that lacks either fails here; a reserved row has neither.
+bool LiveSorted(unsigned char live, unsigned char mp)
+{
+	return live >= kLiveAtOnce && live <= kLiveNextStart && mp >= kMpMustMatch && mp <= kMpUnknown;
+}
+void TestLiveAndMultiplayer()
+{
+	// the check itself: a row without the two fields (a new option added without sorting) is not sorted
+	const Def unsorted = {"Extras", "FixSynthetic", kTypeInt, 0, 0, 1, "", kCatBugfix, NULL, "Synthetic"};
+	CHECK(!LiveSorted(unsorted.live, unsorted.multiplayer));
+	CHECK(!LiveSorted(kLiveAtOnce, kMpUnset) && !LiveSorted(kLiveUnset, kMpPictureOnly) && !LiveSorted(6, kMpUnknown) &&
+	      !LiveSorted(kLiveRedraw, 4));
+	CHECK(LiveSorted(kLiveNextStart, kMpUnknown) && LiveSorted(kLiveAtOnce, kMpMustMatch));
+	int sorted = 0, perGroup[kLiveNextStart + 1] = {0}, perMp[kMpUnknown + 1] = {0};
+	for (int i = 0; i < kCount; ++i)
+	{
+		const Def& d = Definition((Id)i);
+		if (!d.key[0])
+		{
+			if (d.live || d.multiplayer) printf("  live: reserved row %d carries a group or a multiplayer field\n", i);
+			CHECK(d.live == kLiveUnset && d.multiplayer == kMpUnset);
+			continue;
+		}
+		const bool ok = LiveSorted(d.live, d.multiplayer);
+		if (!ok)
+			printf("  live: %s lacks its live-change group (%d) or multiplayer field (%d): sort it (live-options.md 2)\n",
+			       d.key, d.live, d.multiplayer);
+		CHECK(ok);
+		if (!ok) continue;
+		++sorted;
+		++perGroup[d.live];
+		++perMp[d.multiplayer];
+		// design 4.4: every gameplay change changes the simulation
+		if (d.category == kCatGameplay) CHECK(d.multiplayer == kMpMustMatch);
+	}
+	for (int i = 0; i < kTextCount; ++i)
+	{
+		const TextDef& d = TextDefinition((TextId)i);
+		const bool ok = LiveSorted(d.live, d.multiplayer);
+		if (!ok) printf("  live: %s lacks its live-change group or multiplayer field\n", d.key);
+		CHECK(ok);
+		if (!ok) continue;
+		++sorted;
+		++perGroup[d.live];
+		++perMp[d.multiplayer];
+	}
+	// the sorting of 2026-12-17 (live-options.md 2.1): 60 options, A 28, B 16, C 8, D 3, E 5; 7 must match, 43 picture
+	// only, 10 unknown. A change of an option's group changes these counts, and live-options.md 2 with it. Ticket 5732:
+	// ServerFarmFields C -> D (C 8 -> 7, D 5 -> 6); then SaveStreamReadAhead and LeaderScenes D -> E (D 6 -> 4, E 6 -> 8): the
+	// proxy takes both once, at its boot. Ticket 5549: LeaderWarThemeAtWar, E and picture only (62 options until it).
+	// Ticket 5872: FixWallBuffers, D and picture only (63 options until it). Ticket 5874: FixMusicKeptSound, E and picture
+	// only (64 options until it). Ticket 5701: TerrainFactor2Grid, A and picture only (65 options until it). Ticket 5605:
+	// LeanLuaCrossing, E and must match (66 options until it; E 8 -> 9)
+	// Ticket 5645: EndTurnQuickTick in A; SaveWriteBlocks, BackgroundAutosave, AutosaveBufferReuse and BakeFreshFirst in E;
+	// all picture only (67 options until it)
+	// Ticket 6046: SyncCheck, E and must match (72 options until it; E 12 -> 13, must match 8 -> 9)
+	// Ticket 5924: LeaderWarThemeAtWar and FixMusicKeptSound E -> A (A 28 -> 30, E 10 -> 8)
+	// Ticket 5980: AircraftDamageSmoke D -> A (A 30 -> 31, D 7 -> 6)
+	// Ticket 5739: SaveStreamReadAhead E -> D again (D 6 -> 7, E 9 -> 8): the proxy asks for the value in force at each load
+	if (sorted != 73 || perGroup[kLiveAtOnce] != 32 || perGroup[kLiveRedraw] != 14 || perGroup[kLiveHandOver] != 7 ||
+	    perGroup[kLiveNextLoad] != 7 || perGroup[kLiveNextStart] != 13 || perMp[kMpMustMatch] != 9 ||
+	    perMp[kMpPictureOnly] != 54 || perMp[kMpUnknown] != 10)
+		printf("  live: %d sorted; A %d B %d C %d D %d E %d; must match %d, picture only %d, unknown %d\n", sorted,
+		       perGroup[kLiveAtOnce], perGroup[kLiveRedraw], perGroup[kLiveHandOver], perGroup[kLiveNextLoad],
+		       perGroup[kLiveNextStart], perMp[kMpMustMatch], perMp[kMpPictureOnly], perMp[kMpUnknown]);
+	CHECK(sorted == 73);
+	CHECK(perGroup[kLiveAtOnce] == 32 && perGroup[kLiveRedraw] == 14 && perGroup[kLiveHandOver] == 7 &&
+	      perGroup[kLiveNextLoad] == 7 && perGroup[kLiveNextStart] == 13);
+	CHECK(Definition(kSaveStreamReadAhead).live == kLiveNextLoad && Definition(kLeaderScenes).live == kLiveNextStart);
+	CHECK(Definition(kFreeTerrainReserve).live == kLiveNextLoad && Definition(kFixUnknownWonderBase).live == kLiveNextLoad &&
+	      Definition(kAircraftDamageSmoke).live == kLiveAtOnce && Definition(kPackTerrain).live == kLiveNextLoad &&
+	      Definition(kLeaderScenesKept).live == kLiveNextLoad && Definition(kFixWallBuffers).live == kLiveNextLoad);
+	CHECK(perMp[kMpMustMatch] == 9 && perMp[kMpPictureOnly] == 54 && perMp[kMpUnknown] == 10);
+	// design 4.4 (D426): until ticket 5434 is done these are "must match"
+	const Id mustMatch[] = {kHiddenEmbarks, kAiSkipVisualDrain, kAiDrainUnordered, kGameEventsOneCrossing,
+	                        kPlotYieldsOneCrossing, kEnableGameplayChanges, kDeferAIDiplomacy, kSyncCheck};
+	for (size_t i = 0; i < sizeof(mustMatch) / sizeof(mustMatch[0]); ++i)
+		CHECK(Definition(mustMatch[i]).multiplayer == kMpMustMatch);
+	// design 4.3: the patch's main switch cannot act in a running game (shown, not changeable). Epic 5671: each of the
+	// eight options that move a drawing pass is in exactly one of two groups: handed over in the running game (C), or
+	// taken at the next load (D; ticket 5732)
+	CHECK(Definition(kServerRenderer).live == kLiveNextStart);
+	const Id handOver[] = {kServerUnits, kServerCombat, kServerCities, kServerLandmarks, kServerArc, kServerPath,
+	                       kServerMinimap};
+	const Id nextLoad[] = {kServerFarmFields};
+	for (size_t i = 0; i < sizeof(handOver) / sizeof(handOver[0]); ++i) CHECK(Definition(handOver[i]).live == kLiveHandOver);
+	for (size_t i = 0; i < sizeof(nextLoad) / sizeof(nextLoad[0]); ++i) CHECK(Definition(nextLoad[i]).live == kLiveNextLoad);
+	CHECK(sizeof(handOver) / sizeof(handOver[0]) + sizeof(nextLoad) / sizeof(nextLoad[0]) == 8);
+	// the names docs/OPTIONS.md shows
+	CHECK(strcmp(LiveGroupLetter(kLiveAtOnce), "A") == 0 && strcmp(LiveGroupLetter(kLiveRedraw), "B") == 0 &&
+	      strcmp(LiveGroupLetter(kLiveHandOver), "C") == 0 && strcmp(LiveGroupLetter(kLiveNextLoad), "D") == 0 &&
+	      strcmp(LiveGroupLetter(kLiveNextStart), "E") == 0);
+	CHECK(strcmp(LiveGroupLetter(kLiveUnset), "?") == 0 && strcmp(LiveGroupLetter(6), "?") == 0 &&
+	      strcmp(LiveGroupLetter(255), "?") == 0);
+	CHECK(strcmp(MultiplayerName(kMpMustMatch), "must match") == 0 &&
+	      strcmp(MultiplayerName(kMpPictureOnly), "picture only") == 0 && strcmp(MultiplayerName(kMpUnknown), "unknown") == 0);
+	CHECK(strcmp(MultiplayerName(kMpUnset), "?") == 0 && strcmp(MultiplayerName(4), "?") == 0 &&
+	      strcmp(MultiplayerName(255), "?") == 0);
+}
+
 void TestDocs(const char* docsPath)
 {
 	FILE* f = NULL;
@@ -3883,6 +4535,31 @@ void TestDocs(const char* docsPath)
 		CHECK(hasLine && hasSection);
 	}
 	CHECK(strstr(doc, "VP64Options.ini") != NULL);
+	// ticket 5667: the table "When a change takes effect" names every option with its live-change group and its
+	// multiplayer field, as the option table has them
+	CHECK(strstr(doc, "\n## When a change takes effect") != NULL);
+	for (int i = 0; i < kCount + kTextCount; ++i)
+	{
+		const char *section = NULL, *key = NULL;
+		unsigned char live = 0, mp = 0;
+		if (i < kCount)
+		{
+			const Def& d = Definition((Id)i);
+			if (!d.key[0]) continue;
+			section = d.section, key = d.key, live = d.live, mp = d.multiplayer;
+		}
+		else
+		{
+			const TextDef& d = TextDefinition((TextId)(i - kCount));
+			section = d.section, key = d.key, live = d.live, mp = d.multiplayer;
+		}
+		char want[200];
+		_snprintf_s(want, sizeof(want), _TRUNCATE, "| `[%s] %s` | %s | %s |", section, key, LiveGroupLetter(live),
+		            MultiplayerName(mp));
+		const bool has = strstr(doc, want) != NULL;
+		if (!has) printf("  docs: the row '%s' is missing in %s\n", want, docsPath);
+		CHECK(has);
+	}
 	// ticket 0896 (D316): HideTreadEffect is no option; the document says so and gives no default line for it
 	CHECK(strstr(doc, "### [Renderer] HideTreadEffect (no longer an option)") != NULL &&
 	      strstr(doc, "HideTreadEffect = 1") == NULL && strstr(doc, "HideTreadEffect = 0") == NULL);
@@ -3937,6 +4614,60 @@ void TestTitles()
 		CHECK(d.title && len >= 1 && len <= 45 && d.title[len - 1] != '.' && !strchr(d.title, '\t') && !strchr(d.title, '\n'));
 	}
 }
+
+// Ticket 6111: the options menu's presets (vp64_presets.h). The rules in that file's header.
+void TestPresets()
+{
+	CHECK(kPresetCount == 3 && strcmp(kPresets[0].name, "Vern's Recommended") == 0 &&
+	      strcmp(kPresets[1].name, "Fixes Only") == 0 && strcmp(kPresets[2].name, "Low Spec Mode") == 0);
+	for (int p = 0; p < kPresetCount; ++p) CHECK(kPresets[p].id[0] && kPresets[p].text[0]);
+	int rowOf[kCount];
+	for (int i = 0; i < kCount; ++i) rowOf[i] = -1;
+	int resource = 0;
+	for (int r = 0; r < kPresetRowCount; ++r)
+	{
+		const PresetRow& row = kPresetRows[r];
+		const Id id = FindKey(row.key, strlen(row.key));
+		if (id == kCount) printf("  presets: '%s' is no option\n", row.key);
+		CHECK(id != kCount);
+		if (id == kCount) continue;
+		const Def& d = Definition(id);
+		CHECK(strcmp(d.key, row.key) == 0 && rowOf[id] == -1 && !d.testOnly);   // the table's own spelling, once, offered
+		rowOf[id] = r;
+		for (int p = 0; p < kPresetCount; ++p)
+		{
+			const bool ok = row.value[p] == kKeep || (row.value[p] >= d.minValue && row.value[p] <= d.maxValue);
+			if (!ok) printf("  presets: %s: %d is outside %d to %d\n", d.key, row.value[p], d.minValue, d.maxValue);
+			CHECK(ok);
+		}
+		// Low Spec Mode is Fixes Only but for the rows that lower the load, and each of those does change something
+		const bool differs = row.value[1] != row.value[2];
+		if (differs != (row.resource == 1)) printf("  presets: %s: Low Spec Mode %s Fixes Only, the row's mark is %d\n", d.key,
+		                                           differs ? "differs from" : "is as", row.resource);
+		CHECK(differs == (row.resource == 1));
+		if (row.resource) ++resource;
+		// "looks and plays like the base game": an extra of these two kinds is off by its switch, the player's picks stay
+		if (d.category == kCatVisual || d.category == kCatGameplay) CHECK(row.value[1] == kKeep && row.value[2] == kKeep);
+	}
+	CHECK(resource > 0);
+	for (int i = 0; i < kCount; ++i)
+	{
+		const Def& d = Definition((Id)i);
+		if (!d.key[0] || d.testOnly) continue;
+		if (rowOf[i] == -1) printf("  presets: %s has no row in options/include/vp64_presets.h: decide its value in each preset\n", d.key);
+		CHECK(rowOf[i] != -1);
+	}
+	// what belongs to the machine, to the logs or to the installer is no preset's business
+	const Id never[] = {kServerRenderer, kModelCaptureStaging, kProtonDescriptorHeapOff, kGuardsWhenOff, kKeepRuns, kSyncCheck};
+	for (size_t i = 0; i < sizeof(never) / sizeof(never[0]); ++i)
+		for (int p = 0; p < kPresetCount && rowOf[never[i]] != -1; ++p) CHECK(kPresetRows[rowOf[never[i]]].value[p] == kKeep);
+	// the switches: the visual additions only in the first one, the bug fixes in all
+	const PresetRow& visual = kPresetRows[rowOf[kEnableVisualAdditions]];
+	const PresetRow& fixes = kPresetRows[rowOf[kEnableBugfixes]];
+	CHECK(visual.value[0] == 1 && visual.value[1] == 0 && visual.value[2] == 0);
+	CHECK(fixes.value[0] == 1 && fixes.value[1] == 1 && fixes.value[2] == 1);
+	CHECK(kPresetRows[rowOf[kMaxFrameRate]].value[2] == 60);   // the owner, 2026-12-27
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -3965,6 +4696,7 @@ int main(int argc, char** argv)
 	TestServerPath();
 	TestServerFarmFields();
 	TestServerMinimap();   // ticket 5203
+	TestTerrainFactor2Grid();   // ticket 5701
 	TestAiUpdateTickMs();
 	TestAiSkipVisualDrain();
 	TestAiDrainUnordered();
@@ -3981,6 +4713,8 @@ int main(int argc, char** argv)
 	TestMaxFrameRate();   // ticket 0959
 	TestSaveStreamReadAhead();   // ticket 5252
 	TestFreeTerrainReserve();    // ticket 5297
+	TestPackTerrain();           // ticket 5780
+	TestLeaderScenesKept();      // ticket 5822
 	TestExtrasTable();
 	TestExtrasSwitches();
 	TestExtraOf();
@@ -3993,17 +4727,26 @@ int main(int argc, char** argv)
 	TestFixPillageAtOnce();      // ticket 0891
 	TestFixHitlessCityStrike();  // ticket 5159
 	TestFixFieldsOverRoads();    // ticket 5175
+	TestFixWallBuffers();        // ticket 5872
+	TestFixMusicKeptSound();     // ticket 5874
 	TestExperimentBriefMovement();   // ticket 5213
 	TestProtonDescriptorHeapOff();   // ticket 5260
 	TestPlotYieldsOneCrossing();   // ticket 5242
+	TestLeanLuaCrossing();         // ticket 5605
+	TestMtAiKeys();                // ticket 5645
+	TestSyncCheck();               // ticket 6046
 	TestAirRebaseFlight();       // ticket 4987
 	TestAircraftDamageSmoke();   // ticket 4989
 	TestWonderPlacement();       // ticket 5512
+	TestWarSongsOnly();          // ticket 5548
+	TestLeaderWarThemeAtWar();   // ticket 5549
 	TestAirAnimationMaxSeconds();   // ticket 4988
 	TestDescribeExtra();
 	TestDefaultTextExtras();
 	TestTitles();
 	TestTextOptions();
+	TestLiveAndMultiplayer();   // ticket 5667
+	TestPresets();              // ticket 6111
 	TestDocs(argv[1]);
 	printf("%d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;

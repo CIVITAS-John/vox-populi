@@ -654,6 +654,15 @@ same happens under an open box, which the launcher's stop refuses. Once the game
 `run_pair.py --restore <out> --owner <owner>` runs the teardown again from `<out>/state.json`, only under the owner's
 own claims.
 
+**After a crash: nothing pressed** (tickets 5684 and 5690, 2026-12-17, `[C]` unit tests with fakes, offline only).
+When a game has ended but a process of its instance stays alive (5545-P1c: the patch's D118 popup, vp64helper.exe and
+its conhost.exe, after an EXE stack overflow) and the dialogwatch marker holds an exe-crash record, the teardown keeps
+the claims, keeps the crash record, the popup and the leftovers in `pair.json`, and prints the popup word for word and
+the `cli.py dismiss --button Close --patch-popup` command for the claim's owner to type; `--restore` then restores by
+hash once `cli.py leftovers --json` is empty. 5684's first version pressed that waiver itself from the teardown; rule
+0387 (D155 part 3) forbids a box waiver from any cleanup or failure path, and `test_safety_static.py` failed on main
+(1 failed, 55 passed) until 5690 removed the press (the scan unchanged). Exact lines: `tools/mp/README.md`, runbook.
+
 Four defects of the first version were found by reading it against the real tools, before any game (2026-12-10) `[C]`;
 its 19 tests with fakes had passed. Tool output was cut to its last 4,000 characters and then parsed as JSON (a real
 `cli.py status --json` is 5.4 KB, `pool.py list --json` 9 KB); a status that could not be read counted as "not
@@ -668,7 +677,8 @@ screen's XML, resolved at run time in the instance's own install and mods by `ui
 (checked 2026-12-10 on c5h-55-mpk and c5h-55-mpk2: MainMenu.xml and MultiplayerSelect.xml from Expansion, Lobby.xml
 and MPGameSetupScreen.xml from the base UI, StagingRoom.xml from the modpack's override); the point is an offset in UI
 px from the anchor of the control's panel: the client centre (main menu, multiplayer select: centre stacks) or the
-top or bottom edge (lobby, set-up screen, staging room: 960 px wide full-height panels anchored at the bottom), x from
+top or bottom edge (lobby, set-up screen, staging room: 960 px wide panels anchored at the bottom; their top moves with
+the height, see the correction below the table), x from
 the client centre. The offsets are the earlier live clicks converted at their 2554x1411 client (unit test: within 2 px
 of 0915's and 0910's fractions):
 
@@ -678,13 +688,19 @@ of 0915's and 0910's fractions):
 | STANDARD, INTERNET | StandardButton, InternetButton | centre | 0, -131 |
 | lobby Host Game | HostButton | bottom | +312, -38 |
 | lobby Refresh | RefreshButton | bottom | -209, -31 |
-| the list's first row / its Join Game | ListingStack / JoinButton | top | -255, 372 / +365, 372 |
+| the list's first row / its Join Game | ListingStack / JoinButton | panel top | -255, 127 / +365, 127 (until 2026-12-18: client top, 372) |
 | set-up Host Game | LaunchButton | bottom | +312, -38 |
-| staging Ready | LocalReadyCheck | top | +125, 380 |
+| staging Ready | LocalReadyCheck | panel top | +125, 135 (until 2026-12-18: client top, 380) |
 | staging Fill with AI | FillAIButton | bottom | +107, -32 |
 
-At 1914x1051 (D158) the same anchors give, for example, Ready at (1082, 380) and Fill with AI at (1064, 1019): not
-yet checked live [I].
+At 1914x1051 (D158) the same anchors give, for example, Ready at (1082, 272) and Fill with AI at (1064, 1019).
+
+**Correction, 2026-12-18 (5545, ninth start)** `[C, the screens' own scripts and layout files]`: the lobby, set-up and
+staging panels are not full height. Each script makes its panel the UI's height less `52 + 0.3 x (height - 768)` UI px,
+so the panel's top, and all that hangs from it (the game list, the player boxes, Ready), moves with the height. The
+fixed 372 and 380 px were right only at the 1411 px they were measured at. Centre of the list's first row: 372 at 1411,
+264 at 1051, 199 at 835. At 1051 the old click was about four rows too low. Controls that hang from the bottom (Host
+Game, Refresh, Fill with AI) were right at every height. `controls.py` `panel_top()`, tests for five heights.
 
 ### 12.3 The map size [C for the cause, L for the staging room: job 2 of 12.4 showed Tiny]
 
@@ -787,7 +803,7 @@ unit seen at its target, research and production seen set at least once (exit 15
 | out_of_sync | EXE `net_message_debug.log`: `City/Unit/Player/Plot out of sync.` | [C] section 3 of `sync-archives-multiplayer.md` |
 | missing_object | same: `... which does not exist locally!` (sets the force-resync flag) | [C] same |
 | vp_desync | EXE log and the server run's `Logs/net_message_debug.log`: `DESYNC_DETECTED` | [C] design note 5368 2.2 |
-| chat | EXE log `NetChat : Player N said "<text>"`: any chat line in a game whose script sent none; labelled `desync warning` / `resync scheduled` when the text is VP's (`TXT_KEY_VP_MP_WARNING_DESYNC` / `..._RESYNC_SCHEDULED`, read from the instance's own `CoreNewChatMessageText.xml` at run time, never stored, D83) | [L] the form: S8's chat lines carry their text; [C] the keys |
+| chat | EXE log `NetChat : Player N said "<text>"`: any chat line in a game whose script sent none; labelled `desync warning` / `resync scheduled` when the text is VP's (`TXT_KEY_VP_MP_WARNING_DESYNC` / `..._RESYNC_SCHEDULED`, read from the instance's own `CoreNewChatMessageText.xml` at run time, never stored, D83, or VP64's words for the desync warning, ticket 6047) | [L] the form: S8's chat lines carry their text; [C] the keys |
 | force_resync | EXE log `NetForceResync`; `vpproxy.log` `s_wantForceResync set`; a file `AutoSave_Resync*` among the moved saves | [L] 5125 |
 | rng_check | EXE log `Net RECV (P) :NetRandomNumberGeneratorSyncCheck(Player=P, RandomNumberGenerator(seed=S)`: within a machine the k-th checks of all players carry one seed, and every machine saw the same per player | [L] the form |
 | other | any other line with `out of sync`, `desync` (any case) or `OOS` in the EXE log, `Lua.log` or the server's net log, minus BENIGN | [I] a net for wordings not seen yet |
@@ -899,8 +915,11 @@ game, no test machine, no Steam client touched. The plan went to the MC first (#
     every `listing` = 20 s until Lua.log says `vp64 run_pair: listing N 1 of <all>`, up to `peer`; the first row, Join
     Game; witness: the joiner's own `Checking Steam lobby migration` without `I am also the host`; Ready), start (the
     host starts the game), turns, exit.
-  - Only the `gamesigns` oracle (the others compare the two machines' files); `--script sanity` plays on both sides,
-    the host saves.
+  - Oracles *(corrected 2026-12-15, ticket 5621; was: "Only the `gamesigns` oracle (the others compare the two
+    machines' files)")*: a side checks `gamesigns` itself; `statsdb`, `digest` and `savediff`, when asked for, are
+    prepared (SQLITE_LOGGING, `mp_turn_digest=1` through vpproxy.ini `server_cfg_extra`, each by hash) and collected on
+    each side for `tools/mp/pair/twomachine.py`, which compares the two fetched jobs (research/03 mp-oracles.md 3.3).
+    Until 5621 merges, main still runs gamesigns only (13.10). `--script sanity` plays on both sides, the host saves.
 - **`tools/mp/pair/lobbyname.py`**: the host's copy of `MPGameSetupScreen.lua` hosts the game under N (one statement
   after the line that reads the name box); the joiner's copy of `Lobby.lua` keeps only the rows named N before the list
   is sorted and drawn, and prints the count. The file is the highest-priority one of its name in the HI tools' search
@@ -1111,3 +1130,519 @@ tb2-551mpk). Job outputs in `C:/c5-64bit-work/5545/live2/<job>/` (not committed)
 - Both modpack copies on their own test file, by hash; tb2-551 back by hash; nothing of any Steam install or client
   touched. 0937 may now say the test copies are "not used for the D162 journeys" on oldpc as shown; the multiplayer
   half waits for J3.
+  *(2026-12-17, ticket 5683 [C]+[L]: the first J3, 5545-P1c, died on both machines before the menu with a stack overflow
+  that the harness frame cap and the Steam overlay cause together, not the product (`known-crash-causes.md` K81). Until
+  the harness fix lands, a J3 on Valve's steam_api runs with `C5_TIMING=1`, which reached the menu on oldpc.)*
+
+### 13.10 Round 3, offline preparation of P1: J3, a 10-turn run, J4 (impl-5545, account B, branch `task-5545-live3`, 2026-12-15 from 21:19 EST)
+
+Epic 5393's worker under lead-5393 (D419); MC line 2026-12-15 19:5x: J3 (laptop hosts `tb1-551mpk`, oldpc joins
+`tb2-551mpk`), then a 10-turn run, then J4; >= 6 GB free commit on oldpc, no OWNER PLAYS, MC-B's grant per job, nothing
+live before 5569's laptop GRANT END (about 04:00 EST 2026-12-16). This part is offline: no host, game or Steam touched.
+
+- **Checks on main 9af1991bb** `[C]`: `tools/mp/tests` + `server/evidence/5545/test_job5545.py` 180 passed. The
+  `--role host|join` path is unchanged since round 2 (13.8): the only later commit on the job's path, e24a0420a, changes
+  documents and the `source` strings of the dialog templates. The inputs `submit5545.sh` ships are present and by hash:
+  installer 0.1b8h1 `79552f28...1150`, VP's release DLL `68737006...`, Valve's `steam_api.dll` `b0fd893e...`, the
+  1914 x 1051 front-end references, the three front-end Lua assets. The harness natives were not built in the worktree,
+  and the main checkout's `bin` (2026-12-02) is older than `bg_helper32.cpp` (824d20a7a, 2026-12-12): stale. Built in the
+  worktree on lead-5393's yes (quietlock `--light`, below normal, one core; 1 min).
+- **Product (lead-5393 on MC-B's word, 2026-12-15):** J3 and the 10-turn run use **0.1b8h2** for VP 5.5.1, the newest
+  released hotfix (2026-12-13), SHA-256 `d26b68242ef13bd28bb9147e5954c20acb6b916139a2b2e3586c0742b59833f4` (= the
+  release's `SHA256SUMS.txt`). J2 (13.8) ran 0.1b8h1; `submit5545.sh` takes `PRODUCT=0.1b8h1|0.1b8h2` (default h2).
+- **Finding: main's run_pair drops oracles on a split role without a word** `[C, tools/mp/pair/flow.py preflight at
+  9af1991bb]`. With `--role host|join`, `--oracles all` (and no `--oracles`) becomes `gamesigns` alone (`spec` mapped to
+  `SPLIT_ORACLES`), while a NAMED cross-machine oracle (`statsdb`, `digest`, `savediff`) is refused with exit 2 before any
+  change. *Corrects the brief's reading "run_pair refuses --oracles all on a split role".* Ticket 5621 changes the
+  mapping (lead-5393 #44425: a split role prepares SQLITE_LOGGING and `mp_turn_digest=1` by hash and collects for them).
+- **The 10-turn form** `[C, unit tests 2026-12-15]`: `submit5545.sh mp10-host|mp10-join` = `--turns 10 --script sanity
+  --oracles $ORACLES` on both sides, `--expect-min 35`, ORACLES by default **`gamesigns,statsdb,savediff`, without
+  digest** (lead-5393, 2026-12-15 21:5x): 0.1b8h2 is cut from 5f60e939a, which lacks 5431's turn digest (e97d06e44), so
+  its server never writes `mp-digest.tsv` and 5621's verdict would fail that case (exit 42); the digest's live leg is
+  5431/5432's on a build that has it. The list goes to run_pair as given, never `all` (tools/mp/oracles' `all` is the
+  one-machine default set: gamesigns, statsdb, digest, no savediff). *Replaced the same evening: "`all`, expanded by
+  job5545 to gamesigns,statsdb,digest".* On main a named cross-machine oracle makes run_pair refuse (exit 2) instead of
+  running gamesigns alone. `submit5545.sh` refuses the form unless the commit the job ships holds
+  `tools/mp/pair/twomachine.py` (5621); the 10-turn pair runs from a local, never-pushed branch `run-5545-5621` =
+  task-5545-live3 plus 5621's READY head dcc02c61f (lead-5393's rule). After run_pair the job records `collected` (path, bytes, SHA-256)
+  of what 5621's verdict reads from its side: `stats.db` (user cache or the server run folder's `cache/`), the run
+  folder's `mp-digest.tsv` (when digest is named) and `server.log`, and the turn-start autosaves `AutoSave_*` (not
+  `AutoSave_Post_*` or `AutoSave_Resync*`, as savediff and twomachine.py read them) under
+  `pair/moved/<copy>/Saves_multi|ModdedSaves_multi/`; run_pair 0 with one of them missing gives **exit 9**. Files over
+  `tb.py fetch`'s 5 MB default are listed with a `--max-mb` hint (fetch both jobs with `--max-mb 64`, then
+  `python -I tools/mp/pair/twomachine.py --host-job <host job> --join-job <join job> --out <dir> --oracles
+  gamesigns,statsdb,savediff` from 5621's head).
+- **`submit5545.sh` also** `[C]`: every submit carries `--grant` and `--by` (BY or TB_BY); the steps that start no game
+  (j0, hashlist, convert, back, memprobe, autosaves-back, restore-ij) go as `--no-game` (before: only j0), so they never
+  count against the laptop's `max_game_jobs` = 1; new steps `memprobe`, `autosaves-back` (FROM_JOB) and `restore-ij`
+  (13.8's `instance.json` remedy: run_pair also writes set-dll's history into `instance.json`, flow.py install step, so
+  after an MP side `back` can report it not byte-identical exactly as after the journey `[I]`); `DRY=1` prints the
+  commands (the tests use it).
+- **`memprobe.py`, the probe quiet-testbed.md 44 asked for** `[C; L on the workstation only]`: GetPerformanceInfo (commit
+  total, limit and peak, kernel paged and nonpaged pool, system cache, handles), `outside_private_gb` (commit total less
+  the summed private bytes, with the count of unread processes), the 12 largest kernel pool tags by paged and nonpaged
+  bytes (NtQuerySystemInformation class 22, the tag's four characters only), `rtss_running`, and `--floor GB` (exit 4
+  under it). One read-only run on the workstation (2026-12-15 21:27 EST, Python 64-bit, no admin) read every field: 3,085
+  pool tags, 0 processes unread; it has not run on oldpc's Python 3.8 yet (P1's first job).
+- **Wall-time estimate per side** `[I, from 12.4's job 3 (494 s for a one-turn pair, workstation), 13.6-13.8 (oldpc: launch
+  7 s, mod activation 82 s, product install about 1 min), 12.5's 2 s sanity chunks]`: J3 15-25 min (`--expect-min 20`,
+  timeout 5400); the 10-turn run 25-40 min (tiny map, early turns; `--expect-min 35`); memprobe, hashlist, convert,
+  back, autosaves-back 1-5 min each (laptop uploads 2-5 min through ProxyJump oldpc). P1 whole: about 2.5 h with the
+  host-first ordering and the backs, if nothing waits on oldpc's commit.
+
+### 13.11 Round 3, grant 5545-P1a: the claim refusal on both testbeds, and the backs (impl-5545, branch `task-5545-live4`, 2026-12-16 02:43-03:09 EST)
+
+MC-B's TB_GRANT 5545-P1a (#44671 on 0136): laptop prep, J3, the backs on both machines; not the 10-turn pair. Every job
+ran from `02fbfe9b0` (task-5545-live3's head). Product 0.1b8h2 (`d26b6824...33f4`), VP's release DLL `68737006...`.
+
+| job | machine | step | time (EST) | result |
+|---|---|---|---|---|
+| 20261216-024328-b226 | laptop | L1 hashlist tb1-551mpk | 02:43-02:47 | rc 0, 16,065 files, identical to round 2's last list 20261213-205837-a0d7; the restore reference |
+| 20261216-024735-f377 | laptop | L2 convert tb1-551mpk | 02:47-02:50 | rc 0 (set-steam valve 0, verify 0) |
+| 20261216-025043-38ad | oldpc | O4 memprobe | 02:51 | rc 0: free commit 6.36 GB (floor 6), commit 11.93 of 18.29 GB, kernel paged 2.47 / nonpaged 0.83 GB, 5.07 GB outside process private bytes, RTSS not running |
+| 20261216-025043-e75a | laptop | L3 mp-host (Game-ab691a) | 02:50-02:54 | **exit 3 at run_pair's claim step, 2 s in; no game started** |
+| 20261216-025450-6fde | oldpc | O5 mp-join | 02:54-02:55 | **exit 3, the same refusal** |
+| 20261216-025648-e65c / -025650-8f3a | oldpc / laptop | back | 02:57-03:00 | rc 0; `instance.json` byte-identical on both, so no restore-ij |
+| 20261216-030145-1c3d / -9785 | oldpc / laptop | autosaves-back | 03:02-03:04 | rc 0, 0 autosaves removed, verify 0 |
+| 20261216-030516-9b43 / -2002 | oldpc / laptop | hashlist | 03:05-03:08 | rc 0 |
+
+- **Finding: run_pair's split role cannot claim a copy inside a testbed job** `[L both machines, C tools/harness/pool.py
+  resolve, tools/queue/owners.py ticket_facts]`. run_pair claims with `--ticket` (`tools/mp/pair/harness.py` claim), and
+  `pool.resolve` refuses a ticket that is neither in the queue store nor a tracker file on git's `main`. A testbed job
+  has neither: on the laptop the store holds no 5545 ("not published") and there is no git (`FileNotFoundError`); on
+  oldpc there is no store at all and the job's `src` is no repository ("no branch main in ...\jobs\<id>\src"). The
+  refusal, as logged: `pool.py claim tb1-551mpk refused (rc 2): refused: unknown ticket: 5545 is neither on the queue
+  (not published) nor a tracker file on main (FileNotFoundError: [WinError 2] The system cannot find the file
+  specified)`. job0934's journey (J2, 13.8) claims without a ticket, so round 2 never met it; tonight was the first run of
+  `--role` on a testbed. Nothing was worked around in the window.
+- **Fix (route (a), lead-5393 and MC-B, offline on `task-5545-live4`)** `[C, unit tests; not yet live]`: `job5545.py`'s
+  mp side claims the copy itself first, without a ticket, under run_pair's own `--owner mp-<ticket>-job`, with the job's
+  pool folder and instance roots (as job0934's journey); flow.claim then finds it "held already by mp-5545-job (kept)"
+  and skips pool's ticket check. The job releases the claim after run_pair only when `pair.json` was read, its
+  `to_restore` is empty and `cli.py status` says no game runs; otherwise it keeps it (as run_pair keeps its own).
+  `job5545.json` `claim` records owner, `ticket: null`, why, pool's LOUD line (a box on a ticketless claim goes to the
+  MC's desk) and `released` or `kept`. `tools/harness/pool.py` and `tools/mp/` are unchanged.
+- **The backs' hash lists are not fully equal** `[L]`: every install, Documents and `instance.json` file is equal to the
+  reference; only the harness's `run\` folder differs. tb2-551mpk against O2 (20261215-214544-0a16): `run\harness.log`
+  added, `run\steam-api-history.jsonl` and `run\verify-cache.json` changed; tb1-551mpk against L1: the same three added.
+  They are provision.py's and cli.py's own records (set-steam history, the verify cache, the refused run_pair's
+  preflight `cli.py status`/`leftovers` log), the class round 2 left too (13.9: "J0 but two run\ files"); the changed
+  pair on tb2 has no pre-copy, so it cannot be put back by hash. Reported to lead-5393 for a ruling, not removed. lead-5393's ruling (2026-12-16 03:2x): not put back, the copies themselves are restored; MC-B confirms or overrules against the grant's `cmp_hashlists equal` term. From the next grant `server/evidence/5545/runfiles.py` (`submit5545.sh runfiles-save` before the first job, `runfiles-restore FROM=<fetched save job>` after autosaves-back, before the final hash list) saves these three files by SHA-256 into the job's out and puts them back by hash (an added one removed, a changed one rewritten; only these three names) `[C, unit tests]`.
+- **Times** `[L]`: a laptop submit returns its `submitted` line in about 5 s but the command ends about 2 min later; a
+  no-game job on either machine took 1-4 min; L3's upload of the installer to the laptop 21.1 MB.
+
+### 13.12 Round 3, grant 5545-P1b: both machines under the game floor before any change (impl-5545, branch `task-5545-live5`, 2026-12-16 06:32-06:38 EST)
+
+MC-B's TB_GRANT 5545-P1b (#44834 on 0136; request #44832): runfiles-save, GRANT START hash lists (the new restore
+reference), convert both, J3, the 10-turn pair (skipped if J3 failed or could not start by 08:45), fetch and the
+two-machine verdict, the backs; laptop memprobes added before L3 and L4 because 5632's laptop probe at 06:25 read 5.99 GB.
+Term 3: a probe under the 6 GB floor skips the game step, no override. Every job from `f8943cdbb`.
+
+| job | machine | step | time (EST) | result |
+|---|---|---|---|---|
+| 20261216-063211-b485 | oldpc | memprobe (before its first job: RTSS and floor) | 06:33 | **exit 4: free commit 5.74 GB**, RTSS not running |
+| 20261216-063211-afae | laptop | runfiles-save tb1-551mpk | 06:34 | rc 0 (read only; three run\ records saved in the job out) |
+| 20261216-063449-5df1 | laptop | memprobe (Lm1) | 06:36 | **exit 4: free commit 5.93 GB**, RTSS not running |
+
+- **Result** `[L]`: J3 and the 10-turn pair were not run; nothing else was started (no hash list, no convert, no back),
+  because neither machine could start a game and every later step would only have changed the copies to put them back.
+  No job wrote into an instance (memprobe reads processes; runfiles-save reads three files and writes into its job out
+  only), so `tb1-551mpk` and `tb2-551mpk` stay as at P1a's GRANT END (13.11; lists `20261216-030516-2002` and `-9b43`,
+  both on their own `steam_api.dll`). GRANT END #44838, accepted by MC-B. The numbers, the pool tags and the reading
+  that oldpc's file-walking jobs grow its kernel paged pool `[I]` are in quiet-testbed.md 44.
+- **Lesson for the next grant** `[L]`: probe both machines FIRST, before any hash list or other file-walking job, and only
+  then take the GRANT START lists; the probe costs a minute and decides whether anything else is worth starting. MC-B
+  asked the MC (#44840) about a reboot of both machines and about mysqld (2.4 GB) on oldpc; a new grant follows freed
+  memory. J3 and the 10-turn pair stay open; the job order of 13.11's hand-over is unchanged, with the probes moved first.
+
+### 13.13 Round 3, grant 5545-P1c: J3 ran, both EXEs crashed before the main menu (impl-5545, branch `task-5545-live6`, 2026-12-17 04:00-05:10 EST)
+
+MC-B's TB_GRANT 5545-P1c (#45426 on 0136, request #45423; order change #45476: 5638-O1 lapsed, so P1c started at
+04:00 without waiting for it). The job order of 13.12's lesson: memprobes on both machines first, runfiles-save, GRANT
+START hash lists, convert, J3, the 10-turn pair, fetch and verdict, the backs. Every job from `7af9cb806`. Job outputs
+fetched to `C:/c5-64bit-work/5545/live6/<job>/` on the workstation (not committed); the small evidence files are in
+`server/evidence/5545/p1c/` (both sides' `exe-crash.txt`, `run_pair.log`, `pair.json`, `Lua.log`, and `vpproxy.log`
+from 0 s to the exe-crash LOUD line).
+
+| job | machine | step | time (EST) | result |
+|---|---|---|---|---|
+| 20261217-040047-ecde / -4866 | oldpc / laptop | memprobe (step 0) | 04:01-04:02 | rc 0: free commit **24.49 GB** (oldpc, F: page file since 12-16) / **6.46 GB** (laptop), RTSS not running |
+| 20261217-040315-77df / -39ef | oldpc / laptop | runfiles-save | 04:04-04:05 | rc 0, fetched, hashes equal after the fetch |
+| 20261217-040620-cf35 / -be8a | oldpc / laptop | hashlist (GRANT END reference) | 04:08-04:09 | rc 0; against the hand-over references (13.12): 16068 files, nothing added, removed or changed |
+| 20261217-041038-a326 / -59e7 | oldpc / laptop | convert (Valve's `b0fd893e...`) | 04:12-04:13 | rc 0 |
+| 20261217-041329-f1e4 / -1991 | oldpc / laptop | memprobe before J3 | 04:14-04:15 | rc 0: 24.37 GB / **6.08 GB** (the laptop lost 0.38 GB in 13 min of file-walking jobs, kernel paged 3.32 to 3.68 GB) |
+| 20261217-041541-f7f9 | laptop | L3 mp-host, `Game-6dacd6` | 04:17-04:25 | **exit 8** |
+| 20261217-041739-966a | oldpc | O5 mp-join, same game | 04:18-04:26 | **exit 8** |
+
+- **J3 symptom** `[L]`, cause not known: both sides laid 0.1b8h2 by its installer (VP's release DLL `68737006...`), and
+  the launch passed its start-up watch (11.7 s laptop, 8.4 s oldpc). Both `Lua.log` end at the DLL's `POSTPROCESS` line
+  about 13 s after launch; run_pair's menus step waits for the main menu's line in `Lua.log` (limit 900 s), and it never
+  came. The proxy log is quiet from about 27 s (oldpc) or 37 s (laptop), the farm guard's swaps, until the exe-crash LOUD line. At 296.1 s (oldpc,
+  04:24:12) and 306.6 s (laptop, 04:23:25) after the proxy's start the EXE died: the proxy's `exe-crash.txt` on both sides records
+  **0xC00000FD EXCEPTION_STACK_OVERFLOW** at KernelBase on the proxy's boot thread (the EXE's main thread;
+  crashes-huge-load.md); the process exit code was 0xC0000005 (the filter ran on the overflowed stack). On oldpc the
+  256 stack slots read hold one EXE return chain repeating every 0x80 bytes: deep recursion inside the EXE itself
+  `[C, exe-crash.txt]`. The patch's D118 popup came up (vp64helper.exe, "Vox Populi 64-bit patch: error report", buttons
+  Open folder and Close); run_pair's dialog watch saw it, and the teardown found "a process of the copy still alive 90 s
+  after its game ended" (cli.py leftovers exit 7: the helper and a conhost.exe child), so run_pair put nothing back and
+  kept its claims (12 items on the laptop, 11 on oldpc). This was the first launch ever of the `*-551mpk` copies under
+  the patch; J1 and J2 (tb2-551, mods form, 12-13, 13.6 and 13.8) reached the front end on Valve's file with the overlay
+  loaded. Root cause: ticket 5683 (D185); the server's reports `VP64/reports/20261217-042417` (oldpc) and
+  `-042329` (laptop) were copied off the copies before the close (`server/evidence/5545/copyreport.py`).
+- **The 10-turn pair was skipped** (J3 failed). No retry in this grant.
+- **Getting a kept pair back** `[L]` (each job one at a time, on MC-B's word #45521 and #45541): (i) `cli.py -i <copy>
+  leftovers --json` (read only) named the helper and the conhost; (ii) the dialog watch's marker (`dialogwatch.py marker
+  --instance <copy>`, read only) gave the box's text word for word; (iii) `copyreport.py` copied the report folder;
+  (iv) the claim's owner closed the popup with `cli.py -i <copy> dismiss --button Close --patch-popup --requested-by ...`
+  (ticket 0479; outcome closed on both); (v) leftovers again: empty on both (the conhost ended with the helper);
+  (vi) `run_pair.py --restore <the J3 job's out\pair> --owner mp-5545-job` rc 0 on both: the edited front-end and mod
+  files copied back by hash, the installer removed (exit 0), `set-dll --previous` (DLL `5b131612...`), the settings files
+  by hash, the new report moved out, `verify --quick` rc 0. These raw jobs need the kept job's own pool and the
+  instance roots in their environment (`--env C5_POOL_DIR=<root>\jobs\<J3 job>\work\pool --env C5_POOL_OWNER=mp-5545-job
+  --env C5_INSTANCES_ROOTS=<root>\instances` and the two other instance-root keys), because the claim lives in that
+  job's pool (as job0934's recover phase does). Then step g: `back` (instance.json differed from step b on both, as in
+  13.8), `restore-ij` (the `gbe-off\instance.json.pre` back, equal to step b's hash), autosaves-back (0 removed),
+  runfiles-restore (all three ok), hashlist.
+- **End state** `[L]`: cmp_hashlists against step b: oldpc 16068 to 16135 files, **added 67, removed 0, changed 0**;
+  laptop 16068 to 16132, **added 64, removed 0, changed 0**. Added are only the records of the copies' first launch:
+  `Logs\` (game logs and `Logs\VP64` run folders), `cache\` (5 Civ5 databases, 17 localization databases), the three
+  `install\*.lnk`, `install\crashlogs\instruments.log`, and `run\` harness records (audio.log, shim.log,
+  harness_state.json, dialogwatch.log, `dll-original\`, `evidence\` with the dialog picture and dismiss record,
+  `crash\` with crash.collect's minidumps and WER reports, and `dialog_open.json`, which dialogwatch archives at the
+  copy's next launch). They stay, for 5683 and until MC-B rules. GRANT END #45560 (0136) / #45561 (5545).
+- **For the next try** `[I]`: J3 waits on 5683. A second run would show whether the crash comes at about 300 s whatever
+  the step (a timer) or only in the modpack front end; a smoke of one `*-551mpk` copy to the main menu alone (no network
+  game) would separate the copy's front end from the MP flow.
+  *(Superseded 2026-12-17: the cause is the harness's frame cap beside the Steam overlay, K81, fixed by 5687 on main
+  `5d0e19603`; J3 runs again with the cap on under 5545-P1d, 13.14.)*
+
+### 13.14 Round 3, grant 5545-P1d: J3 again with 5687's frame cap fix (impl-5545, branch `task-5545-live7`, 2026-12-17 from 10:21 EST)
+
+**Offline part** (2026-12-17 10:21-10:4x EST) `[C, unit tests]`:
+
+- Branch `task-5545-live7` = `task-5545-live6` + origin/main (5684, 5690, 5687 and 5683's `gbeoff.py`). Tests
+  `tools/mp/tests` + `server/evidence/5545`: 253 passed on the merge, 257 with this round's code.
+- **After 5690, run_pair presses nothing after a crash**: it keeps its claims, records `instances.<copy>.popup` and
+  `.alive` in pair.json, prints the popup and the CLOSE BY HAND and THEN `--restore` commands, and exits with the crash's
+  own code (8 in P1c) or 12 when only the restore failed. `job5545.py --phase mp` passes run_pair's exit on as before; its
+  job-local claim (13.11's fix (a)) is now kept also when pair.json's `claims_kept` is not empty or an instance holds a
+  popup or a living process (`pair_report.held`), not only when `to_restore` is not empty or cli.py sees a game: with the
+  helper alone alive cli.py sees no game, and the job would otherwise have released the claim that the CLOSE BY HAND
+  command needs.
+- **restore-ij and the empty gbe-off** (5683-O1 and 5687-O1 had to run 5683's `gbeoff-move` first): `restore_file.py
+  --drop-pre` removes the copy's `gbe-off` folder after both `.pre` copies are dropped when it is empty, never when
+  anything is left in it (then `restore_file.json` `gbe_off.left` names the entries); 3 tests.
+- Natives: 5687's GAP set (MC #45765), copied, never linked, from `C:/c5-64bit-work/5687/natives-bin`, SHA-256:
+  `focus_guard.dll` c188b7e1d0ac032a871d65f8667c627ffe98d2c90941db7ded83047872caf088, `bg_helper32.exe`
+  0b10bd4cfbd5496b2a2ddf0b6525e7ebb78904a873fb27b27e5103467eecac4b, `probe_first.dll`
+  27cc8927e5761e558f2503c1981cab59a924b5e7ebc25c078e970bb83945f8a9, `probe_static.dll`
+  db83b3fb14eb88d8fb33ace3e21ca2140a1c32489a1d1177b4361e9ce754ef6d, `stand_in.exe`
+  a417c803e2f892749308981e992ec4cb63b8be7179ba81dcd5949c5e0c751643, `stand_in_static.exe`
+  b6e6bb2fbb3c6d4c5bf51d7d1c9a6086b7cf06e2a5114d87cf23a280ef75771b.
+- Uploads checked by SHA-256 on the workstation: installer 0.1b8h2 `d26b6824...33f4`, VP 5.5.1 release DLL
+  `68737006f15cc86f8a5f322f6ca0bbee999162a87837379d2d60d59228645d62`, Valve's `steam_api.dll` `b0fd893e...f1d10f`.
+- Step b references: laptop `tb1-551mpk` = P1c's GRANT END list `20261217-050712-a731` (16132 files, local copy's
+  `job0934.json` SHA-256 ed513b8b...857f); oldpc `tb2-551mpk` = 5687-O1's END list `20261217-095324-d32b` (16241 files,
+  9011d992...6359).
+
+**Live part** (MC-B's TB_GRANT 5545-P1d #45968; GRANT START #45970 (0136) / #45971 (5545) 10:33 EST, both tb.py
+queues empty, no foreign load):
+
+| job | machine | step | time (EST) | result |
+|---|---|---|---|---|
+| 20261217-103339-dd83 | oldpc | memprobe (step 0) | 10:34 | rc 0: free commit 22.92 GB (limit 34.29), RTSS not running |
+| 20261217-103339-0bdf | laptop | memprobe (step 0) | 10:36 | **exit 4: free commit 5.95 GB** (12.31 of 18.25 GB, page file off), kernel paged 3.95 GB, RTSS not running |
+
+- **Stopped at step 0** `[L]` under the grant's floor term (6 GB, never lowered, no override): nothing else was submitted,
+  neither copy was read or written, nothing to restore. GRANT END #45987 (0136) / #45988 (5545) 10:40. The probes'
+  JSON is in `server/evidence/5545/p1d/`; the readings and the laptop's drift are in `quiet-testbed.md` 44.
+- **State of the copies**: as at their last END lists (laptop `tb1-551mpk` = `20261217-050712-a731`, oldpc
+  `tb2-551mpk` = `20261217-095324-d32b`), both on their own `steam_api.dll`.
+- **Open**: J3 with 5687's natives, the 10-turn pair, the verdict; the job order above is unchanged. The laptop needs
+  free commit at or above 6 GB at the grant's start (its page file back on, the owner's reboot, MC #45417). MC-B
+  accepted the GRANT END; the MC put the laptop reboot to the owner as 5545's blocker (#45991); MC-B grants P1d again
+  after it (lead-5393, 2026-12-17 10:4x). Compared with P1c the laptop lost 0.51 GB of free commit in 6.5 h (6.46 to
+  5.95 GB) while its kernel paged pool grew 0.63 GB (3.32 to 3.95 GB).
+
+**P1d again, eighth start** (impl-5545, branch `task-5545-live8`, 2026-12-17 from 18:31 EST). The owner rebooted the
+laptop at 12:22 with its 16 GB page file on (26.3 GB free commit, MC #46050); the workstation's blue screen at 11:39
+ended the seventh start's session. Offline part `[C, unit tests]`, 18:31-18:5x EST:
+
+- Branch `task-5545-live8` = `task-5545-live7` @`538d76f9f` + origin/main `f780d4f78` (clean merge). Tests `tools/mp/tests`
+  + `server/evidence/5545`: 257 passed (as the seventh). Pushed with `git push origin <branch>`, never `-u` (MC #46056:
+  `-u` writes the shared `.git/config`, which the 11:39 crash left all NUL bytes).
+- Natives: the same 5687 GAP set, copied from `C:/c5-64bit-work/5687/natives-bin`; all six SHA-256 equal to the seventh's
+  list above. 5695 (the guard's relay naming, merged `55d4501f6`) changes only a log line and is not shipped here.
+- Uploads equal by SHA-256 to the list above (installer `d26b6824...`, VP DLL `68737006...`, Valve `b0fd893e...`); the
+  three front-end assets as before. Every shipped module imports (`job5545`, `runfiles`, `memprobe`, `job0934`,
+  `run_pair`, `gbeoff`, `twomachine`); DRY submits of every step print the expected commands.
+- Trap `[L]`: `submit5683.sh` has no `DRY` mode. A `DRY=1 GRANT=DRYRUN` call of its `gbeoff-list` went to tb.py for real
+  and was refused only because `DRYRUN` is no grant id; nothing ran. Check such steps by reading the script instead.
+- Step b's references are unchanged since the seventh start: neither copy was touched by P1d's step-0 stop, and
+  5622-F1 (account A, 13:04-19:20) ran on the `tb1-551` copies, not on `*-551mpk`. The laptop's only job on
+  `tb1-551mpk` after `a731` is 5683's `crashcopy` (05:20), which reads `run\crash` into its own out and writes nothing
+  on the copy (`copycrash.py`) `[C]`.
+
+Live part of the eighth start (MC-B's TB_GRANT 5545-P1d #46280 (0136) / #46281 (5545), 18:36 EST: oldpc at once,
+steps 0 to c on oldpc alone allowed, the laptop after 5622-F1's laptop GRANT END). GRANT START oldpc #46282 / #46283
+18:37 EST (hard end 21:37). Every job from `377f8c6ed` or later on `task-5545-live8`; outputs fetched to
+`C:/c5-64bit-work/5545/live8/<job>/` (not committed).
+
+| job | machine | step | time (EST) | result |
+|---|---|---|---|---|
+| 20261217-183656-8409 | oldpc | 0 memprobe | 18:37 | rc 0: free commit **23.45 GB** (limit 34.29), kernel paged 3.38 GB, RTSS not running |
+| 20261217-183846-6d3d | oldpc | a runfiles-save `tb2-551mpk` | 18:39 | rc 0, fetched, the three hashes equal after the fetch |
+| 20261217-184005-3938 | oldpc | b hashlist | 18:41 | rc 0; against `d32b`: 16241 files, added 0, removed 0, changed 0 |
+| 20261217-184222-b209 | oldpc | b2 gbeoff-list | 18:43 | `gbe-off` present and empty |
+| 20261217-184323-1903 | oldpc | b2 gbeoff-move `EMPTY_OK=1` | 18:44 | rc 0, moved whole into the job's out (nothing deleted) |
+| 20261217-184424-f619 | oldpc | c convert (Valve's `b0fd893e...`) | 18:45 | rc 0 |
+| 20261217-190446-43f0 | laptop | 0 memprobe (GRANT START laptop #46296 / #46297 19:05, after 5622-F1's END 19:03) | 19:07 | rc 0: free commit **22.53 GB** (limit 31.83, page file back), kernel paged 3.57 GB, RTSS not running |
+| 20261217-190747-6d8e | laptop | a runfiles-save `tb1-551mpk` | 19:09 | rc 0, fetched, hashes equal |
+| 20261217-190952-147b | laptop | b hashlist | 19:12 | rc 0; against `a731`: 16132 files, added 0, removed 0, **changed 1: `run\verify-cache.json`** (a harness run record, the class of 13.11; not from 5683's crashcopy, which writes nothing on the copy; which job rewrote it is not known `[I]`) |
+| 20261217-191403-e002 / -191604-ecc0 | laptop | b2 gbeoff-list / gbeoff-move `EMPTY_OK=1` | 19:15 / 19:17 | `gbe-off` present and empty; moved whole into the job's out |
+| 20261217-191818-3c26 | laptop | c convert | 19:20 | rc 0 |
+| 20261217-192035-9446 / -b4a2 | laptop / oldpc | d memprobes before J3 | 19:22 / 19:21 | rc 0: 21.75 GB (paged 4.15) / 22.86 GB (paged 3.81), RTSS not running |
+| 20261217-192312-ba02 | laptop | d L3 mp-host, `Game-96ae6c` | 19:23-19:44 | **exit 10 (the game did not start)**: main menu after 79 s, host lobby, "1 joined after 56 s", then no active turn on both within 900 s; everything put back |
+| 20261217-192454-8647 | oldpc | d O5 mp-join, same game | 19:25-19:30 | **exit 7 (join failed)**: "tb2-551mpk in the host's staging room: not within 120 s"; everything put back (verify --quick rc 0; to_restore, claims_kept, held empty) |
+
+- **The frame cap fix holds live** `[L]` (5687, K81): with the cap on and Valve's file beside the signed-in client,
+  oldpc's EXE passed the start-up watch (8.1 s) and reached the main menu after 55 s; no stack overflow, no popup.
+- **The first J3 failed at the joiner's lobby clicks** `[L]`: MULTIPLAYER, STANDARD, INTERNET and Refresh worked
+  (two `RequestLobbies` in `net_connection_debug.log`); at the second Refresh the lobby filter kept the host's game
+  (`Lua.log`: `vp64 run_pair: listing Game-96ae6c 1 of 1`, then `1 of 2`, the list counting another lobby). run_pair
+  then clicked the first row at client px (702, 372) and its Join Game at (1322, 372) (controls.py, 0915's one-machine
+  calibration), and for the 120 s of the join wait neither `Lua.log` nor `net_connection_debug.log` had one more line:
+  no join attempt reached the network layer. The failure picture (`cli.py shot` of the cloaked window) is all black,
+  so it does not show where the clicks landed. This was the first run of the joiner's row and Join clicks on a real
+  Steam INTERNET list; the offsets were calibrated on one machine (0915, section 9's control table) `[I]`.
+- **Withdrawn 2026-12-18 (ninth start, below): the peer described here was most likely not oldpc.** The 2026-12-17 text:
+  But the Join click did land `[L]` (corrected 2026-12-17 19:4x from the host's log; the line above first read "no
+  join attempt reached the network layer", which holds for the joiner's own log only). The host's
+  `net_connection_debug.log` has, about 55 s after its lobby was up: a Steam P2P session request from the oldpc
+  account, `Connection request received from`, `Connection response sent to`; 39 s later `Connection closed with`;
+  then `P2P Connection Failed ... Timeout`. run_pair's host counted the request as "1 joined after 56 s", pressed on to
+  the start and waited 900 s for an active turn on both (exit 10). A second connection request from the same account
+  reached the host about 2 min after the joiner's game had been stopped (run_pair: "no process left"); not explained,
+  `[I]` a late delivery by Steam's relay. The joiner's own `net_connection_debug.log` never got the line
+  `Checking Steam lobby migration` within its 120 s wait. These logs name both Steam accounts' persona names and ids:
+  they stay in the fetched jobs, never in evidence, research or posts.
+
+The diagnostic retry (lead-5393 #46325: one more pair, the joiner visible on oldpc, pictures at each lobby step;
+`JOIN_VISIBLE=1` of `submit5545.sh`, commit `152398949`, 3 tests):
+
+| job | machine | step | time (EST) | result |
+|---|---|---|---|---|
+| 20261217-194901-0135 / 20261217-194900-adc6 | laptop / oldpc | memprobes | 19:50 | 21.65 / 22.57 GB, RTSS not running |
+| 20261217-195153-145a | laptop | L3 mp-host, `Game-35a628` | 19:53-19:56 | **exit 6**: "INTERNET on tb1-551mpk did not apply the multiplayer defaults with WORLDSIZE_TINY"; main menu after 78 s, then MULTIPLAYER, STANDARD, INTERNET left no line in `Lua.log`; everything put back |
+| 20261217-195336-6a31 | oldpc | O5 mp-join, visible, same game | 19:54-20:27 | **exit 7**: main menu after 55 s; the game never listed (74 refreshes in 1819 s); everything put back |
+| 20261217-195718-77da | laptop | memprobe | 19:58 | 21.75 GB |
+| 20261217-195924-af0b | laptop | L3 mp-host again, same game (the joiner was still refreshing) | 20:01-20:04 | **exit 6**, the same step and the same empty `Lua.log`; everything put back |
+
+- **The laptop's front-end clicks stopped working** `[L]` between the first attempt (19:26: MULTIPLAYER to the host
+  lobby worked) and 19:55: twice in a row the three clicks after the main menu left no trace. Cause not known `[I]`
+  (the clicks returned rc 0; the cloaked window's failure picture is black). No further submit (one retry only).
+- **The visible mode works** `[L]`: the joiner's failure picture (Visual Checks feed, issue 5545, oldpc 20:26, pulled
+  to the workstation's store) shows the INTERNET GAMES screen with an empty list and the Refresh button under the
+  pointer with its tooltip. No row was ever drawn, so the retry does not show where the row and Join clicks land;
+  `join_views` stayed empty (they start once the game is listed).
+
+Step g, laptop `tb1-551mpk`:
+
+| job | step | time (EST) | result |
+|---|---|---|---|
+| 20261217-200606-f541 | back | 20:09 | rc 0; `instance.json` not byte-identical (set-dll's history, `2ab479db...`), `gbe-off\instance.json.pre` = step b's `9563135f...` |
+| 20261217-201036-b868 | restore-ij (`WANT` step b, `HAVE` now) | 20:12 | rc 0; the empty `gbe-off` removed (R2 of the seventh start, live) |
+| 20261217-201227-4146 | autosaves-back `FROM_JOB=...190952-147b` | 20:15 | rc 0, 0 removed, verify 0 |
+| 20261217-201531-876d | runfiles-restore `FROM=` step a `6d8e` | 20:17 | rc 0, the three run records ok |
+| 20261217-201751-86c3 | hashlist | 20:20 | rc 0 |
+
+- **End state, laptop** `[L]`: against step b 16132 to 16193 files, **added 62, removed 1, changed 17**, all records of
+  the three launches: `Logs\` (game logs, `Logs\VP64\old\` run folders), `cache\` databases, two new `ModUserData\*.db`
+  (written by the front end's mods at the main menu), the three `install\*.lnk`, `install\crashlogs\instruments.log`,
+  and `run\` harness records (`audio.log`, `shim.log`, `harness_state.json`, `dialogwatch.log`); `run\dialog_open.json`
+  (P1c's stale marker) is gone, archived by dialogwatch to `run\evidence\dialog_stale_20261217_192457.json`. No game,
+  DLL, mod or settings file differs from step b.
+
+Step g, oldpc `tb2-551mpk`: back `20261217-202815-24c4` (instance.json not byte-identical, `3de56d78...`; `.pre` =
+step b's `77936dbd...`), restore-ij (the empty `gbe-off` removed), autosaves-back `FROM_JOB=...184005-3938` (0 removed),
+runfiles-restore `FROM=` step a `6d3d` (three ok), hashlist `20261217-203553-ebe7`, all rc 0, 20:28-20:38.
+
+- **End state, oldpc** `[L]`: against step b 16241 to 16278 files, **added 37 (all under `Logs\`), removed 0, changed
+  20** (game logs, `cache\` databases, the three `install\*.lnk`, `install\crashlogs\instruments.log`, `run\` harness
+  records). No game, DLL, mod or settings file differs. Both copies are on their own `steam_api.dll` again. GRANT END
+  #46396 (0136) / #46397 (5545) 20:39. Small evidence (run_pair logs without the polling lines, memprobes, both
+  cmp_hashlists outputs) in `server/evidence/5545/p1d/eighth/`; full jobs in `C:/c5-64bit-work/5545/live8/`.
+
+**Result of P1d** (2026-12-17): J3 FAILED; the 10-turn pair and the verdict were not run. No new grant tonight (MC-B,
+relayed by lead-5393 20:5x: the testbeds go to the MT AI series).
+
+**Next step** (lead-5393 20:5x, on MC-B's order; all `[I]` until measured):
+
+- **(A) Why the P2P link closed.** *(2026-12-18: the premise is withdrawn, see the ninth start below.)* The host's times in ba02's `net_connection_debug.log` (seconds since boot): lobby up
+  25480, P2P session request 25534, connection response sent 25535, closed 25574 (39 s), `P2P Connection Failed:
+  Timeout` 25633; a second request 25748, closed 23 s later. The joiner's log has nothing after its second
+  `RequestLobbies` (351883). **H1** `[I]`: Windows Defender Firewall blocks the copies' EXE paths inbound. Each new
+  copy raises the firewall alert at its first launch (quiet-testbed.md section 34's TRAP), and D397 has agents press
+  Cancel (keep blocked). So the joiner's request reaches the host, but the host's reply or the P2P session's return
+  path never reaches the joiner, and the host times out. 0934's same method passed only over loopback on one machine,
+  where the firewall does not apply. **H2** `[I]`: the joiner's logs are not flushed before the launcher's stop.
+  That would explain its empty log, not the close. **Read-only check for H1**, a light tb.py job per machine:
+  `netsh advfirewall firewall show rule name=all dir=in verbose`, filtered to the copies' install paths (`tb1-551mpk`,
+  `tb2-551mpk`; `tb1-551` for comparison), and `netsh advfirewall show allprofiles state`. Whether these need
+  elevation is `[I]`; a refusal is recorded. Changing any firewall rule ("Allow access") is the owner's decision (D397),
+  never an agent's. If H1 holds, the fix is a question for the owner through MC-B.
+  **Read 2026-12-17 20:44-20:46 EST** under MC-B's TB_GRANT 5545-FW (#46400; START #46401/#46402, END #46404/#46405), the
+  new `submit5545.sh fwread` step (`server/evidence/5545/fwread.py`, read only, 3 tests). Both jobs rc 0; neither
+  command needed elevation. Laptop `20261217-204355-5f46`: profiles **Domain ON, Private OFF, Public OFF**; 318 inbound
+  rules, 6 for copies, **none for `tb1-551mpk`** (the J3 host); `tb1-55` Block Private, `tb1` and `tb2` Allow Private
+  (UDP and TCP each). oldpc `20261217-204354-4613`: profiles **Domain, Private, Public all ON**; 1436 inbound rules, 18
+  for copies: **`tb2-551mpk` (the J3 joiner) Allow Private**, UDP and TCP; `tb2-551` and `tb1-551` Block Private;
+  `tb2-55` and `tb1-55` Allow Private; `tb2` and `tb1` Block Public and Allow Private. All enabled; every rule is named
+  for the game. Filtered rules in `server/evidence/5545/p1d/eighth/*-fwread-*.json`.
+  **H1 verdict** `[L]`: **no block rule for either MP copy**. The joiner's EXE is allowed inbound on Private, and the
+  host's EXE has no rule on a laptop whose firewall is off for Private and Public. Not read: which profile each
+  machine's active network is in (`netsh advfirewall show currentprofile` was not among the granted commands). If the
+  laptop's network were Domain, or oldpc's Public, a copy without a rule for that profile falls to the profile's
+  default inbound action `[I]`. So H1 is unlikely but not closed; the next read is the current profile on both machines.
+  **Current profile, read 20:56-20:58 EST** (5545-FW reopened, MC-B #46407; START #46410/#46411, END #46413/#46414;
+  `submit5545.sh fwprofile` = `fwread.py --profile`, read only, 1 test): laptop `20261217-205551-86d9`, oldpc
+  `20261217-205551-7807`, both rc 0. **The active profile is Private on both.** Laptop Private: State **OFF**. oldpc
+  Private: State ON, `BlockInbound,AllowOutbound`, inbound notification on. All profiles on both: `BlockInbound,
+  AllowOutbound`. **H1 closed** `[L]`: on the active profile the firewall filters neither copy's EXE (oldpc's
+  `tb2-551mpk` has Allow Private UDP and TCP; the laptop's Private profile is off).
+  That the laptop has no rule at all for `tb1-551mpk` also fits the laptop firewall being off where it is used
+  (no alert raised, so no Cancel ever made a rule) `[I]`, and weakens the firewall-alert candidate of (B) below.
+- **(B) The host's exit 6 in both retries** (read P1e's result below first: the same step failed there with INTERNET
+  greyed, because the game was not connected to Steam) (MULTIPLAYER, STANDARD, INTERNET left no `Lua.log` line on `tb1-551mpk`,
+  while ba02 passed the same steps at 19:26). Cause unknown `[I]`. Candidates: a box or Steam overlay notice still up
+  from ba02's lobby or P2P session; the main menu in another state; or, by section 34's TRAP, the firewall alert for
+  the copy's EXE path raised when ba02 first opened a listening socket (hosting), which outlives the game and sits over
+  the window. Next offline items: `HOST_VISIBLE=1` for the host, the same as `JOIN_VISIBLE`, with a picture after each
+  front-end click and the window record; and, for H2, the joiner's run_pair copies `net_connection_debug.log` and
+  `Lua.log` once BEFORE the stop as well as after it, so the two can be compared.
+  *Both done offline the same evening* `[C, unit tests]`: `HOST_VISIBLE=1` of `submit5545.sh` (uncloaked, unparked
+  window and `C5_MP_PRESS_SHOTS=1`: run_pair takes a picture and a window record after every click, pair.json
+  `press_views`; works on either side); and run_pair's `collect` now keeps the first collect's copies (before the
+  stop, at the failure) in `inst-<copy>/logs/first-collect/` when it collects again after the stop. Tests tools/mp +
+  5545: 264 passed.
+- **(C) The next grant**: both machines, about 1 h 15. The firewall read jobs (about 5 min each, light), memprobes, one
+  visible pair (L3 with `HOST_VISIBLE=1`, O5 with `JOIN_VISIBLE=1`, a new GAME), step g. If the firewall read shows block
+  rules for the copies, J3 waits for the owner's firewall decision rather than another pair. (The firewall rules were
+  read the same evening, above: no block rule for the MP copies, and the active profile is Private on both, so H1 is
+  closed. What is left for the next grant is the visible pair and step g, about 1 h.) Step b's references for
+  that grant are this grant's END lists: laptop `20261217-201751-86c3`, oldpc `20261217-203553-ebe7`.
+- **(D) A side whose other side already failed** (ticket 5714, 2026-12-17, `[C]` unit tests only): O5 `-195336-6a31` waited out its 30 min peer wait after both hosts had failed (31 min lost); now `python -I tools/mp/run_pair.py --stop <JOB> --tb-host <oldpc|laptop> --by <you> --why "<why>" [--rel pair]` writes STOP into the running job's run folder (job5545's `out/pair`), and the run ends at its next poll through its own teardown (launcher's stop after the autosave held still, everything back by hash, exit 13); runbook 3.20a, `tools/mp/README.md`. TRAP found on the way `[C]` (read, not run): the runner's `ctl status` takes `--job JOB` (`remote/runner.py` ctl parser; `tbclient.wait` passes it so), while `tools/testbed/live.py` `job_state` passes the job positionally, which the parser refuses, so `job_state` always returns None (its `ready` loop never sees a finished job); `--stop` uses `--job`. 2026-12-18 (GAP 5714, `[C]` unit tests): the stop also ends the waits of `--route lan` (5741: the host's peer wait, the joiner's list and staging room), within one poll; not polled are only the up to 30 s for the staging screen after the host's NetRegister (`wait_lan_room`) and the wait for the host's save to hold still. The testbed form has not been run on a testbed yet.
+
+**P1e, ninth start** (impl-5545, branch `task-5545-live9` from origin/main `bf1759e3c`, 2026-12-18 from 02:59 EST). Offline
+part, from the two fetched jobs of P1d's first pair (`20261217-192312-ba02` host, `20261217-192454-8647` joiner):
+
+- **Cause of J3's failed join** `[C]`: the joiner clicked beside the game. The list's first row is at 264 px on oldpc's
+  1914 x 1051 client, run_pair clicked row and Join at 372 px (section 12.2, correction of 2026-12-18). P1d's visible
+  picture of the empty list agrees `[L]`: its header line is at about 246 px and a row is 28 px high. That explains why
+  neither log of the joiner has a line after the list. The host's Ready had the same fault: on the laptop's 1530 x 835
+  UI it is at 207 px, not 380. Both are fixed in `tools/mp/pair/controls.py` before the pair.
+- **The peer in the host's lobby was not oldpc** `[L]` (2026-12-18 03:47: the read-only account job says not the same for
+  both of its connection requests; until then `[I]`), so an outsider from the public INTERNET list. The facts that
+  pointed there first `[L]`: the host's `net_message_debug.log` shows a working two-way session with it (its NetRegister answer after 0.14 s,
+  then NetPlayerInfo several times over 39 s); oldpc's own `net_message_debug.log` has no line after 19:26:47 and its
+  EXE went on presenting 33 frames a second with no hitch; the same peer came again at 19:31:39, 1 min 43 s after
+  oldpc's game had ended, and left after 23 s. So there was no one-sided link and no relay delay to explain.
+- **H2 (logs not flushed before the stop) is unlikely** `[L]` for what it was to explain: in every fetched run the log
+  files' write time equals the time of their last line, and run_pair reads both logs live.
+- **The retry hosts (exit 6) never opened the list**: their fetched `net_connection_debug.log` is the first host's file,
+  unchanged (same 3410 bytes, written 19:32:02) `[L]`. INTERNET was probably greyed, as in P1e's picture
+  (below) `[I]`: the one picture each retry took is black (hidden window), and their `Lua.log` has the same 5189 bytes as P1e's.
+- **A public lobby can be entered by anybody** `[C]`, and run_pair's host counted any peer as its joiner. Since this
+  start `--role host` with `C5_MP_PEER_HASH` (submit5545.sh `PEER_HASH`) ends the run with exit 7, with Fill with AI and
+  Ready not pressed, when a peer with another account connects. The expected account comes from the read-only job
+  `submit5545.sh acctsame` as a salted hash. The hash, the salt and any peer's number or name stay out of git, the
+  queue and research (MC-B's term: a hash of so short a number can be reversed when the salt is known).
+- **5689 and the visible mode** `[C, launch.py]`: `--mode offscreen` now starts cloaked and lifts the cloak right after the
+  main window exists and the park step; with `--park none` nothing is parked. The workstation alone keeps the cloak, so
+  on the testbeds the pictures show the window. Each `press_views` record carries `window.cloaked`: check it is 0.
+
+Live part (MC-B's TB_GRANT 5545-P1e #46858 (5545) / #46859 (0136); GRANT START laptop #46864 / #46865 03:10 EST; hard
+ends 05:00 laptop, 05:15 oldpc). Jobs from branch `task-5545-live9`; outputs in `C:/c5-64bit-work/5545/live9/<job>/` (not
+committed). A submit to the laptop takes 1 to 2.5 min before the job starts.
+
+| job | machine | step | time (EST) | result |
+|---|---|---|---|---|
+| 20261218-031030-b4d9 | laptop | 0 memprobe | 03:13 | rc 0: free commit 21.53 GB (limit 31.83), kernel paged 4.16 GB, RTSS not running |
+| 20261218-031339-7a9f | laptop | a runfiles-save `tb1-551mpk` | 03:15 | rc 0, fetched |
+| 20261218-031548-e390 | laptop | b hashlist | 03:20 | rc 0; against `86c3`: 16193 files, added 0, removed 0, changed 0 |
+| (gbeoff-list) | laptop | b2 | 03:21 | no `gbe-off` folder (restore-ij removed it on 12-17), so no move |
+| 20261218-032137-ace5 | laptop | c convert | 03:23 | rc 0 |
+| 20261218-033714-b55f | oldpc | a runfiles-save `tb2-551mpk` | 03:38 | rc 0, fetched |
+| 20261218-033826-eed8 | oldpc | b hashlist | 03:41 | rc 0; against `ebe7`: 16278 files, added 0, removed 0, changed 0; no `gbe-off` folder |
+| 20261218-034155-e252 | oldpc | c convert | 03:43 | rc 0 |
+| 20261218-034339-33ac | oldpc | acctsame, read only | 03:45 | rc 0; the peers of 12-17: not the same |
+| 20261218-034504-5781 / -0ecd | laptop / oldpc | fresh memprobes | 03:46 | 21.50 / 22.85 GB free commit, RTSS not running |
+| 20261218-034811-e6fa | laptop | d `mp-host`, `Game-34de44`, visible | 03:49-03:52 | **exit 6** at INTERNET; everything put back; no lobby was listed, no joiner submitted |
+| 20261218-035238-2950, -035547-8a4e, -035755-4a7c, -035911-14a1 | oldpc | g back, autosaves-back, runfiles-restore, hashlist | 03:53-04:01 | rc 0; end against step b: 16278 files, added 0, removed 0, changed 0 |
+| 20261218-035411-307a, -035815-8cd7, -040006-31cb, -040310-ee7f, -040501-50c9 | laptop | g back, restore-ij, autosaves-back, runfiles-restore, hashlist | 03:54-04:08 | rc 0; end against step b: 16193 to 16211 files, added 18, removed 0, changed 19, all records of the one launch (`Logs\`, `cache\` databases, the launcher's links, `run\` records), as on 12-17; no EXE, DLL or option file |
+
+- **`job5545.py` shows run_pair's lines in the job's log while it runs** `[C, unit test]` (`Follow`, 2026-12-18). Until then
+  the job kept them to its end, so nobody could see from outside whether the host was in its lobby.
+- **Never edit `submit5545.sh` while one of its submits still runs** `[L]`: bash reads the script as it goes; an edit at
+  03:13 ended the first memprobe's submit call with a syntax error. The job itself was already sent and ended rc 0.
+- **The game's own way to keep outsiders out** `[C, the screens' scripts]`: the set-up screen has the game's own "Private
+  Game" box (`PrivateGameCheckbox`, `PreGame.SetPrivateGame`), and the lobby has a list type "friends". See the proposal below.
+
+**Result of P1e: J3 is still NOT PROVED. The pair ended at the host's INTERNET button, because the game on the laptop was
+not connected to Steam.**
+
+- **What the host showed** `[L]` (pictures in the Visual Checks feed, 5545, laptop, 2026-12-18 03:51-03:52): the main
+  menu; after MULTIPLAYER its screen with STANDARD, HOT SEAT, PITBOSS; after STANDARD the screen with INTERNET and LOCAL
+  NETWORK; after INTERNET the same picture, byte for byte, with the tooltip "To play internet games, the game needs to be
+  launched with Steam active and with an active internet connection." The window was uncloaked and on the screen
+  (`cloaked` false in all three records). oldpc showed nothing: no game was started there.
+- **Why the click did nothing** `[C]`: the game's `MultiplayerSelect.lua` disables INTERNET and sets that tooltip
+  (`TXT_KEY_STEAM_CONNECTED_NO`) only while `Network.IsConnectedToSteam()` is false. The click point was right.
+- **Why the game was not connected: not known.** The job checks only that `steam.exe` runs in the session; it did in all
+  four host jobs, in the good one too.
+  The read-only job `submit5545.sh j0` at 04:10 (`20261218-040904-2c9d`) says a Steam account is signed in: true `[L]`.
+  Signed in is not online, so this does not settle it.
+- **The copy's way of starting is not enough to explain it** `[L]`: ba02 (12-17, 19:25) and the three failed hosts (145a
+  19:54, af0b 20:01, e6fa 12-18 03:50) have the same converted copy on Valve's `steam_api.dll`, the same launch
+  command (e6fa with `--mode offscreen` added), the same start-up watch result (11.6 to 13.4 s) and the same 78 to 79 s to
+  the main menu. ba02 reached Steam's lobby search at 19:26:46 and was still in its lobby at 19:32. So the copy can be
+  connected as it is started, and something else changed between 19:32 and 19:54 on 12-17 and was still so at 03:51 `[I]`:
+  the client's own connection is the first candidate (an
+  account was signed in at 04:10). Not excluded: a client that is online while the
+  game is refused; only a look at the client during such a run can separate the two.
+- **Steam connection events on one clock**: none on either side in P1e. The host's `net_connection_debug.log` is still
+  ba02's file (3410 bytes, 12-17 19:32:02), since the lobby list never opened; the joiner never ran.
+- **H2 (first collect against the collect after the stop)** `[L]` host side only: `Lua.log`, `net_connection_debug.log` and
+  `net_message_debug.log` have the same size and write time in both; only `shell_composite.log` grew (359,403 to 569,029
+  bytes). Nothing was lost by the stop.
+- **What closed the link in P1d**: nothing closed a link to oldpc, because there was none `[L]`. The 39 s session was the
+  outsider's, who left.
+
+**The gate that came out of it** (`tools/mp/pair/steamgate.py`, 2026-12-18) `[C, unit tests; not run live]`: on `--role host`
+and `--role join` the copy's `MultiplayerSelect.lua` prints `vp64 run_pair: steam connected true|false` when the MULTIPLAYER
+screen opens (changed after a backup, put back by hash, as the game's name is). On `false` the side ends there with one
+plain message (exit 6 host, 7 join; `pair.json` `steam_connected`). The front end has no Lua channel of the DLL's to ask
+through before that screen `[I]`, so it costs one click. `job5545.json` also records `steam_signed_in` (a record, no gate:
+signed in is not online).
+
+**Before any later pair:**
+
+1. The laptop's Steam client has to be online. That is for its owner: no agent starts, signs in, switches or restarts it
+   (D65, D202, D404).
+2. Start the JOINER first. It proves its own connection at its first screen and then refreshes the list until the host's game
+   shows (`--wait peer=` long enough for the host's start, 4 to 5 min). Submit the host only when the joiner's job log
+   shows it at the list.
+3. A lobby that outsiders cannot enter. **Proposal:** for pairs that test the game (turns, desyncs) use STANDARD, LOCAL
+   NETWORK: both machines are in one home network and nothing is listed on the internet. For the one pair that must prove
+   Steam's own transport use INTERNET with the set-up screen's "Private Game" box (`PrivateGameCheckbox`); the joiner then needs an
+   invitation through Steam, so the owner would have to make the two accounts friends and accept it once. Neither form has
+   been tried `[I]`; run_pair has no switch for either yet. The peer check (`PEER_HASH`) stays on in every form.
+
+**Update 2026-12-18, grant 5545-S1: the two-client smoke passed on LOCAL NETWORK** `[L]`, point 3's first form: oldpc hosted, the laptop joined, both
+played to turn 1 and went back by SHA-256, with the laptop's game still not connected to Steam ([mp-transport.md](../03-dll-engine-boundary/mp-transport.md)
+6.3). Points 1 and 2 hold for INTERNET only; on LOCAL NETWORK the host starts first. The corrected clicks on the list's row, Join Game, Fill
+with AI and Ready are proved live at 1914x1051 (oldpc, host) and at 3825x2087 with a 1530x834 interface (laptop, joiner).
+
+**Next deciding test (INTERNET):** with the laptop's client seen online by its owner, one host run up to its first screen says `steam
+connected true` or `false`. `true`: go on to the pair with the corrected clicks, which are still unproved live. `false` with the
+client online: the fault is in how the copy is started, and the app's own Steam start is the thing to compare.

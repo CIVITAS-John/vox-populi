@@ -1,8 +1,10 @@
 // srv_models_scene.cpp - the server's model module (epic 0561, ticket 4875). Contract: srv_models_scene.h; research/
 // 05-graphics-composition/city-renderer.md 11. Written 2026-11-18 for this repository (GPL-3.0-or-later).
 #include "srv_models_scene.h"
+#include "srv_models_early.h"   // ticket 5948
 #include "srv_model_tap.h"
 #include "srv_model_geom.h"
+#include "srv_model_r5.h"   // ticket 5728: ModelHandOver
 #include "../cities/srv_models_mode.h"
 #include "feed/srv_feed.h"
 
@@ -11,7 +13,10 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdarg>
+#include <mutex>
 #include <thread>
+
+#include <psapi.h>
 
 namespace srvmodels {
 
@@ -25,6 +30,217 @@ using srvrender::RNote;
 ModelLayerFactory g_layerFactory = nullptr;
 
 void ModeLog(void*, const char* line) { RNote("%s", line); }
+
+// ---- ticket 5948: the early open (contract and who owns what: srv_models_early.h) ----
+double PrivateMb()
+{
+	PROCESS_MEMORY_COUNTERS_EX m = {};
+	m.cb = sizeof(m);
+	return K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&m, sizeof(m)) ? (double)m.PrivateUsage / 1048576.0 : -1.0;
+}
+struct EarlyOpen
+{
+	ModelsOptions opt;
+	std::wstring db;
+	EarlyDbCheck check;
+	std::atomic<bool> stop{false}, given{false}, done{false};   // given: loadDb is final; done: layer and st are final
+	std::mutex mx;                   // loadDb's writing, ended
+	std::wstring loadDb;
+	bool ended = false;              // the worker ended before any load: a new one runs settle()
+	bool reopening = false, other = false;   // the worker's: from loadDb now; loadDb's tables were seen to differ
+	size_t compared = 0;             // the worker's: the queries compared inside the open
+	std::unique_ptr<ModelLayer> layer;
+	c5r::Status st;
+	std::thread th;
+
+	~EarlyOpen()
+	{
+		stop = true;
+		if(th.joinable())
+			th.join();
+	}
+	// Asked by the layer inside its open: the server ends, or a load came whose tables differ (so it does not wait for the
+	// rest of an open that is of no use to it)
+	bool watch()
+	{
+		if(stop)
+			return true;
+		if(reopening || !given || layer->tablesAsked() == compared)
+			return false;
+		compared = layer->tablesAsked();
+		std::string what;
+		if(!layer->tablesDiffer(loadDb, what))
+			return false;
+		other = true;
+		RNote("models: the early open is dropped while it runs: the load's database differs (%s); the library is opened again", what.c_str());
+		return true;
+	}
+	c5r::Status openOne(const std::wstring& path)   // an exception is a failed open, not the server's end
+	{
+		try
+		{
+			layer = MakeModelLayer();
+			if(!layer)
+				return c5r::Status::fail(c5r::Err::NotFound, "this server build has no model layer");
+			layer->setWatch([this]() { return watch(); });
+			return layer->open(opt, path);
+		}
+		catch(const std::exception& e)
+		{
+			return c5r::Status::fail(c5r::Err::OutOfMemory, std::string("an exception: ") + e.what());
+		}
+		catch(...)
+		{
+			return c5r::Status::fail(c5r::Err::OutOfMemory, "an exception");
+		}
+	}
+	bool copyWhole(std::string& why)   // an exception here is a copy that is not used, not the server's end
+	{
+		try
+		{
+			return !check || check(db, why);
+		}
+		catch(...)
+		{
+			why = "an exception in its check";
+			return false;
+		}
+	}
+	void run()
+	{
+		const int64_t q0 = Qpc();
+		const double mb0 = PrivateMb();
+		std::string why;
+		st = !copyWhole(why) ? c5r::Status::fail(c5r::Err::Io, "its database copy is not whole: " + why) : openOne(db);
+		if(st.ok())
+			RNote("models: the early open is done after %.0f ms (ticket 5948); the server's private memory %.1f MB before, %.1f MB after",
+			      QpcToMs(Qpc() - q0), mb0, PrivateMb());
+		else
+		{
+			if(!other)
+				RNote("%smodels: the early open ended after %.0f ms: %s; the library is opened at the load as before (ticket 5948)",
+				      stop ? "" : "LOUD: ", QpcToMs(Qpc() - q0), st.str().c_str());
+			layer.reset();   // nothing half read is held while the player sits in the menu
+		}
+		{
+			std::lock_guard<std::mutex> lk(mx);
+			if(!given)
+			{
+				ended = true;
+				return;
+			}
+		}
+		settle();
+	}
+	// The load's database is known: the library is right for it, or it is opened again, once
+	void settle()
+	{
+		if(st.ok() && !stop)
+		{
+			std::string what;
+			ModelLayer::Tables t = ModelLayer::kOther;
+			const int64_t q0 = Qpc();
+			try
+			{
+				t = layer->tablesAt(loadDb, what);
+			}
+			catch(...)
+			{
+				what = "an exception while comparing";
+			}
+			if(t == ModelLayer::kSame)
+				RNote("models: the early open holds: the load's database has the same tables (compared in %.1f ms)", QpcToMs(Qpc() - q0));
+			else if(t == ModelLayer::kRefreshed)
+				RNote("models: the early open holds: only the feature ids differ (%s), taken from the load's database (%.1f ms)", what.c_str(),
+				      QpcToMs(Qpc() - q0));
+			else
+			{
+				RNote("models: the early open is dropped: the load's database differs (%s); the library is opened again", what.c_str());
+				st = c5r::Status::fail(c5r::Err::BadLayout, "the tables differ");
+			}
+		}
+		if(!st.ok() && !stop)
+		{
+			layer.reset();
+			reopening = true;
+			st = openOne(loadDb);
+		}
+		else if(st.ok() && stop)
+			st = c5r::Status::fail(c5r::Err::Io, "stopped");
+		done = true;
+	}
+	// The polling thread, once: the load's database. False: the worker is gone without a result (this open is of no use).
+	bool give(const std::wstring& path)
+	{
+		{
+			std::lock_guard<std::mutex> lk(mx);
+			if(!ended && WaitForSingleObject((HANDLE)th.native_handle(), 0) == WAIT_OBJECT_0)
+				return false;
+			loadDb = path;
+			given = true;
+		}
+		if(!ended)   // written under mx before `given` was set, never after
+		{
+			SetThreadPriority((HANDLE)th.native_handle(), THREAD_PRIORITY_NORMAL);   // from here a player waits for it
+			return true;
+		}
+		th.join();   // it has ended: nothing to wait for
+		try
+		{
+			th = std::thread([this]() { settle(); });
+		}
+		catch(...)
+		{
+			st = c5r::Status::fail(c5r::Err::OutOfMemory, "the worker thread cannot start");
+			done = true;
+		}
+		return true;
+	}
+};
+std::mutex g_earlyMx;            // the four below
+bool g_earlyArmed = false;       // a module with server-drawn models was configured
+ModelsOptions g_earlyOpt;
+std::shared_ptr<EarlyOpen> g_early;
+bool g_earlyTaken = false;
+
+bool EarlyOff()
+{
+	char v[8] = {};
+	const DWORD n = GetEnvironmentVariableA("C5_RENDER_MODELS_EARLY_OPEN", v, (DWORD)sizeof(v));
+	return n > 0 && n < sizeof(v) && strcmp(v, "0") == 0;
+}
+void ArmEarlyOpen(const ModelsOptions& o)
+{
+	std::lock_guard<std::mutex> lk(g_earlyMx);
+	g_earlyArmed = true;
+	g_earlyOpt = o;
+}
+// The module that armed it goes: the open is stopped and its worker joined (tests; the server's process just ends)
+void DropEarlyOpen()
+{
+	std::shared_ptr<EarlyOpen> e;   // destroyed after the lock
+	std::lock_guard<std::mutex> lk(g_earlyMx);
+	e.swap(g_early);
+	g_earlyArmed = g_earlyTaken = false;
+}
+// The open begun early, for a load with these options and this database; null: none, or not one for these files
+std::shared_ptr<EarlyOpen> TakeEarlyOpen(const ModelsOptions& o, const std::wstring& loadDb)
+{
+	std::lock_guard<std::mutex> lk(g_earlyMx);
+	if(!g_early || g_earlyTaken || g_early->stop)
+		return nullptr;
+	g_earlyTaken = true;
+	const char* why = nullptr;
+	if(g_early->opt.install != o.install || g_early->opt.exe != o.exe || g_early->opt.looseRoots != o.looseRoots)
+		why = "it was begun for another install, EXE or mod folders";
+	else if(!g_early->give(loadDb))
+		why = "its worker thread ended without a result";
+	if(!why)
+		return g_early;
+	g_early->stop = true;
+	RNote("LOUD: models: the early open is not used: %s; the library is opened at the load as before (ticket 5948)", why);
+	return nullptr;
+}
 
 bool SameSet(const std::vector<VPModelSetKey>& a, const std::vector<VPModelSetKey>& b)
 {
@@ -53,7 +269,14 @@ KeepOptions KeepOptionsOf(const ModelsOptions& o, bool& envSet)
 class ModelsSceneImpl : public ModelsScene
 {
 public:
-	~ModelsSceneImpl() override { joinOpen(); }
+	~ModelsSceneImpl() override
+	{
+		if(m_early)
+			m_early->stop = true;
+		joinOpen();
+		if(m_armed)
+			DropEarlyOpen();   // ticket 5948
+	}
 
 	void configure(const ModelsOptions& o) override
 	{
@@ -64,9 +287,76 @@ public:
 		m_mode.configure(exe && o.cities, exe && o.landmarks, (uint32_t)GetCurrentProcessId(), QpcFreq(), &ModeLog, nullptr);
 		if(m_block)
 			m_mode.attach(m_block);
-		m_wantBits = (exe && o.cities ? VPMODE_CITIES : 0u) | (exe && o.landmarks ? VPMODE_LANDMARKS : 0u);
+		m_wantBits = WantOf(o);
+		m_target = m_wantBits;   // ticket 5728: no hand-over runs after a configure
+		m_hand = ModelHandOver();
+		m_handDrawn = 0;
+		if(m_own.off)
+		{
+			m_own.off = 0;
+			m_ownVersion++;
+		}
 		if(m_reader)
 			m_reader->setWantBits(m_wantBits);
+		drawOptions(o);
+		if(m_wantBits && !m_openStarted)   // ticket 5948
+		{
+			m_armed = true;
+			ArmEarlyOpen(o);
+		}
+	}
+	// The mode bits of the classes the options ask for
+	static uint32_t WantOf(const ModelsOptions& o)
+	{
+		const bool exe = o.source == kModelsSourceExe;
+		return (exe && o.cities ? VPMODE_CITIES : 0u) | (exe && o.landmarks ? VPMODE_LANDMARKS : 0u);
+	}
+	// Ticket 5728 (srv_models_scene.h): cities and landmarks switched in the running game
+	void configureLive(const ModelsOptions& o, int64_t qpc) override
+	{
+		if(o.source != kModelsSourceExe || m_opt.source != kModelsSourceExe || m_failed)
+		{
+			configure(o);
+			return;
+		}
+		const uint32_t target = WantOf(o), changed = target ^ m_target;
+		const bool idle = !m_opt.any();   // nothing on and nothing leaving
+		const uint32_t before = m_hand.switched(), bitsBefore = m_mode.bits();
+		m_target = target;
+		m_opt = o;
+		m_mode.setBounds(o.noFrameMs, o.holdMs, o.installMs);
+		m_mode.setOpenBounds(o.openStallMs, o.openMaxMs);
+		if(changed)
+		{
+			m_c.liveSwitches++;
+			m_ruleOff = true;   // ticket 5774
+			if(idle)
+				forgetHistory(false);   // the taps of before are of another time
+			// what the server drew so far of each class: the rule's answer for one in a hand-over, else its mode bit
+			m_handDrawn = (m_handDrawn & before) | (bitsBefore & ~before);
+			sampleLatch();
+			m_hand.begin(changed, target);
+			for(int i = 0; i < ModelModeWriter::kBits; ++i)
+				if(changed & ModelModeWriter::BitOf(i))
+					m_mode.setOn(i, (target & ModelModeWriter::BitOf(i)) != 0, qpc);   // off: the bit first
+			m_own.off = ModelHandOver::kClasses & ~target;
+			m_ownVersion++;
+			m_keysDirty = true;   // the identity set of the classes wanted now (a leaving one stays in it until it has left)
+		}
+		keepLeaving();
+		if((m_wantBits & VPMODE_CITIES) && m_pid && !m_geom)   // ticket 4879's rule, for cities switched on later
+			m_geom.reset(new ModelGeomReader(m_pid, (uint64_t)o.geomKeepMb << 20));
+		drawOptions(o);
+		if(changed)
+			RNote("models: live: cities %d, landmarks %d (want bits 0x%X, leaving 0x%X, mode bits 0x%X; the layer is %s, the "
+			      "renderer is kept; ticket 5728)",
+			      (target & VPMODE_CITIES) ? 1 : 0, (target & VPMODE_LANDMARKS) ? 1 : 0, m_wantBits, m_hand.leaving(), m_mode.bits(),
+			      m_layerOk ? "open" : m_openStarted ? "opening" : "not opened yet");
+	}
+	// The options without the classes: the layer's and the store's, at a start and live
+	void drawOptions(const ModelsOptions& o)
+	{
+		const bool exe = o.source == kModelsSourceExe;
 		if(o.any() && !exe && !m_ownSaid)
 		{
 			m_ownSaid = true;
@@ -104,29 +394,43 @@ public:
 				      "Presents old; the model store is off: [Renderer] ModelStore = 0 or render_models_store=0)",
 				      m_keep.on ? "on" : "OFF", envSet ? " by C5_RENDER_MODELS_KEEP" : "", (long long)m_keep.maxAgePresents);
 		}
-		// MC #6166: the game database copy is made at each load whichever module asks (units or this one)
-		SrvFeed::SetModelDatabaseWanted(exe && o.any());
+		// MC #6166: the game database copy is made at each load whichever module asks (units or this one); ticket 5728: the
+		// wish is never taken back here (the host asks whenever it runs; the minimap and a later switch to on need the copy too)
+		if(exe && o.any())
+			SrvFeed::SetModelDatabaseWanted(true);
 	}
 	void setLayer(std::unique_ptr<ModelLayer> layer) override
 	{
 		joinOpen();
 		m_layer = std::move(layer);
 		m_layerTried = true;
+		m_layerGiven = true;   // ticket 5948: no early open takes its place
+		dressLayer();
+	}
+	// The module's settings into a layer that is new to it
+	void dressLayer()
+	{
 		m_ownGiven = 0;   // ticket 0789: the new layer gets the ownership at the next poll
-		if(m_layer)
-		{
-			m_layer->setDrawAll(m_opt.drawAll);
-			m_layer->setPaletteOwn(m_opt.paletteOwn);   // ticket 5234
-			m_layer->setKeep(m_keep);   // ticket 0709
-			if(m_wonderWorld)
-				m_layer->setWonderWorld(m_wonderWorld);   // ticket 5512
-		}
+		if(!m_layer)
+			return;
+		m_layer->setDrawAll(m_opt.drawAll);
+		m_layer->setPaletteOwn(m_opt.paletteOwn);   // ticket 5234
+		m_layer->setKeep(m_keep);   // ticket 0709
+		if(m_wonderWorld)
+			m_layer->setWonderWorld(m_wonderWorld);   // ticket 5512
 	}
 	void setWonderWorld(std::shared_ptr<const srvwonders::World> w) override
 	{
 		m_wonderWorld = w;   // ticket 5512
 		if(m_layer)
 			m_layer->setWonderWorld(w);
+	}
+	// ticket 5885: the layer's snapshot (its own lock); none without a layer or after the module failed
+	std::shared_ptr<const srvwonders::WonderMoves> wonderMoves() const override
+	{
+		if(m_failed || !m_layer || !m_layerOk)
+			return nullptr;
+		return m_layer->wonderMoves();
 	}
 	// ticket 5529: the layer's, while it is open on a device and the module has not failed
 	ID3D11ShaderResourceView* wonderShadow(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* in, uint32_t quality, uint32_t rawW,
@@ -181,6 +485,7 @@ public:
 		m_dev = dev;
 		m_deviceOk = false;
 		m_deviceTried = false;
+		m_ruleOff = true;   // ticket 5774
 		if(!dev && m_layer && m_openDone.load())
 			m_layer->setDevice(nullptr);
 	}
@@ -214,6 +519,7 @@ public:
 			else
 				RNote("models: the model renderer is made on the device (%s)", m_layer->describe().c_str());
 		}
+		sampleLatch();     // ticket 5728 (only in a hand-over and the frames after it)
 		giveOwnership();   // ticket 0789: before the reader's poll hands frames to the layer
 		if(m_reader)
 		{
@@ -281,6 +587,8 @@ public:
 			if(m_mode.failed(why))
 				fail(why);
 		}
+		if(endLeaving())   // ticket 5728: after the reader, so that the hand-over's last taps are read
+			changed = true;
 		// ticket 5226 (log only)
 		const ModelLayer::AcceptTimes acc1 = acceptNow();
 		AddAccept(m_split.acc, acc0, acc1);
@@ -470,10 +778,17 @@ public:
 	void onLoadBegin(int64_t qpc) override
 	{
 		m_mode.onLoadBegin(qpc);
+		forgetHistory(true);
+	}
+	// The taps read and the layer's scene go (a load begins; ticket 5728: both classes are off, or one comes on from there)
+	void forgetHistory(bool load)
+	{
 		m_hist.clear();
 		m_lastComplete = Tap();   // ticket 0789
 		m_haveTapHdr = false;
 		m_layerSeq = 0;
+		m_ruleOff = true;          // ticket 5774
+		m_hand.forgetTaps(load);   // ticket 5728
 		if(m_layerOk)
 			m_layer->clearScene();
 	}
@@ -486,7 +801,19 @@ public:
 		split.ownMs = QpcToMs(Qpc() - ownQ0);
 		const FrameAcceptScope frameAccepts(*this);   // ticket 5226 (log only)
 		if(!present || !m_reader || !m_layerOk || m_failed)
+		{
+			if(present)
+				handOver(present, nullptr);   // ticket 5728
+			else if(m_reader && m_layerOk && !m_failed)
+			{
+				// ticket 5774: a live frame without its Present's number: whose next frame it is, is not known, so the rules before
+				// (twice at worst). The layer holds the newest tap
+				m_c.nextOldRule++;
+				if(m_layer->setNextFrame(false) && !m_hist.empty())
+					(void)Validate(this, m_hist.back().img->data(), m_hist.back().img->size());
+			}
 			return;   // no pairing: the newest frame the layer holds (offline, tests)
+		}
 		const int64_t pairQ0 = Qpc();   // ticket 5538: the pairing (its wait's reader polls included) up to the put-back
 		const Tap* t = findPresent(present);
 		double waited = 0;
@@ -541,6 +868,7 @@ public:
 			else
 			{
 				m_c.pairNone++;
+				handOver(present, nullptr);   // ticket 5728
 				split.pairMs = QpcToMs(Qpc() - pairQ0);   // ticket 5538
 				return;
 			}
@@ -581,7 +909,17 @@ public:
 		}
 		const int64_t putQ0 = Qpc();   // ticket 5538
 		split.pairMs = QpcToMs(putQ0 - pairQ0);
-		if(t->seq != m_layerSeq)
+		// ticket 5728: in a hand-over the classes the server draws in this frame; a tap the layer took under another answer is
+		// taken again (false without a hand-over)
+		bool again = handOver(present, t);
+		// ticket 5774: the compositor's word in the tap (srv_model_r5.h TapRule) is for the Present right after it; not taken in
+		// the first frame after a start, a load, a new device or a live switch
+		const bool next = m_lastLag == 1 && !m_ruleOff;
+		m_ruleOff = false;
+		again = m_layer->setNextFrame(next) || again;
+		t->nextOf = next ? present : 0;
+		(next ? m_c.nextFrames : m_c.nextOldRule)++;
+		if(t->seq != m_layerSeq || again)
 		{
 			split.puts = 1;
 			const c5r::Status st = Validate(this, t->img->data(), t->img->size());
@@ -700,6 +1038,12 @@ public:
 			_snprintf_s(out + used, n - used, _TRUNCATE, " missed checked=%llu inst=%llu known=%llu frames=%llu",
 			            (unsigned long long)m_c.missedChecked, (unsigned long long)m_c.missed,
 			            (unsigned long long)m_c.missedKnown, (unsigned long long)m_c.missedFrames);
+		if(strlen(out) + 1 < n)   // ticket 5774: the compositor's word for the next frame
+		{
+			const size_t u = strlen(out);
+			_snprintf_s(out + u, n - u, _TRUNCATE, " word frames=%lld old_rule=%lld left recs=%llu stored=%lld", (long long)m_c.nextFrames,
+			            (long long)m_c.nextOldRule, (unsigned long long)m_c.recsLeft, (long long)m_c.storeLeft);
+		}
 		// ticket 0792: the landmark cull box (the taps' headers; the scene store's exact box)
 		if(strlen(out) + 1 < n)
 		{
@@ -745,6 +1089,20 @@ public:
 			            m_opt.paletteOwn ? "own" : "rows", (long long)m_c.palNonFinite, (long long)m_c.palZeroBones,
 			            (long long)m_c.palViewsMade);
 		}
+		// ticket 5728: once a class was switched in the running game
+		if(m_c.liveSwitches && strlen(out) + 1 < n)
+		{
+			const ModelHandOver::Counters& h = m_hand.counters();
+			const size_t u = strlen(out);
+			_snprintf_s(out + u, n - u, _TRUNCATE,
+			            " live switches=%lld ended=%lld switched=0x%X leaving=0x%X checked=%lld both=%lld neither=%lld unchecked=%lld "
+			            "latch_cleared=%lld class_absent=%lld empty=%lld other_held=%lld other_unhashed=%lld other_unset=%lld "
+			            "other_unlatched=%lld other_cpu=%lld other_fault=%lld joined_set=%lld",
+			            (long long)m_c.liveSwitches, (long long)m_c.liveEnded, m_hand.switched(), m_hand.leaving(),
+			            (long long)h.checked, (long long)h.both, (long long)h.neither, (long long)h.unchecked, (long long)h.latchCleared,
+			            (long long)h.classAbsent, (long long)h.empty, (long long)h.held, (long long)h.unhashed, (long long)h.unset,
+			            (long long)h.unlatched, (long long)h.cpu, (long long)h.fault, (long long)h.joined);
+		}
 	}
 	ModelsCounters counters() const override
 	{
@@ -755,6 +1113,15 @@ public:
 		c.setKeys = (uint32_t)m_published.size();
 		c.keepOn = m_keep.on;   // ticket 0709
 		c.storeOn = m_keep.on && m_keep.store;   // ticket 0789
+		c.handChecked = m_hand.counters().checked;   // ticket 5728
+		c.handBoth = m_hand.counters().both;
+		c.handNeither = m_hand.counters().neither;
+		c.handUnchecked = m_hand.counters().unchecked;
+		c.handLatchCleared = m_hand.counters().latchCleared;
+		c.handClassAbsent = m_hand.counters().classAbsent;
+		c.handEmpty = m_hand.counters().empty;
+		c.handFault = m_hand.counters().fault;
+		c.handJoined = m_hand.counters().joined;
 		if(m_reader)
 			c.fileLoads = (int64_t)m_reader->counters().fileLoads;
 		else
@@ -896,7 +1263,11 @@ private:
 			return c5r::Status::fail(c5r::Err::Unsupported, "the model layer is not open yet");
 		const c5r::Status st = s->m_layer->accept(image, n);
 		if(st.ok())
+		{
 			s->m_layerSeq = HeaderU64(image, n, offsetof(VPModelTapFrame, frameSeq));   // the frame the layer holds now
+			s->m_layerBits = s->m_own.bits;   // ticket 5728: the ownership it was taken under
+			s->m_layerExe = s->m_own.exe;
+		}
 		return st;
 	}
 	// a frame the reader accepted: into the pairing history (R1), the newest last, at most kHistory
@@ -910,7 +1281,9 @@ private:
 		t.seq = HeaderU64(img->data(), img->size(), offsetof(VPModelTapFrame, frameSeq));
 		t.present = (int64_t)HeaderU64(img->data(), img->size(), offsetof(VPModelTapFrame, presentCount));
 		t.truncated = HeaderU32(img->data(), img->size(), offsetof(VPModelTapFrame, truncated));
+		t.latched = TapObeyed(img->data(), img->size());   // ticket 5728
 		tapHeaderCounters(*img);   // ticket 0789
+		checkTap(t);               // ticket 5728
 		m_hist.push_back(t);
 		while(m_hist.size() > kHistory)
 			m_hist.erase(m_hist.begin());
@@ -923,7 +1296,99 @@ private:
 		uint64_t seq = 0;
 		int64_t present = 0;
 		uint32_t truncated = 0;   // ticket 0789: the header's draws not tapped because of a bound (the frame published empty)
+		uint32_t latched = 0;     // ticket 5728: the bits the EXE's draws of its frame obeyed (TapObeyed)
+		mutable int64_t nextOf = 0;   // ticket 5774: the frame drawn from it as its very next one (setNextFrame), for checkTap
 	};
+	// ---- ticket 5728: the hand-over of a class switched in the running game (srv_model_r5.h ModelHandOver) ----
+	// A sample of the compositor's latch (srv_latch_ring.h, ticket 5730)
+	void sampleLatch()
+	{
+		uint32_t present = 0, word = 0;
+		if(m_block && m_hand.active() && srvrender::ReadLatch(m_block, present, word))
+			m_hand.latch(present, word);
+	}
+	// The frame `present` is about to be drawn from tap t (null: none): which classes the server draws in it. True when the
+	// layer took t under another answer and must take it again; false whenever no class is switched.
+	bool handOver(int64_t present, const Tap* t)
+	{
+		if(!m_block || !m_hand.active())
+			return false;
+		sampleLatch();
+		const uint32_t switched = m_hand.switched();
+		const uint32_t drawn = m_hand.serverDraws((uint32_t)present, m_mode.bits(), t ? (uint32_t)t->present : 0u, t ? t->latched : 0u);
+		if(!switched)
+			return false;   // the frames after a hand-over: only checked
+		m_handDrawn = drawn;
+		giveOwnership();
+		const bool again = m_layerExe != m_own.exe || m_layerBits != m_own.bits;
+		m_hand.settle(drawn, m_mode.bits());
+		return again;
+	}
+	// An accepted tap says what the EXE drew in its frame: compared with what the server drew there
+	void checkTap(const Tap& t)
+	{
+		uint32_t drew = 0, from = 0;
+		HandTap seen;
+		if(m_hand.drewAt((uint32_t)t.present, drew, from))   // not without a switch: the records are read only for the check
+		{
+			const Tap* f = from ? findPresent((int64_t)from) : nullptr;
+			if(!f && from && m_lastComplete.img && m_lastComplete.present == (int64_t)from)
+				f = &m_lastComplete;
+			seen = ReadHandTap(t.img->data(), t.img->size(), f ? f->img->data() : nullptr, f ? f->img->size() : 0, f || !from, drew,
+			                   m_keep.on && m_keep.store, f && f->nextOf == t.present);
+		}
+		const ModelHandOver::Said r = m_hand.tap((uint32_t)t.present, seen);
+		if(r.cleared && m_handClearedSaid++ < 5)
+			RNote("models: live: frame %lld: the game drew no model in it, and the compositor had cleared its latch (no Present for 1 s; "
+			      "ticket 0040's rule): the frame is not compared (class-frames so far: %lld; ticket 5728)", (long long)t.present,
+			      (long long)m_hand.counters().latchCleared);
+		if(!r.loud())
+			return;
+		if(m_handSaid++ < 20)
+			RNote("LOUD: models: live: frame %lld: drawn by the EXE and the server: 0x%X; drawn by neither: 0x%X; drawn by the server, "
+			      "no model in the tap: 0x%X (2 = cities, 4 = landmarks); draws the game kept without a reason: %u (the "
+			      "compositor's mismatch= in shell_composite.log is one the tap cannot name; ticket 5728)",
+			      (long long)t.present, r.both, r.neither, r.empty, r.fault);
+	}
+	// The classes wanted are the options' and those still leaving: the tap and the identity set keep a class until the
+	// compositor's latch is clear of it
+	void keepLeaving()
+	{
+		const uint32_t w = m_target | m_hand.leaving();
+		m_opt.cities = (w & VPMODE_CITIES) != 0;
+		m_opt.landmarks = (w & VPMODE_LANDMARKS) != 0;
+		if(w == m_wantBits)
+			return;
+		m_wantBits = w;
+		if(m_reader)
+			m_reader->setWantBits(w);
+	}
+	// The classes the EXE has taken back: their tap work ends. True when one ended.
+	bool endLeaving()
+	{
+		const uint32_t done = m_block ? m_hand.left() : m_hand.leaving();   // no block: no compositor to wait for
+		if(!done)
+			return false;
+		m_hand.ended(done);
+		m_c.liveEnded++;
+		keepLeaving();
+		m_keysDirty = true;
+		if(m_layerOk)
+			m_layer->forgetClasses(done);
+		const ModelHandOver::Counters& h = m_hand.counters();
+		RNote("models: live: the EXE draws class bits 0x%X again, their tap work has ended (want bits 0x%X; class-frames checked "
+		      "%lld, drawn by both %lld, by neither %lld, frames not checked %lld; ticket 5728)",
+		      done, m_wantBits, (long long)h.checked, (long long)h.both, (long long)h.neither, (long long)h.unchecked);
+		if(!m_opt.any())
+			forgetHistory(false);
+		return true;
+	}
+	ModelHandOver m_hand;
+	uint32_t m_target = 0;                      // the classes the options ask for (m_wantBits: and those leaving)
+	uint32_t m_handDrawn = 0;                   // the classes the server drew in the last frame (read for switched ones)
+	uint32_t m_layerBits = 0, m_layerExe = 0;   // the ownership under which the layer took its tap
+	bool m_ruleOff = true;                      // ticket 5774: the next frame goes by the old rules (beginFrame)
+	int m_handSaid = 0, m_handClearedSaid = 0;
 	Tap m_lastComplete;   // ticket 0789: the newest accepted tap that was not cut
 	static uint32_t HeaderU32(const uint8_t* image, size_t n, size_t off)
 	{
@@ -951,6 +1416,8 @@ private:
 		m_lastTapGen = h.setGeneration;
 		m_lastTapLatch = h.latchedBits;
 		// ticket 0792: the landmark cull box words
+		if(h.boxFlags & VPMTAP_BOX_INCOMPLETE)   // ticket 5979: a lost draw is marked without a box too
+			m_c.boxIncomplete++;
 		if(h.boxFlags & VPMTAP_BOX_VALID)
 		{
 			m_c.boxTaps++;
@@ -962,8 +1429,6 @@ private:
 				m_c.boxPatched++;
 			if(h.boxFlags & VPMTAP_BOX_SWEEP)
 				m_c.boxSweep++;
-			if(h.boxFlags & VPMTAP_BOX_INCOMPLETE)
-				m_c.boxIncomplete++;
 			if((h.boxCalls & 0xFFFFu) > 1u)
 				m_c.boxMulti++;
 		}
@@ -989,11 +1454,17 @@ private:
 			return;
 		m_own.live = m_block != nullptr;
 		m_own.bits = m_block ? m_mode.bits() : 0u;
-		if(m_ownGiven == m_ownVersion && m_ownBitsGiven == m_own.bits && m_ownLiveGiven == m_own.live)
+		{   // ticket 5728: a class in a hand-over by the rule's last answer (beginFrame's handOver), not by its mode bit
+			const uint32_t sw = m_block ? m_hand.switched() : 0u;
+			m_own.bits = (m_own.bits & ~sw) | (m_handDrawn & sw);
+			m_own.exe = sw & ~m_handDrawn;
+		}
+		if(m_ownGiven == m_ownVersion && m_ownBitsGiven == m_own.bits && m_ownExeGiven == m_own.exe && m_ownLiveGiven == m_own.live)
 			return;
 		m_layer->setOwnership(m_own);
 		m_ownGiven = m_ownVersion;
 		m_ownBitsGiven = m_own.bits;
+		m_ownExeGiven = m_own.exe;
 		m_ownLiveGiven = m_own.live;
 	}
 	static const size_t kHistory = 4;
@@ -1044,11 +1515,7 @@ private:
 				fail("models: render_cities / render_landmarks is on but " + m_layerWhy);
 				return;
 			}
-			m_layer->setDrawAll(m_opt.drawAll);
-			m_layer->setPaletteOwn(m_opt.paletteOwn);   // ticket 5234
-			m_layer->setKeep(m_keep);   // ticket 0709
-			if(m_wonderWorld)
-				m_layer->setWonderWorld(m_wonderWorld);   // ticket 5512
+			dressLayer();
 		}
 		if(!m_layer || m_openStarted || m_dbPath.empty())
 			return;
@@ -1058,6 +1525,13 @@ private:
 		ModelLayer* layer = m_layer.get();
 		m_openQpc = Qpc();
 		m_mode.onOpenBegin(m_openQpc);   // ticket 4885: the install bound waits for the open's end
+		if(!m_layerGiven)   // ticket 5948: the open begun at the server's start, if there is one
+			m_early = TakeEarlyOpen(o, db);
+		if(m_early)
+		{
+			RNote("models: the model layer's open was begun at the server's start; the load's database is '%ls' (ticket 5948)", db.c_str());
+			return;
+		}
 		RNote("models: the model layer opens on a worker (database '%ls')", db.c_str());
 		try
 		{
@@ -1075,7 +1549,7 @@ private:
 	}
 	void finishOpen()
 	{
-		if(!m_openStarted || m_openFinished || !m_openDone.load())
+		if(!m_openStarted || m_openFinished || !openDone())
 			return;
 		joinOpen();
 		m_openFinished = true;
@@ -1094,13 +1568,22 @@ private:
 	// Ticket 4885: the open's progress for the mode writer's stall bound. Progress = the worker thread ran since the last
 	// poll (its cycle count grew): reading and parsing the library's files on a slow disk keeps it growing; a worker
 	// blocked for good (a hung read, a lock) does not. A cycle count that cannot be read is said once (LOUD) and counted as
-	// progress, so only render_models_open_max_ms bounds that open.
+	// progress, so only render_models_open_max_ms bounds that open. Ticket 5784: a worker that ended without giving its
+	// result (its handle is signalled and m_openDone still false) fails the open at once.
 	void sampleOpen(int64_t qpc)
 	{
-		if(!m_openStarted || m_openFinished || m_openDone.load() || !m_openThread.joinable())
+		std::thread& th = m_early ? m_early->th : m_openThread;   // ticket 5948
+		if(!m_openStarted || m_openFinished || openDone() || !th.joinable())
 			return;
+		if(WaitForSingleObject((HANDLE)th.native_handle(), 0) == WAIT_OBJECT_0 && !openDone())   // asked again after the wait
+		{
+			m_openStatus = c5r::Status::fail(c5r::Err::Io, "the open's worker thread ended without a result");
+			m_openDone.store(true);
+			finishOpen();
+			return;
+		}
 		ULONG64 cycles = 0;
-		if(!QueryThreadCycleTime((HANDLE)m_openThread.native_handle(), &cycles))
+		if(!QueryThreadCycleTime((HANDLE)th.native_handle(), &cycles))
 		{
 			if(!m_cyclesSaid)
 			{
@@ -1120,8 +1603,32 @@ private:
 	}
 	void joinOpen()
 	{
+		if(m_early)   // ticket 5948
+		{
+			if(m_early->th.joinable())
+				m_early->th.join();
+			openDone();
+			m_early.reset();
+		}
 		if(m_openThread.joinable())
 			m_openThread.join();
+	}
+	// The open's result is there. An early open's (ticket 5948) is taken over here, by the polling thread: its layer takes the
+	// place of the one startLayer made, which was never opened
+	bool openDone()
+	{
+		if(!m_openDone.load() && m_early && m_early->done.load())
+		{
+			m_openStatus = m_early->st;
+			if(m_early->layer)
+			{
+				m_early->layer->setWatch(std::function<bool()>());   // it names the EarlyOpen, which goes
+				m_layer = std::move(m_early->layer);
+				dressLayer();
+			}
+			m_openDone.store(true);
+		}
+		return m_openDone.load();
 	}
 
 	void publishIfChanged(int64_t qpc)
@@ -1220,6 +1727,8 @@ private:
 				      s.str().c_str());
 			return;
 		}
+		if(st.keptInst)
+			m_hand.storeDrew();   // ticket 5728: an empty tap of this frame is then a fault
 		if(pass == 0)
 			m_c.drawnFrames++;
 		else
@@ -1290,6 +1799,8 @@ private:
 		m_c.storeReentry += st.keptReentry;
 		m_c.storeAbsent += st.keptAbsent;
 		m_c.storeCut += st.keptCut;
+		m_c.storeLeft += st.keptLeft;   // ticket 5774
+		m_c.recsLeft = (std::max)(m_c.recsLeft, st.recsLeft);
 		if(pass == 0 && (st.keptAbsent || st.keptCut))
 		{
 			m_c.bridgedFrames++;
@@ -1333,7 +1844,7 @@ private:
 	// ticket 0789: the ownership handed to the layer (R5), the last one handed, and the previous accepted tap's header
 	ModelOwnership m_own;
 	uint64_t m_ownVersion = 1, m_ownGiven = 0;
-	uint32_t m_ownBitsGiven = 0;
+	uint32_t m_ownBitsGiven = 0, m_ownExeGiven = 0;
 	bool m_ownLiveGiven = false;
 	bool m_haveTapHdr = false;
 	uint32_t m_lastTapGen = 0, m_lastTapLatch = 0;
@@ -1350,6 +1861,8 @@ private:
 	std::atomic<bool> m_openDone{false};
 	c5r::Status m_openStatus;
 	std::thread m_openThread;
+	std::shared_ptr<EarlyOpen> m_early;   // ticket 5948: the open taken over at the load, until it is joined
+	bool m_armed = false, m_layerGiven = false;
 	int64_t m_openQpc = 0;
 	ULONG64 m_openCycles = 0;      // ticket 4885: the open's worker's cycle count at the last sample
 	bool m_cyclesSaid = false;
@@ -1511,5 +2024,42 @@ bool SameViewProj(const float a[16], const float b[16])
 
 void RegisterModelLayerFactory(ModelLayerFactory f) { g_layerFactory = f; }
 std::unique_ptr<ModelLayer> MakeModelLayer() { return g_layerFactory ? g_layerFactory() : nullptr; }
+
+// ---- ticket 5948 (srv_models_early.h) ----
+bool EarlyOpenWanted()
+{
+	std::lock_guard<std::mutex> lk(g_earlyMx);
+	return g_earlyArmed && !g_early && !EarlyOff();
+}
+bool EarlyOpenBegin(const std::wstring& dbPath, EarlyDbCheck check)
+{
+	std::lock_guard<std::mutex> lk(g_earlyMx);
+	if(!g_earlyArmed || g_early || dbPath.empty() || EarlyOff())
+		return false;
+	std::shared_ptr<EarlyOpen> e = std::make_shared<EarlyOpen>();
+	e->opt = g_earlyOpt;
+	e->db = dbPath;
+	e->check = std::move(check);
+	EarlyOpen* p = e.get();
+	try
+	{
+		e->th = std::thread([p]() { p->run(); });
+	}
+	catch(...)
+	{
+		RNote("LOUD: models: the early open's thread cannot start; the library is opened at the load as before (ticket 5948)");
+		return false;
+	}
+	SetThreadPriority((HANDLE)e->th.native_handle(), THREAD_PRIORITY_BELOW_NORMAL);   // the game's own loading goes first
+	g_early = e;
+	RNote("models: the model layer opens early, on a worker below normal priority (database '%ls'; ticket 5948)", dbPath.c_str());
+	return true;
+}
+void EarlyOpenStop()
+{
+	std::lock_guard<std::mutex> lk(g_earlyMx);
+	if(g_early && !g_earlyTaken)   // one a load has taken is the module's: ended here, the module would call it a failure
+		g_early->stop = true;
+}
 
 }  // namespace srvmodels

@@ -318,10 +318,13 @@ uint32_t smoothPasses(Grid& g) {
 }
 
 // ------------------------------------------------ step 5: extraction
+// Ticket 5946: which edge a pair of points came from (cell, slot, the x shift it was drawn at).
+struct EdgeRef { int x, y, s; float shift; };
 struct Poly {
     std::vector<MPt> p;
     int type = 0; bool closed = false; float wrapX = 0, wrapY = 0;
     int sx = 0, sy = 0, ss = 0;
+    std::vector<EdgeRef> edges;   // one per pair of p, only when asked for (ticket 5946)
 };
 
 void appendEdge(const Grid& g, const Cell& c, int s, float shift, std::vector<MPt>& out, int& lastKind, float& flag,
@@ -338,12 +341,13 @@ void appendEdge(const Grid& g, const Cell& c, int s, float shift, std::vector<MP
     (void)g;
 }
 
-bool trace(Grid& g, int sx, int sy, int ss, Poly& out) {
+bool trace(Grid& g, int sx, int sy, int ss, Poly& out, bool wantEdges) {
     out = Poly();
     out.sx = sx; out.sy = sy; out.ss = ss;
     Cell& start = g.cells[size_t(sy) * g.gw + sx];
     int lastKind = -1; float flag = 0.f; uint8_t prevByte = 0;
     appendEdge(g, start, ss, 0.f, out.p, lastKind, flag, prevByte);
+    if (wantEdges) out.edges.push_back(EdgeRef{sx, sy, ss, 0.f});
     const bool rev = reversedCode(start.code[ss]);
     if (!rev) out.type = start.cls == 0 ? 0 : 1; else out.type = start.cls == 1 ? 0 : 1;
     Cell* cur = &start; int curSlot = ss;
@@ -358,6 +362,7 @@ bool trace(Grid& g, int sx, int sy, int ss, Poly& out) {
         shift = float(k) * g.dx + shift;
         Cell& n = g.at(L.x, L.y);
         appendEdge(g, n, L.slot, shift, out.p, lastKind, flag, prevByte);
+        if (wantEdges) out.edges.push_back(EdgeRef{g.wrapX(L.x), L.y, L.slot, shift});
         cur->used[curSlot] = true;
         cur = &n; curSlot = L.slot;
         lastX = L.x; lastY = L.y; lastSlot = L.slot;
@@ -856,7 +861,8 @@ Status checkFrame(const MapFrame& fr) {
 
 // Steps 1-5 on a grid whose flags are given: the extracted polylines in rand order (step 6 order). smoothBad: step 4's
 // zero-tangent cases.
-void extractPolys(Grid& g, const std::vector<uint32_t>& flags, std::vector<Poly>& polys, uint32_t& smoothBad) {
+void extractPolys(Grid& g, const std::vector<uint32_t>& flags, std::vector<Poly>& polys, uint32_t& smoothBad,
+                  bool wantEdges = false) {
     makeOffsets(g);
     buildEdges(g, flags);
     buildLinks(g);
@@ -870,7 +876,7 @@ void extractPolys(Grid& g, const std::vector<uint32_t>& flags, std::vector<Poly>
                 if (s >= c.nOut || c.next[s].slot < 0 || c.used[s]) continue;
                 if (pass == 0 && c.prev[s].slot >= 0) continue;
                 Poly P;
-                if (trace(g, x, y, s, P)) polys.push_back(std::move(P));
+                if (trace(g, x, y, s, P, wantEdges)) polys.push_back(std::move(P));
             }
 }
 
@@ -960,6 +966,47 @@ Status coastPolylines(const MapFrame& fr, const std::vector<uint32_t>& plotFlags
         L.pts.resize(P.p.size());
         for (size_t i = 0; i < P.p.size(); ++i) { L.pts[i].x = P.p[i].x; L.pts[i].y = P.p[i].y; }
         out.push_back(std::move(L));
+    }
+    return Status::Ok();
+}
+
+Status coastEdgePoints(const MapFrame& fr, const std::vector<uint32_t>& plotFlags, uint32_t seed, std::vector<CoastEdge>& out) {
+    out.clear();
+    C5R_TRY(checkFrame(fr));
+    if (plotFlags.size() != size_t(fr.plotsW) * size_t(fr.plotsH))
+        return Status::fail(Err::BadLayout, "coastlines: " + num(int64_t(plotFlags.size())) + " plot flags for a " + num(fr.plotsW) +
+                            "x" + num(fr.plotsH) + " map");
+    Grid g(fr);
+    std::vector<uint32_t> flags;
+    C5R_TRY(gridFlagsOf(g, fr, plotFlags, flags));
+    std::vector<Poly> polys;
+    uint32_t bad = 0;
+    extractPolys(g, flags, polys, bad, true);
+    Crt rng(seed);
+    auto inMap = [&](int x, int y) { return y >= 0 && y < fr.plotsH && x >= 0 && x < fr.plotsW; };
+    for (Poly& P : polys) {
+        jitter(P, rng, bad);          // every line draws, the coast / ocean ones too: the sequence is the map's
+        if (P.type != 0) continue;
+        for (size_t i = 0; i < P.edges.size() && 2 * i + 1 < P.p.size(); ++i) {
+            const EdgeRef& e = P.edges[i];
+            const int code = g.cells[size_t(e.y) * size_t(g.gw) + size_t(e.x)].code[e.s], d = code % 6;
+            const Cube cc = g.cellCube(e.x, e.y);
+            Cube nc;
+            nc.q = cc.q + kDir[d][0]; nc.r = cc.r + kDir[d][1]; nc.s = cc.s + kDir[d][2];
+            int nx = 0, ny = 0;
+            g.cubeToCell(nc, nx, ny);
+            CoastEdge o;
+            o.x = fr.cellPlotX(e.x); o.y = fr.cellPlotY(e.y); o.d = d;
+            if (!inMap(o.x, o.y) || !inMap(fr.cellPlotX(g.wrapX(nx)), fr.cellPlotY(ny))) continue;   // the rim has no entry (8.1)
+            const V2 c = g.centre(cc);
+            const size_t first = reversedCode(code) ? 0 : 1;   // a forward edge is walked from its S end
+            for (size_t k = 0; k < 2; ++k) {
+                const MPt& m = P.p[2 * i + (k == 0 ? first : 1 - first)];
+                o.p[k].x = m.x - e.shift - c.x;
+                o.p[k].y = m.y - c.y;
+            }
+            out.push_back(o);
+        }
     }
     return Status::Ok();
 }
@@ -1133,7 +1180,7 @@ struct Fill {
 
 Status regionBlocks(const MapFrame& fr, const PlotTable& plots, const CoastCurves& cv, int bx0, int by0, int bx1,
                     int by1, std::vector<uint8_t>& out) {
-    const int nbx = fr.plotsW, nby = fr.plotsH + 4, sx = fr.samplesX(), sy = fr.samplesY();
+    const int nbx = fr.gridW(), nby = fr.gridH(), sx = fr.samplesX(), sy = fr.samplesY();   // 5850: the margin columns too
     if (nbx <= 0 || nby <= 0 || bx0 < 0 || by0 < 0 || bx1 > nbx || by1 > nby || bx0 >= bx1 || by0 >= by1)
         return Status::fail(Err::BadLayout, "region: block rectangle outside the map");
     if (plots.w != fr.plotsW || plots.h != fr.plotsH || plots.plots.size() != size_t(plots.w) * plots.h)
@@ -1222,7 +1269,7 @@ Status regionBlocks(const MapFrame& fr, const PlotTable& plots, const CoastCurve
 }
 
 Status regionField(const MapFrame& fr, const PlotTable& plots, const CoastCurves& cv, std::vector<uint8_t>& out) {
-    return regionBlocks(fr, plots, cv, 0, 0, fr.plotsW, fr.plotsH + 4, out);
+    return regionBlocks(fr, plots, cv, 0, 0, fr.gridW(), fr.gridH(), out);
 }
 
 }} // namespace c5r::liveterrain

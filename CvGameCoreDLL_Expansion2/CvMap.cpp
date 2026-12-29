@@ -859,12 +859,12 @@ void CvRiver::AddPlot(CvPlot* pPlot)
 
 //	--------------------------------------------------------------------------------
 #if !defined(VP64_SPEED_SMALLHEAP)
-#line 862
+#line 861
 vector<CvPlot*> CvRiver::GetPlots() const
 #else
 const vector<CvPlot*>& CvRiver::GetPlots() const // VP64 (ticket 5181): no copy per call
 #endif
-#line 863
+#line 862
 {
 	return m_vPlots;
 }
@@ -926,6 +926,7 @@ CvMap::CvMap()
 	, m_bWrapX(false)
 	, m_bWrapY(false)
 	, m_bMapGenerated(false)
+	, m_bFreshFromSave(false)
 	, m_paiNumResource()
 	, m_paiNumResourceOnLand()
 	, m_pMapPlots(NULL)
@@ -1186,7 +1187,7 @@ void CvMap::uninit()
 #if defined(VP64_SPEED_TRADE)
 	VP64Trade::GameReset(); // the trade package (ticket 4808): every new game, load and exit empties the store
 #endif
-#line 1182
+#line 1181
 	m_paiNumResource.uninit();
 	m_paiNumResourceOnLand.uninit();
 
@@ -1288,6 +1289,7 @@ void CvMap::reset(CvMapInitData* pInitInfo)
 	m_viTerrainPlotCounts.assign(NUM_TERRAIN_TYPES, 0);
 
 	m_vDeferredFogPlots.clear();
+	m_bFreshFromSave = false;
 
 	gDLL->DoMapSetup(numPlots());
 }
@@ -2269,6 +2271,7 @@ void CvMap::Read(FDataStream& kStream)
 	updateAdjacency();
 
 	gDLL->DoMapSetup(numPlots());
+	m_bFreshFromSave = true;
 
 	if (MOD_EVENTS_TERRAFORMING)
 		GAMEEVENTINVOKE_HOOK(GAMEEVENT_TerraformingMap, TERRAFORMINGEVENT_LOAD, 1);
@@ -3027,6 +3030,15 @@ CvLandmass* CvMap::nextLandmass(int* pIterIdx, bool bRev)
 	else
 		(*pIterIdx)++;
 	return m_landmasses.GetAt(*pIterIdx);
+}
+
+//	--------------------------------------------------------------------------------
+/// True once after the map was read from a save
+bool CvMap::takeFreshFromSave()
+{
+	const bool bFresh = m_bFreshFromSave;
+	m_bFreshFromSave = false;
+	return bFresh;
 }
 
 //	--------------------------------------------------------------------------------

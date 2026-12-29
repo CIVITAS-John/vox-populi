@@ -67,14 +67,54 @@ bool Fail(std::string& why, const char* w)
 
 // ---- the jobs (pure) ----
 
+ShadowJob* ShadowJobs::find(uint32_t file, uint32_t part, const float stock[16])
+{
+	for(ShadowJob& e : m_jobs)
+		if(e.file == file && e.part == part && OriginKey(e.stock[12]) == OriginKey(stock[12]) &&
+		   OriginKey(e.stock[13]) == OriginKey(stock[13]) && OriginKey(e.stock[14]) == OriginKey(stock[14]))
+			return &e;
+	return nullptr;
+}
+
 bool ShadowJobs::add(const ShadowJob& j)
 {
-	for(const ShadowJob& e : m_jobs)
-		if(e.file == j.file && e.part == j.part && OriginKey(e.stock[12]) == OriginKey(j.stock[12]) &&
-		   OriginKey(e.stock[13]) == OriginKey(j.stock[13]) && OriginKey(e.stock[14]) == OriginKey(j.stock[14]))
-			return false;
+	if(ShadowJob* e = find(j.file, j.part, j.stock))
+	{
+		e->held = true;
+		return false;
+	}
 	m_jobs.push_back(j);
+	m_jobs.back().held = true;
+	m_jobs.back().absent = 0;
 	return true;
+}
+
+void ShadowJobs::see(uint32_t file, uint32_t part, const float stock[16])
+{
+	if(ShadowJob* e = find(file, part, stock))
+		e->held = true;
+}
+
+void ShadowJobs::beginTap()
+{
+	for(ShadowJob& e : m_jobs)
+		e.held = false;
+}
+
+size_t ShadowJobs::endTap(const JobTap& t)
+{
+	const size_t before = m_jobs.size();
+	m_jobs.erase(std::remove_if(m_jobs.begin(), m_jobs.end(),
+	                            [&](ShadowJob& j) {
+		                            if(j.held)
+			                            j.absent = 0;
+		                            else if(t.evidence && t.haveVp && (j.bit & t.tappedBits) &&
+		                                    PointOnScreen(j.stock[12], j.stock[13], j.stock[14], t.vp, t.period))
+			                            return ++j.absent >= kJobAbsentTaps;
+		                            return false;
+	                            }),
+	             m_jobs.end());
+	return before - m_jobs.size();
 }
 
 void ShadowJobs::clear() { m_jobs.clear(); }
@@ -118,6 +158,22 @@ bool JobReachesMap(const ShadowJob& j, const float sm0[16], float period)
 		for(const float* r : {j.stock, j.moved})
 			if(OriginReaches(r[12] + (float)k * (wraps ? period : 0.0f), r[13], r[14], sm0))
 				return true;
+	return false;
+}
+
+bool PointOnScreen(float x, float y, float z, const float m[16], float period)
+{
+	const bool wraps = std::isfinite(period) && period > 0;
+	for(int k = wraps ? -1 : 0; k <= (wraps ? 1 : 0); ++k)
+	{
+		const float px = x + (float)k * (wraps ? period : 0.0f);
+		const float cx = px * m[0] + y * m[4] + z * m[8] + m[12];
+		const float cy = px * m[1] + y * m[5] + z * m[9] + m[13];
+		const float cz = px * m[2] + y * m[6] + z * m[10] + m[14];
+		const float cw = px * m[3] + y * m[7] + z * m[11] + m[15];
+		if(cw > 1e-6f && std::fabs(cx) <= kJobOnScreen * cw && std::fabs(cy) <= kJobOnScreen * cw && cz >= 0.0f && cz <= cw)
+			return true;
+	}
 	return false;
 }
 

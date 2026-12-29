@@ -303,7 +303,8 @@ def count_log(path: Path) -> dict:
             'mismatches': int(m[-1][2]) if m else None,
             'lua_verified': int(lua[-1][0]) if lua else None, 'lua_mismatches': int(lua[-1][1]) if lua else None,
             'mismatch_lines': txt.count('VERIFY MISMATCH'), 'fallback_lines': txt.count('boot: FALLBACK'),
-            'purity': next((ln.strip() for ln in txt.splitlines() if 'boot: purity:' in ln), None)}
+            'purity': next((ln.strip() for ln in txt.splitlines() if 'boot: purity:' in ln), None),
+            **_common.fight_lines(txt)}      # ticket 5795
 
 
 def arm_verdict(arm_rc, c) -> tuple[bool, str]:
@@ -325,6 +326,7 @@ def arm_verdict(arm_rc, c) -> tuple[bool, str]:
         bad.append(f"{c['mismatch_lines']} VERIFY MISMATCH lines")
     if c['fallback_lines']:
         bad.append('the proxy fell back to the 32-bit DLL (boot: FALLBACK)')
+    bad += _common.fight_faults(c)
     if bad:
         return False, '; '.join(bad)
     return True, (f"{c['verified']} answers verified, 0 mismatches, 0 lock errors"

@@ -47,6 +47,13 @@ uint64_t g_dropped = 0, g_droppedSinceDrain = 0;
 Counters g_c = {};
 Counters2 g_c2 = {};
 std::unordered_map<uint32_t, Pending> g_pending;   // layout patches before the first snapshot (no table yet)
+// Ticket 5891: the published table is another game's (MarkTableStale: a new game or a load began) until the next snapshot
+// ends; g_staleMarks counts the marks, g_snapMark is the count a snapshot began at (a mark during it keeps the table stale).
+bool g_stale = false;
+uint64_t g_staleMarks = 0, g_snapMark = 0;
+// Ticket 5895: the snapshot being filled is a load's (MarkLoadSnapshot); g_loadGen is the newest load snapshot's generation
+bool g_buildIsLoad = false;
+uint32_t g_loadGen = 0;
 
 // ---- issue 4452 (epic 0375): the unit table, the player table, the path and combat side tables ----
 volatile LONG g_unitsEnabled = 0;
@@ -575,13 +582,18 @@ void BeginSnapshot(uint32_t width, uint32_t height)
 	AcquireSRWLockExclusive(&g_lock);
 	// Issue 3303: the layout fields have no pure getter; a snapshot of the same grid keeps the ones the events gave.
 	// The new table is built beside the published one; the reader sees the old table until EndSnapshot.
-	if (width == g_w && height == g_h && g_plots.size() == n)
+	// Ticket 5891: not from a stale table (another game's layout); the new game's own wait in g_pending.
+	g_snapMark = g_staleMarks;
+	if (g_stale)
+		++g_c2.staleCarrySkipped;
+	else if (width == g_w && height == g_h && g_plots.size() == n)
 		for (size_t i = 0; i < n; ++i)
 			if (g_plots[i].known & 2)
 				ApplyMask(fresh[i], kFLayoutAll, g_plots[i]);
 	g_build.swap(fresh);
 	g_bw = width; g_bh = height;
 	g_inSnapshot = true;
+	g_buildIsLoad = false;   // ticket 5895: MarkLoadSnapshot says so for this snapshot
 	ReleaseSRWLockExclusive(&g_lock);
 }
 
@@ -590,7 +602,9 @@ void SetPlot(uint32_t index, const PlotRecord& r)
 	if (!g_enabled) return;
 	AcquireSRWLockExclusive(&g_lock);
 	std::vector<PlotRecord>& t = g_inSnapshot ? g_build : g_plots;
-	if (index < t.size())
+	if (g_stale && !g_inSnapshot)
+		++g_c2.staleDropped;   // ticket 5891: another game's table; the coming snapshot reads the plot
+	else if (index < t.size())
 	{
 		PlotRecord x = r;
 		x.changeGen = g_gen + (g_inSnapshot ? 1 : 0);
@@ -609,9 +623,13 @@ bool UpdatePlot(uint32_t index, uint32_t mask, const PlotRecord& v)
 	bool changed = false;
 	AcquireSRWLockExclusive(&g_lock);
 	std::vector<PlotRecord>& t = g_inSnapshot ? g_build : g_plots;
-	if (t.empty() && !g_inSnapshot)
+	// Ticket 5891: a stale table (a new game or a load began, its snapshot not yet taken) is treated as no table: the
+	// writes are the new game's plots at the new game's indices and must not reach the previous game's table.
+	if ((t.empty() || g_stale) && !g_inSnapshot)
 	{
 		const uint32_t lm = mask & kFLayoutAll;
+		if (g_stale && (mask & ~kFLayoutAll))
+			++g_c2.staleDropped;   // the getter fields: the coming snapshot reads them
 		if (lm)
 		{
 			auto it = g_pending.find(index);
@@ -681,7 +699,15 @@ void EndSnapshot()
 		g_changed.clear();
 		g_changedMark.assign(g_plots.size(), 0);
 		g_inSnapshot = false;
+		if (g_stale && g_snapMark == g_staleMarks)
+		{
+			g_stale = false;   // ticket 5891: the new game's table is published (a mark during the snapshot keeps it)
+			++g_c2.staleCleared;
+		}
 		++g_gen;
+		if (g_buildIsLoad)
+			g_loadGen = g_gen;   // ticket 5895: published with the table, under the same lock
+		g_buildIsLoad = false;
 		++g_c.snapshots;
 		Event e = {};
 		e.kind = kSnapshot; e.plot = -1; e.turn = -1;
@@ -748,6 +774,27 @@ void CopyPlots(std::vector<PlotRecord>& out, uint32_t& snapshotGen, uint32_t& wi
 	ReleaseSRWLockShared(&g_lock);
 }
 
+// Ticket 5895 (srv_feed.h). FEED_LOADGEN_TODAY (the failing-first build of the tests): the call does nothing, as before
+// the ticket.
+void MarkLoadSnapshot()
+{
+	if (!g_enabled) return;
+#ifndef FEED_LOADGEN_TODAY
+	AcquireSRWLockExclusive(&g_lock);
+	if (g_inSnapshot)
+		g_buildIsLoad = true;
+	ReleaseSRWLockExclusive(&g_lock);
+#endif
+}
+
+uint32_t LoadSnapshotGen()
+{
+	AcquireSRWLockShared(&g_lock);
+	const uint32_t g = g_loadGen;
+	ReleaseSRWLockShared(&g_lock);
+	return g;
+}
+
 bool GetPlot(uint32_t index, PlotRecord& out)
 {
 	AcquireSRWLockShared(&g_lock);
@@ -762,6 +809,28 @@ void GetSize(uint32_t& width, uint32_t& height)
 	AcquireSRWLockShared(&g_lock);
 	width = g_w; height = g_h;
 	ReleaseSRWLockShared(&g_lock);
+}
+
+// Ticket 5891 (srv_feed_server.h). FEED_STALE_TODAY (the failing-first build of the tests): the mark does nothing, as
+// before the ticket.
+void MarkTableStale()
+{
+	if (!g_enabled) return;
+#ifndef FEED_STALE_TODAY
+	AcquireSRWLockExclusive(&g_lock);
+	g_stale = true;
+	++g_staleMarks;
+	++g_c2.staleMarks;
+	ReleaseSRWLockExclusive(&g_lock);
+#endif
+}
+
+bool TableStale()
+{
+	AcquireSRWLockShared(&g_lock);
+	const bool b = g_enabled != 0 && g_stale;
+	ReleaseSRWLockShared(&g_lock);
+	return b;
 }
 
 void SetEnabled(bool on) { InterlockedExchange(&g_enabled, on ? 1 : 0); }
@@ -807,6 +876,8 @@ void ResetForTest()
 	g_events.clear(); g_changed.clear(); g_changedMark.clear(); g_plots.clear(); g_build.clear(); g_pending.clear();
 	g_w = g_h = 0; g_bw = g_bh = 0; g_gen = 0;
 	g_inSnapshot = false; g_dirty = false;
+	g_stale = false; g_staleMarks = g_snapMark = 0;   // ticket 5891
+	g_buildIsLoad = false; g_loadGen = 0;               // ticket 5895
 	g_dropped = g_droppedSinceDrain = 0;
 	g_c = Counters();
 	g_c2 = Counters2();

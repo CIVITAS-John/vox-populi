@@ -85,18 +85,29 @@ public:
 	// route cells to clear (bit 0x02 where the tap's route curves ran on bare plots, trees.md 14.1): the reader takes the
 	// clear source's bits out of the EXE's grid before the overlays are ORed in. null, null: none. Moves generation() on.
 	void setRoads(std::shared_ptr<const c5r::forest::CutSource> roads, std::shared_ptr<const c5r::forest::CutSource> clear);
+	// Ticket 5887 ([Extras] WonderPlacement, the clearing; research/05 wonder-placement.md 7.10.13): the moved wonders' tree
+	// cut at their new spots (ORed in as the roads') and the cells of their stock spots to clear (taken out of the EXE's
+	// grid with the roads' clear). null, null: none (the extra off: bitsAt and clearAt are the values before 5887). Moves
+	// generation() on.
+	void setWonders(std::shared_ptr<const c5r::forest::CutSource> add, std::shared_ptr<const c5r::forest::CutSource> clear);
 	uint8_t bitsAt(float worldX, float worldY) const
 	{
-		return (m_src ? m_src->bitsAt(worldX, worldY) : 0) | (m_roads ? m_roads->bitsAt(worldX, worldY) : 0);
+		return (m_src ? m_src->bitsAt(worldX, worldY) : 0) | (m_roads ? m_roads->bitsAt(worldX, worldY) : 0) |
+		       (m_wAdd ? m_wAdd->bitsAt(worldX, worldY) : 0);
 	}
-	uint8_t clearAt(float worldX, float worldY) const { return m_clear ? m_clear->bitsAt(worldX, worldY) : 0; }
+	uint8_t clearAt(float worldX, float worldY) const
+	{
+		return (m_clear ? m_clear->bitsAt(worldX, worldY) : 0) | (m_wClear ? m_wClear->bitsAt(worldX, worldY) : 0);
+	}
 	uint64_t generation() const { return m_gen; }
 	bool active() const { return (bool)m_src; }   // the farm's source (as before ticket 4934)
 	bool roadsActive() const { return m_roads || m_clear; }
+	bool wondersActive() const { return m_wAdd || m_wClear; }
 
 private:
 	std::shared_ptr<const c5r::forest::CutSource> m_src;
 	std::shared_ptr<const c5r::forest::CutSource> m_roads, m_clear;
+	std::shared_ptr<const c5r::forest::CutSource> m_wAdd, m_wClear;   // ticket 5887
 	uint64_t m_gen = 0;
 };
 CutOverlay& CutOverlaySlot();
@@ -120,6 +131,8 @@ public:
 	// its generation added).
 	uint8_t bitsAt(float worldX, float worldY) const override;
 	uint64_t generation() const override;
+	// Ticket 5887: the applied EXE grid's own bits at a world point, without CutOverlaySlot()'s (0 without a grid).
+	uint8_t exeBitsAt(float worldX, float worldY) const;
 
 	State state() const;
 	bool installFailure() const;          // the scene's fatal route (D118 / D125); the reason is lastWhy()

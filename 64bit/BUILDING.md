@@ -88,7 +88,7 @@ Whether `deps/dll.lock` is present decides how the DLL source is taken:
 
 - **Without `deps/dll.lock`** (the layout above: this folder built with the DLL source it sits in) the source is
   taken as it is, with no pin; `--unlocked` is not needed and changes nothing. The DLL's version string and the build
-  id name the DLL repository's `git describe` and HEAD (`unknown` without git). The proxy's interface model in
+  id name the DLL repository's `git describe` (nearest `Release-*` or `vd-x64-*` tag) and HEAD (`unknown` without git). The proxy's interface model in
   `proxy/model` must match the DLL that is built, so the build first regenerates it from that source's headers (a few
   minutes; a later build of the same inputs reuses the result). When it differs from the committed model, its five
   generated files (`interfaces.json`, `slot-proof.json`, `lua.json`, `model.json`, `policy-table.tsv`) are written

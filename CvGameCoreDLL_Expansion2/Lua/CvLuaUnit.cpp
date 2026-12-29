@@ -1058,17 +1058,11 @@ int CvLuaUnit::lGetMeleeAttackFromPlot(lua_State* L)
 	CvPlot* pToPlot = CvLuaPlot::GetInstance(L, 2);
 	CvPlot* pFromPlot = pUnit->plot();
 
-	if (pUnit->GeneratePath(pToPlot))
-	{
-		CvPathNodeArray path = pUnit->GetLastPath();
-		if (path.size() >= 2)
-		{
-			CvPathNode secondLastNode = path.at(path.size() - 2);
-			CvPlot* pEnd = GC.getMap().plot(secondLastNode.m_iX, secondLastNode.m_iY);
-			if (pEnd)
-				pFromPlot = pEnd;
-		}
-	}
+	//no caching! this is only a question, the unit may have a queued move which needs its own path
+	SPathFinderUserData data(pUnit, 0);
+	SPath path = GC.GetPathFinder().GetPath(pFromPlot, pToPlot, data);
+	if (path.length() >= 2)
+		pFromPlot = path.get(path.length() - 2);
 
 	CvLuaPlot::Push(L, pFromPlot);
 	return 1;
@@ -2597,7 +2591,7 @@ int CvLuaUnit::lLinkUnits(lua_State* L)
 {
 	CvUnit* pkUnit = GetInstance(L);
 
-	pkUnit->LinkUnits();
+	pkUnit->ChooseLinkUnits();
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -2605,7 +2599,7 @@ int CvLuaUnit::lLinkUnits(lua_State* L)
 int CvLuaUnit::lUnlinkUnits(lua_State* L)
 {
 	CvUnit* pkUnit = GetInstance(L);
-	pkUnit->UnlinkUnits();
+	pkUnit->ChooseUnlinkUnits();
 
 	return 0;
 }
@@ -2615,7 +2609,7 @@ int CvLuaUnit::lMoveLinkedLeader(lua_State* L)
 	CvUnit* pkUnit = GetInstance(L);
 	CvPlot* pkDestPlot = CvLuaPlot::GetInstance(L, 2);
 
-	pkUnit->MoveLinkedLeader(pkDestPlot);
+	pkUnit->ChooseLinkedLeaderMovement(pkDestPlot);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -2625,7 +2619,7 @@ int CvLuaUnit::lDoGroupMovement(lua_State* L)
 	CvUnit* pkUnit = GetInstance(L);
 	CvPlot* pkDestPlot = CvLuaPlot::GetInstance(L, 2);
 
-	pkUnit->DoGroupMovement(pkDestPlot);
+	pkUnit->ChooseGroupMovement(pkDestPlot);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -2634,7 +2628,7 @@ int CvLuaUnit::lGetSquadNumber(lua_State* L)
 {
 	CvUnit* pkUnit = GetInstance(L);
 
-	const int iResult = pkUnit->GetSquadNumber();
+	const int iResult = pkUnit->GetSquadNumberShown();
 	lua_pushinteger(L, iResult);
 	return 1;
 }
@@ -2645,7 +2639,7 @@ int CvLuaUnit::lAssignToSquad(lua_State* L)
 	CvUnit* pkUnit = GetInstance(L);
 	const int iNewValue = lua_tointeger(L, 2);
 
-	pkUnit->AssignToSquad(iNewValue);
+	pkUnit->ChooseSquad(iNewValue);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -2654,7 +2648,7 @@ int CvLuaUnit::lRemoveFromSquad(lua_State* L)
 {
 	CvUnit* pkUnit = GetInstance(L);
 
-	pkUnit->RemoveFromSquad();
+	pkUnit->ChooseSquad(-1);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -2665,7 +2659,7 @@ int CvLuaUnit::lDoSquadMovement(lua_State* L)
 	CvPlot* pkDestPlot = CvLuaPlot::GetInstance(L, 2);
 	const int bEscort = lua_toboolean(L, 3);
 
-	pkUnit->DoSquadMovement(pkDestPlot, bEscort);
+	pkUnit->ChooseSquadMovement(pkDestPlot, bEscort != 0);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -2675,7 +2669,7 @@ int CvLuaUnit::lSetSquadEndMovementType(lua_State* L)
 	CvUnit* pkUnit = GetInstance(L);
 	const SquadsEndMovementType iNewValue = (SquadsEndMovementType)lua_tointeger(L, 2);
 
-	pkUnit->SetSquadEndMovementType(iNewValue);
+	pkUnit->ChooseSquadEndMovementType(iNewValue);
 	return 0;
 }
 //------------------------------------------------------------------------------

@@ -13,7 +13,13 @@ turn 4, --type2-phase2; formation seed 0):
              death): W348's kn-sc0-3 shape (18.124 (3): main 4 marks and 1 phase-4 death, stock 5 / 0). The new path.
   rm_kn_sp   a Knight (0 -> 5) on a full-strength Spearman (0 -> 50: about half its figures). The new path.
   rm_ctl     5130's wh_knight (Knight 0 -> 20: one attacker planned death; Spearman 0 -> 36): the switch is not read.
-  rm_kill    a Knight (0 -> 5) kills a full-strength Scout (0 -> 100): the switch is not read (a kill, follow-up K1).
+  rm_kill    a Knight (0 -> 5) kills a Warrior at 50 damage (50 -> 100: figures 0-5 of its 12 stand): 5518's switch
+             is not read (a kill); 5600's (CombatParams::rider_marks_all_in_kill_without_attacker_deaths,
+             unit-combat-server.md 18.126) is: the riders' corridors hold 4 of the 6, so the rule marks those 4 and
+             leaves 2 spares, each struck in phase 4 by its own rider (W358e, 2026-12-16, seeds 1-3, tool and product:
+             4 marks, phase-4 deaths figure 3 at 3.233 s and figure 2 at 3.333 s, End 4.333 s), where main's
+             any-distance fill marks 5 and leaves figure 2 (End 4.333 s). The kill case. (Before W358e it was the Knight
+             on a full-strength Scout, where the rule changes nothing in this geometry: GAP 2, gap2.txt.)
 Each case runs per seed in two modes: `tool` (trigger_scene's library defaults with --type2-phase2) and `product`
 (--product: the server's switch set, 5185). Per run, from the core's steps.csv and moves.csv (--dump-core): the attacker's
 and the defender's deaths (figures with a `dying` step), the riders' first ride end (the latest over the riders of each
@@ -24,13 +30,17 @@ EXE passes a run when trigger_scene exits OK and:
   path cases (rm_kn_sc, rm_kn_sp): riders rode, the attacker lost no figure, the defender kept at least one, and every
   planned death was marked with no phase-4 death (marks == defender deaths, phase-4 deaths 0; 18.124 (2): the riders
   mark every open planned death; these shapes' corridors hold them all) and the end is under 12 s;
-  controls (rm_ctl, rm_kill): trigger_scene OK (with --exe-base: equal to the base, below).
---expect-fail: the path cases' expectation is applied to EXE and the arm passes when EVERY path run breaks it (a
-trigger_scene built before 5518 or with the switch's default false: one planned death left for phase 4); the controls
-keep theirs.
---exe-base BASE (a trigger_scene built before 5518, or with the switch's default false): BASE runs too (WORK/base/...);
-a control passes only when its four files (steps.csv, moves.csv, hits.csv, triggers.log) are byte-equal to BASE's, a
-path case only when they differ.
+  controls (rm_ctl): trigger_scene OK (with --exe-base: equal to the base, below);
+  the kill case (rm_kill, 5600): riders rode, the attacker lost no figure, every defender figure died, the marks were
+  ride deaths, and every death but two was marked: two phase-4 deaths (the two spares outside every corridor, main
+  leaves one) with marks + phase-4 deaths = the defender's deaths, and the end is under 12 s.
+--expect-fail: the path cases' and the kill case's expectations are applied to EXE and the arm passes when EVERY such
+run breaks them (a trigger_scene built before 5518 or 5600, or with the switch's default false: one planned death left
+for phase 4); the controls keep theirs.
+--exe-base BASE (a trigger_scene built before 5518 or 5600, or with the switch's default false): BASE runs too
+(WORK/base/...); a control passes only when its four files (steps.csv, moves.csv, hits.csv, triggers.log) are
+byte-equal to BASE's, a path case only when they differ, the kill case only when they differ and its end is not later
+than BASE's (D211).
 Prints one row per run and `RESULT PASS|FAIL n/m`; exit 0 on PASS, 1 on FAIL, 2 on usage. Names from the install go only
 into WORK (triggers.log), never into git; the CSV holds numbers and case names only. Python standard library. Own code
 (GPL-3.0-or-later).
@@ -44,12 +54,12 @@ import sys
 
 STEP = 1.0 / 30.0
 LIMIT = 12.0
-# label: (kind, attacker, defender); kind 'path' takes 5518's path, 'control' does not
+# label: (kind, attacker, defender); kind 'path' takes 5518's path, 'kill' 5600's, 'control' neither
 CASES = {
     'rm_kn_sc': ('path', '0:6001:UNIT_KNIGHT:10:10:0:5:100', '63:6002:UNIT_SCOUT:11:10:0:80:100'),
     'rm_kn_sp': ('path', '0:6003:UNIT_KNIGHT:10:10:0:5:100', '63:6004:UNIT_SPEARMAN:11:10:0:50:100'),
     'rm_ctl': ('control', '0:6005:UNIT_KNIGHT:10:10:0:20:100', '63:6006:UNIT_SPEARMAN:11:10:0:36:100'),
-    'rm_kill': ('control', '0:6007:UNIT_KNIGHT:10:10:0:5:100', '63:6008:UNIT_SCOUT:11:10:0:100:100'),
+    'rm_kill': ('kill', '0:6007:UNIT_KNIGHT:10:10:0:5:100', '63:6008:UNIT_WARRIOR:11:10:50:100:100'),   # 5600
 }
 MODES = {'tool': ['--type2-phase2'], 'product': ['--product']}
 FILES = ('steps.csv', 'moves.csv', 'hits.csv', 'triggers.log')
@@ -126,6 +136,14 @@ def meets_path(r):
             0 <= r['end'] < LIMIT - 1e-6)
 
 
+def meets_kill(r):
+    """5600 (rm_kill, W358e): a kill whose marks are ride deaths and whose two spares die in phase 4 (main: one), every
+    death either, before the limit"""
+    return (r['ok'] and r['riders'] > 0 and r['att_dead'] == 0 and 0 < r['def_dead'] == r['def_figs'] and
+            r['marks'] == r['marks_all'] and r['p4'] == 2 and r['marks'] + r['p4'] == r['def_dead'] and
+            0 <= r['end'] < LIMIT - 1e-6)
+
+
 def same_files(x, y):
     for f in FILES:
         px, py = pathlib.Path(x) / f, pathlib.Path(y) / f
@@ -169,11 +187,15 @@ def main():
                 checks = []
                 if kind == 'path':
                     checks.append(('breaks' if a.expect_fail else 'marks', r['ok'] and meets_path(r) != a.expect_fail))
+                elif kind == 'kill':   # 5600
+                    checks.append(('breaks' if a.expect_fail else 'marks', r['ok'] and meets_kill(r) != a.expect_fail))
                 else:
                     checks.append(('ok', r['ok']))
                 if b is not None:
                     eq = b['ok'] and r['ok'] and same_files(r['out'], b['out'])
-                    checks.append(('differs', not eq) if kind == 'path' else ('same', eq))
+                    checks.append(('differs', not eq) if kind in ('path', 'kill') else ('same', eq))
+                    if kind == 'kill':   # 5600, D211: no later end than the base
+                        checks.append(('not_later', b['ok'] and r['ok'] and r['end'] <= b['end'] + 1e-9))
                 ok = all(c[1] for c in checks)
                 total += 1
                 passed += ok

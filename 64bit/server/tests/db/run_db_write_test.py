@@ -15,7 +15,7 @@ from BIN on two copies of a game-shaped database placed in DIR:
 
 Inputs (issue 0152: each has a stable default, so only --out is needed):
   --bin   default: <release of deps/dll.lock>/bin, the pinned layout (COMMON 18; the rule of tools/d10/run_d10.py,
-          issue 0133). A re-pin moves it.
+          issue 0133), its <pins_dir> being the setting of that name (tools/release/settings.py). A re-pin moves it.
   --deps  default: not needed. The import library is made in DIR from the export table of BIN's own
           CvGameDatabase_x64.dll (llvm-lib /def), so it names exactly the DLL the test runs with. With --deps, the
           build_all.py --out folder's stubs/CvGameDatabase_x64.lib is used instead (as before 0152).
@@ -50,6 +50,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+sys.path.append(str(REPO / 'tools' / 'release'))
+import settings  # noqa: E402
 SRC_DB_CPP = REPO / 'server' / 'src' / 'remote' / 'srv_remote_db.cpp'
 BLOCK = re.compile(r'^// BEGIN 0129 COPY TUNING.*?^// END 0129 COPY TUNING$', re.S | re.M)
 DB_LIB = 'CvGameDatabase_x64'
@@ -62,16 +64,20 @@ def load_x64build():
     return mod
 
 
-def lock_release_dir(lock):
-    """The release folder a deps/*.lock names: the first absolute path in its `release` value, continuation lines
-    included. None when the file or the path is missing. (The same rule as tools/d10/run_d10.py lock_release_dir.)"""
+def lock_release_dir(lock, environ=None):
+    """The release folder a deps/*.lock names: the first path in its `release` value, continuation lines included,
+    `<pins_dir>` (ticket 0765: the lock is exported and names no machine folder) and %VAR% resolved by settings.py.
+    None when the file, the path or the setting is missing. (The same rule as tools/d10/run_d10.py lock_release_dir.)"""
     try:
         text = Path(lock).read_text(encoding='utf-8')
     except OSError:
         return None
     m = re.search(r'^release\s*=(.*(?:\n[ \t].*)*)', text, re.M)
-    p = re.search(r'[A-Za-z]:/[^\s(),]+', m.group(1)) if m else None
-    return Path(p.group(0).rstrip('/')) if p else None
+    p = re.search(r'(?:[A-Za-z]:|<pins_dir>|%[A-Za-z_][A-Za-z0-9_]*%)/[^\s(),]+', m.group(1)) if m else None
+    try:
+        return settings.resolve_placeholder(p.group(0).rstrip('/'), f'{lock} `release`', environ) if p else None
+    except settings.SettingError:
+        return None
 
 
 _X64_RELEASE = lock_release_dir(REPO / 'deps' / 'dll.lock')
@@ -214,7 +220,7 @@ def main():
     ap.add_argument('--quietlock-override', metavar='"WHO: WHY"', help='COMMON rule 16 (emergencies only)')
     a = ap.parse_args()
     if a.bin is None:
-        ap.error('deps/dll.lock names no release folder: pass --bin')
+        ap.error('deps/dll.lock names no release folder, or the setting pins_dir is not set: pass --bin')
     if a.src and a.fork:
         ap.error('--fork only says where to take the source from when --src is not given')
 
@@ -249,7 +255,8 @@ def main():
         + m.group(0) + '\n', encoding='utf-8')
     for f in (DB_LIB + '.dll', 'lua51_x64.dll'):
         if not (a.bin / f).exists():
-            print(f'run_db_write_test: {a.bin / f} not found')
+            print(f'run_db_write_test: {a.bin / f} not found' + (' (the folder deps/dll.lock `release` names is not laid '
+                                                                  'out here: pass --bin)' if a.bin == DEFAULT_BIN else ''))
             return 2
         shutil.copy2(a.bin / f, build / f)
 

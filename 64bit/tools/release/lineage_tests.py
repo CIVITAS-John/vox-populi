@@ -53,8 +53,9 @@ CARRY = {
 
 # (name, test file or None, plain python) in instsuites.sh's order; plain = not -I (lupa in the user site)
 OWN_FIX_TESTS = ('test_vp_own_fixes_highlight', 'test_vp_own_fixes_techpanel', 'test_vp_own_fixes',
-                 'test_vp_own_fixes_actions', 'test_vp_own_fixes_eui')
-OTHER_TESTS = ('test_vpfix_build', 'test_vp551', 'test_vp55', 'test_vpfix', 'test_vpui')
+                 'test_vp_own_fixes_actions', 'test_vp_own_fixes_eui', 'test_vp_own_fixes_seat',
+                 'test_vp_own_fixes_courthouse')
+OTHER_TESTS = ('test_vpfix_build', 'test_vp551', 'test_vp55', 'test_vpfix', 'test_vpfix_courthouse', 'test_vpui')
 TESTS = '/'.join(('tools', 'installer', 'tests'))
 
 

@@ -250,6 +250,38 @@ int main()
             sameRun("C5_RENDER_PARTICLE_CULL", "0", "cull off vs on, two perspective views", o);
             open->Release();
         }
+        // ticket 5930: past the north and south edge of the world box the sprites go on (stock's rectangle is not clamped
+        // in y). A top-down view centred on each edge, mask 1 everywhere: the strip well past the box is covered like the
+        // strip inside it.
+        {
+            ID3D11ShaderResourceView* open = cloudtest::makeMask(d.dev, 64, [](float, float, uint8_t c[4]) {
+                c[0] = 0; c[1] = 255; c[2] = 0; c[3] = 255;
+            });
+            for (int north = 0; north < 2; ++north) {
+                const float cy = north ? in.world.maxY : in.world.minY;   // the edge in the picture's middle row
+                View edge = view;
+                edge.viewProj[13] = -cy / 512.0f;
+                ParticleInput e = in;
+                e.mask = open;
+                e.views = &edge;
+                CHECK(r.reset(1000.0f, 900.0f, 11).ok());
+                t.clear(d.ctx, baseF);
+                ParticleStats es;
+                CHECK(r.frame(d.ctx, e, &es).ok());
+                std::vector<uint8_t> pic;
+                CHECK(t.readColour(d.dev, d.ctx, pic));
+                // 4 world units a row; y up. 200 to 480 units past the edge, and the same strip inside
+                uint32_t tOut, tIn;
+                const uint32_t top = changed(pic, 0, kPx, 8, 78, north ? &tOut : &tIn);
+                const uint32_t bottom = changed(pic, 0, kPx, 178, 248, north ? &tIn : &tOut);
+                const uint32_t out = north ? top : bottom, inside = north ? bottom : top;
+                std::printf("5930 %s edge: %u sprites; past the edge %u of %u changed, inside %u of %u\n", north ? "north" : "south",
+                            es.sprites, out, tOut, inside, tIn);
+                CHECK(inside > tIn / 10);
+                CHECK(out > inside / 2);   // 5930: 0 before the fix
+            }
+            open->Release();
+        }
         // negatives
         ParticleInput bad = in;
         bad.mask = nullptr;

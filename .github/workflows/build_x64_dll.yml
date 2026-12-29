@@ -1,0 +1,277 @@
+name: x64 DLL build (hand-started)
+
+# Builds the 64-bit DLL and its three libraries (lua51_x64, CvGameDatabase_x64, CvLocalization_x64) with full
+# link-time optimisation, the way 64bit/tools/x64-dll/build_all.py does, and uploads them as a run artifact.
+#
+# Started by hand only. It is a build check: it does not run the DLL, and nothing from the game's own files is used.
+# The build tools are those in the 64bit/ folder of `tools_ref`; the DLL source is the commit that
+# 64bit/deps/dll.lock of that ref names, unless `dll_commit` names another.
+#
+# Tools, all from their official sources:
+# - LLVM 19.1.7 from the llvm-project release page; the installed clang-cl.exe and lld-link.exe must have the
+#   SHA-256 below (the files of the official 19.1.7 installer);
+# - Visual Studio 2022 of the runner image, with the MSVC 14.43.34808 toolset added by Microsoft's own installer
+#   when the image lacks it, and the Windows SDK 10.0.26100.0 of the image;
+# - Lua 5.1.4 and SQLite 3.7.17 sources from lua.org and sqlite.org, checked against the SHA-256 in
+#   64bit/deps/third-party.lock by the build tools themselves.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tools_ref:
+        description: 'Branch, tag or commit whose 64bit/ folder holds the build tools (empty: the ref this run uses)'
+        required: false
+        default: ''
+      dll_commit:
+        description: 'DLL source commit (empty: the commit in 64bit/deps/dll.lock of tools_ref)'
+        required: false
+        default: ''
+      source_date_epoch:
+        description: 'SOURCE_DATE_EPOCH for __DATE__ and __TIME__ (empty: the commit time of the DLL source commit)'
+        required: false
+        default: ''
+      jobs:
+        description: 'Parallel compiles'
+        required: false
+        default: '4'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  LLVM_VERSION: '19.1.7'
+  LLVM_URL: 'https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-win64.exe'
+  CLANG_CL_SHA256: '56ef1abd0df11a3b1b77822193e927c6345078c24511567ae10b3afd803d03a3'
+  LLD_LINK_SHA256: '5db15319c74b694483a7c1f8b6a31e9d468c5d4243c700656cbc9f6d6754f9f4'
+  MSVC_VERSION: '14.43.34808'
+  MSVC_COMPONENT: 'Microsoft.VisualStudio.Component.VC.14.43.17.13.x86.x64'
+  WINSDK_VERSION: '10.0.26100.0'
+  UPSTREAM_URL: 'https://github.com/VoxPopuliTeam/Vox-Populi.git'
+  VSCMD_SKIP_SENDTELEMETRY: '1'
+  PYTHONUTF8: '1'
+
+jobs:
+  build:
+    name: x64 DLL, release (full LTO)
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      # Line endings as Git for Windows installs them by default (the DLL's own .h and .cpp files are fixed by
+      # .gitattributes either way).
+      - name: Git settings
+        shell: bash
+        run: git config --global core.autocrlf true
+
+      - name: Check out the build tools (64bit/)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tools_ref || github.sha }}
+          path: tools
+          sparse-checkout: 64bit
+          persist-credentials: false
+
+      - name: Resolve the DLL commit and the build time
+        id: pin
+        shell: bash
+        env:
+          IN_DLL_COMMIT: ${{ inputs.dll_commit }}
+          IN_EPOCH: ${{ inputs.source_date_epoch }}
+          IN_TOOLS: ${{ inputs.tools_ref || github.sha }}
+        run: |
+          set -euo pipefail
+          lock_commit=$(sed -n 's/^commit *= *\([0-9a-f]\{40\}\).*/\1/p' tools/64bit/deps/dll.lock | head -n 1)
+          commit="$IN_DLL_COMMIT"
+          commit="${commit:-$lock_commit}"
+          if [ -z "$commit" ]; then echo "::error::no DLL commit: give dll_commit or a tools_ref with 64bit/deps/dll.lock"; exit 1; fi
+          git init -q src
+          git -C src remote add origin "https://github.com/${{ github.repository }}.git"
+          # A fixed length for the commit in git describe (git's default grows with the number of objects).
+          git -C src config core.abbrev 9
+          # The whole history without file contents (git describe needs it); the checkout fetches the files it needs.
+          git -C src fetch -q --no-tags --filter=blob:none origin "$commit"
+          full=$(git -C src rev-parse FETCH_HEAD)
+          # The DLL names itself after the nearest upstream Release-* tag (git describe), so the upstream tags are fetched.
+          git -C src fetch -q --no-tags --filter=blob:none "$UPSTREAM_URL" '+refs/tags/Release-*:refs/tags/Release-*'
+          git -C src sparse-checkout set CvGameCoreDLLUtil CvGameCoreDLL_Expansion2 CvGameDatabase CvLocalization CvWorldBuilderMap FirePlace ThirdPartyLibs scripts
+          git -C src -c advice.detachedHead=false checkout -q --detach "$full"
+          epoch="$IN_EPOCH"
+          epoch="${epoch:-$(git -C src log -1 --format=%ct "$full")}"
+          unlocked=''
+          if [ "$full" != "$lock_commit" ]; then unlocked='--unlocked'; fi
+          echo "commit=$full" >> "$GITHUB_OUTPUT"
+          echo "short=${full:0:9}" >> "$GITHUB_OUTPUT"
+          echo "unlocked=$unlocked" >> "$GITHUB_OUTPUT"
+          echo "SOURCE_DATE_EPOCH=$epoch" >> "$GITHUB_ENV"
+          {
+            echo "### x64 DLL build"
+            echo "- tools: \`$IN_TOOLS\` ($(git -C tools rev-parse HEAD))"
+            echo "- DLL source: \`$full\` ($(git -C src describe --tags --long --match 'Release-*' HEAD 2>/dev/null || echo no Release tag))"
+            echo "- lock commit: \`$lock_commit\`${unlocked:+ (built with --unlocked)}"
+            echo "- SOURCE_DATE_EPOCH: $epoch"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install LLVM ${{ env.LLVM_VERSION }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP 'LLVM-win64.exe'
+          curl.exe -fsSL --retry 3 -o $exe $env:LLVM_URL
+          if ($LASTEXITCODE -ne 0) { throw "download failed: $env:LLVM_URL" }
+          "installer: $((Get-Item $exe).Length) bytes, sha256 $((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower())"
+          # The build tools expect LLVM in C:\Program Files\LLVM: the image's own LLVM is replaced.
+          $dir = 'C:\Program Files\LLVM'
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $p = Start-Process -FilePath $exe -ArgumentList '/S', "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "LLVM installer exit $($p.ExitCode)" }
+          $want = @{ 'clang-cl.exe' = $env:CLANG_CL_SHA256; 'lld-link.exe' = $env:LLD_LINK_SHA256 }
+          foreach ($f in $want.Keys) {
+            $h = (Get-FileHash (Join-Path $dir "bin\$f") -Algorithm SHA256).Hash.ToLower()
+            "$f sha256 $h"
+            if ($h -ne $want[$f]) { throw "$f has sha256 $h, expected $($want[$f])" }
+          }
+          & "$dir\bin\clang-cl.exe" --version
+
+      # The build tools call vcvars64.bat of VS 2022 Community; the image has Enterprise. The Community path is made a
+      # junction to the image's installation, and vcvars64.bat is pinned to one MSVC toolset and one Windows SDK.
+      - name: Set up Visual Studio (MSVC ${{ env.MSVC_VERSION }}, SDK ${{ env.WINSDK_VERSION }})
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          "Visual Studio: $vs"
+          if (-not (Test-Path "$vs\VC\Tools\MSVC\$env:MSVC_VERSION")) {
+            "adding $env:MSVC_COMPONENT"
+            $setup = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
+            $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList @(
+              'modify', '--installPath', "`"$vs`"", '--add', $env:MSVC_COMPONENT, '--quiet', '--norestart', '--nocache')
+            "installer exit $($p.ExitCode)"
+            if (-not (Test-Path "$vs\VC\Tools\MSVC\$env:MSVC_VERSION")) { throw "MSVC $env:MSVC_VERSION not installed" }
+          }
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\Include\$env:WINSDK_VERSION")) { throw "Windows SDK $env:WINSDK_VERSION missing" }
+          $community = 'C:\Program Files\Microsoft Visual Studio\2022\Community'
+          if (-not (Test-Path $community)) { New-Item -ItemType Junction -Path $community -Target $vs | Out-Null }
+          Set-Content -Encoding ascii -Path "$community\VC\Auxiliary\Build\vcvars64.bat" `
+            -Value "@call `"%~dp0vcvarsall.bat`" x64 $env:WINSDK_VERSION -vcvars_ver=$env:MSVC_VERSION %*"
+          cmd /d /c "`"$community\VC\Auxiliary\Build\vcvars64.bat`" >NUL && set VCToolsVersion && set WindowsSDKVersion && set INCLUDE"
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -like 'Windows Software Development Kit*' } | ForEach-Object { $_.DisplayName }
+
+      # One SHA-256 per toolchain folder (relative path and content of every file), to compare two machines' toolchains.
+      - name: Toolchain fingerprint
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python - <<'PY' | tee out/toolchain.txt
+          import hashlib, os
+          roots = {
+              'llvm-bin': r'C:\Program Files\LLVM\bin',
+              'llvm-clang-include': r'C:\Program Files\LLVM\lib\clang\19\include',
+              'msvc-include': r'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.43.34808\include',
+              'msvc-lib-x64': r'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.43.34808\lib\x64',
+              'sdk-include': r'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0',
+              'sdk-lib-um-x64': r'C:\Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\um\x64',
+              'sdk-lib-ucrt-x64': r'C:\Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\ucrt\x64',
+          }
+          for name, root in roots.items():
+              files = []
+              for d, _, fs in os.walk(root):
+                  for f in fs:
+                      p = os.path.join(d, f)
+                      files.append((os.path.relpath(p, root).replace('\\', '/').lower(), p))
+              total = hashlib.sha256()
+              for rel, p in sorted(files):
+                  with open(p, 'rb') as fh:
+                      total.update(f'{rel}\0{hashlib.sha256(fh.read()).hexdigest()}\n'.encode())
+              print(f'{name}\t{len(files)} files\t{total.hexdigest()}')
+          PY
+
+      # The steps of build_all.py up to the DLL, with its arguments. Its last two steps (a host program and a run of
+      # the DLL) need a gameplay database made from the game's files and are left out.
+      - name: Build
+        shell: bash
+        env:
+          CV64_DEPS_CACHE: ${{ runner.temp }}\cv64-deps
+          JOBS: ${{ inputs.jobs }}
+          U: ${{ steps.pin.outputs.unlocked }}
+        run: |
+          set -euo pipefail
+          T=tools/64bit/tools/x64-dll
+          mkdir -p out/logs
+          systeminfo | grep -E '^(Total Physical Memory|Virtual Memory: Max Size|Processor)' | tee out/logs/machine.log || true
+          nproc | sed 's/^/logical processors: /' | tee -a out/logs/machine.log
+          step() {
+            local name=$1; shift
+            local t0=$(date +%s)
+            echo "== step $name: $*"
+            set +e
+            python -u "$@" 2>&1 | tee "out/logs/$name.log"
+            local rc=${PIPESTATUS[0]}
+            set -e
+            echo "== step $name: exit $rc in $(( $(date +%s) - t0 )) s" | tee -a out/logs/steps.log
+            return $rc
+          }
+          step stubs "$T/closedlib-stubs/build_stubs.py" --out out/stubs --config release --src src $U --exclude-groups CvGameDatabase,CvLocalization
+          step cvgamedatabase "$T/cvgamedatabase/build_db.py" --out out/stubs --arch x64 --config release --src src $U
+          step cvlocalization "$T/cvlocalization/build_loc.py" --out out/stubs --arch x64 --config release --src src --db-dir out/stubs $U
+          step dll "$T/build.py" --config release --out out/dll --stubs out/stubs --src src $U --shorten --jobs "$JOBS"
+
+      - name: Result
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          cat out/logs/steps.log 2>/dev/null || true
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import hashlib, json, os
+          s = {}
+          try:
+              with open('out/dll/build-summary.json', encoding='utf-8') as f:
+                  s = json.load(f)
+          except OSError:
+              print('- no build-summary.json (the DLL step did not finish)')
+          t = s.get('timings_s') or {}
+          print(f"- link: {t.get('link')} s, peak private {s.get('link_peak_private_mb')} MB, "
+                f"peak working set {s.get('link_peak_working_set_mb')} MB, link exit {s.get('link_rc')}")
+          print(f"- DLL step: {t}")
+          print(f"- version string: {s.get('version_string')}")
+          for p in ('out/dll/CvGameCore_Expansion2.dll', 'out/stubs/lua51_x64.dll',
+                    'out/stubs/CvGameDatabase_x64.dll', 'out/stubs/CvLocalization_x64.dll'):
+              if os.path.isfile(p):
+                  with open(p, 'rb') as f:
+                      b = f.read()
+                  print(f'- `{os.path.basename(p)}` {len(b)} bytes, sha256 `{hashlib.sha256(b).hexdigest()}`')
+              else:
+                  print(f'- `{os.path.basename(p)}` missing')
+          PY
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: x64-dll-${{ steps.pin.outputs.short }}-release-run${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            out/dll/CvGameCore_Expansion2.dll
+            out/dll/CvGameCore_Expansion2.pdb
+            out/dll/CvGameCore_Expansion2.lib
+            out/dll/CvGameCore_Expansion2.map
+            out/dll/build-summary.json
+            out/dll/build.log
+            out/dll/link.rsp
+            out/dll/link.log
+            out/stubs/lua51_x64.*
+            out/stubs/CvGameDatabase_x64.*
+            out/stubs/CvLocalization_x64.*
+            out/logs/
+            out/toolchain.txt

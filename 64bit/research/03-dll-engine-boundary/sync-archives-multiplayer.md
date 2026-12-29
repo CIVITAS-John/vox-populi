@@ -477,6 +477,10 @@ hand-back, 2026-12-10 19:5x EST; the marks are impl-5439's.
   and a LOUD line for a variable it did not report). name (+0x20): the cached names. load, save, saveDelta, clearDelta,
   reset, setStackTraceRemark, toString, the destructor and the archive's five virtuals answer the safe value
   (`getVariableName` NULL) with one LOUD line per slot. The objects are never freed (class operator delete does nothing).
+  Correction 2026-12-17 (ticket 5651): the four archives themselves are static (`g_ks`). The C runtime destroys them at
+  the proxy's unload, which writes the destructor's LOUD line without any EXE call. In the game the line never reaches
+  `vpproxy.log` (the EXE's `FreeLibrary` closes the log first). A host that exits with the proxy loaded logs it:
+  `mp-oracles.md` 3.8.
 - **The sentinel:** every method stops through R2's route (`MixedLobbyStop`, key `<I>::GetSyncArchive()`, text naming the
   sync check's variable index past this build's N variables of the kind); the index is read back from the 4 bytes before the
   stream's position. A server answer "different list" (an index >= N later in the payload) takes the same stop at the
@@ -551,3 +555,124 @@ LOUD line) and risk 5 (the apply writes DLL state from the receive thread); a pl
 failure (`proxy_rt.cpp`); the real-archive path (`DllVars`) ran offline only on the stand-in variables, not on the DLL's
 CvSyncVar (no network game offline).
 
+
+## 10. Risk 5: which threads receive a check and run the turn (ticket 5440, 2026-12-23, impl-5440, account B)
+
+Read offline from 5750's pair game (2026-12-18, oldpc host `20261218-120022-7094`, laptop joiner `20261218-120330-ce3f`; Tiny,
+10 turns; repo 8bc96ff34, DLL pin cd49e5a20; `mp_sync_send` off, so **no sync check crossed in it**), the source on main and
+sections 3.1/3.2. The first live game with the switch on, L1 (2026-12-23), confirmed the order; its results are at the end of this section.
+
+**Answer.** The receive handlers and the turn run on two different threads, and never both inside the DLL's state at one instant:
+the DLL's game-core lock separates them, as in stock. The receiving thread can get in **between two steps of a running turn**, where
+the turn's thread gives the lock away; stock has these points too. The turn-end barrier should keep checks out of the turn altogether; L1 showed it: 0 of 454 checks on each machine arrived inside the AI phase.
+
+| Question | Answer | Mark |
+|---|---|---|
+| EXE thread of the receive handlers | the main thread: all 224 `ICvNetMessageHandler3` calls of each machine came on channel ui, none on core or aux; the four handlers are called by the same receive function (3.1); fork #68's crash inside the city handler was on that thread | L for the other messages and for #68, C for the shared function |
+| EXE thread of the turn | the game-core thread (start RVA 0x42A360): host 1,314, joiner 1,125 `ICvGame1::Update`, no `BINDING` line | L |
+| Server threads | the service threads of channel ui and of channel core, one each; an operation on `GetSyncArchive` runs on the caller's channel | C |
+| Who sends | `SyncCities/Players/Units`: 10 calls each per machine, all on ui | L |
+| Lock during the turn | the EXE holds its game wrapper round each `Update` (`game-core-thread.md` 1), and a game or player wrapper is a level of the lock (`CvDllGame.cpp`, `CvDllPlayer.cpp`). Counted: first-level acquisitions through the proxy's want word on core = 1,314 and 1,125, exactly the `Update` counts | C, L |
+| Lock during a handler | each handler takes the game and the player first and releases its wrappers last (3.2 steps 1 and 6). The want word carries this to the server before every operation (`LockSync` in `OnCall`), so compare and apply of one message run under one unbroken hold | C; not seen live |
+| Where the turn gives the lock away | around every GameEvents raise (`CvLuaSupport.cpp`) and in the tactical AI's `Sleep(1)` (`CvTacticalAI.cpp`). On core the DLL took the lock from zero 9,672 (host) and 9,306 (joiner) times in the game | C, L for the counts |
+| More such points than stock? | yes, one kind: since ticket 5787 (2026-12-18 19:32, after this game) a raise gives back **every** level, the DLL alone only one. Each event it happens for has a server.log line `... more level(s) of the game-core lock held: given back for the raise`. L1: only on channel 0 (the turn), none on channel 1 | C, L for L1 |
+| Does the main thread execute messages while the AI turn runs? | yes: on the joiner the host's `NetAICivsProcessed` was received inside its own AI phase at 10 of 10 turn ends (0.44 to 0.61 s after `Game Turn N`, the phase 0.64 to 0.89 s) | L |
+
+**So a check that arrived late would be compared and applied in the middle of a turn** [I]: against values the turn has already
+changed (a false alarm), and the apply would put old values back. What should prevent it is the order at the turn end:
+
+- Each machine starts the AI phase only after `NetLoopBarrierComplete` of both (`DBG: Game Turn N` 0 to 16 ms after it, 20 of 20) [L].
+- The sends come before that machine's `NetLoopBarrierComplete` [L, L1: 0 of 411 and 0 of 43 after it; before L1 `[I]`]. Earlier basis: the first
+  UNSERVED send of each machine, put on the EXE's clock through the `PublishPlayerTurnStatus` line; the clocks agree only to about 20 to 40 ms and the gap is 15 to 31 ms.
+- Messages of one sender arrive in the order sent [L in L1]. So every check is handled before the receiver's AI phase begins.
+
+**Consequence.** Nothing here needs `kRt_SyncApply` queued; L1 confirmed the order. A queue would also break the unit handler:
+right after the apply the EXE reads the unit's plot again, moves the unit between plots and rebuilds its picture (3.2), which must see the new values.
+Making the main thread wait for the end of the `Update` instead can deadlock: the turn's raises wait for the Lua lock and its visual drains for the main thread's frames [I].
+
+**L1: the first live game with the switch on (2026-12-23, started 18:28 EST, impl-5441; oldpc host `20261223-182850-3135`, laptop joiner
+`20261223-183159-4c2b`; 0.1b9h3, `mp_sync_send=1` on both, 10 turns, no difference forced)** [L]:
+
+| What | Host | Joiner |
+|---|---|---|
+| Checks sent (city / unit / player) | 100 / 192 / 119 | 10 / 23 / 10 |
+| Checks received, own ones included: the EXE hands a sender its own checks back | 110 / 215 / 129 | 110 / 215 / 129 |
+| Received between `Game Turn N` and the own `NetAICivsProcessed` SEND | 0 | 0 |
+| Sent after the own `NetLoopBarrierComplete` | 0 | 0 |
+| Last check received before `Game Turn N` | 0.00 to 0.88 s | 0.00 to 0.03 s |
+| Thread of the first handler of each kind | 1800, the boot thread | 6872, the boot thread |
+| Differing variables, desync lines, broken predictions, applies | 0 | 0 |
+| `GetSyncArchive` round trips (one per message, plus one info per kind), seconds in all | 457, 0.0079 | 457, 0.0217 |
+| Mean per round trip: city / unit / player, microseconds | 35 / 11 / 13 | 85 / 30 / 46 |
+
+- On the joiner the last check often stands in the same clock tick as the start of the turn: the message order protects the turn, not time.
+- Every message took one round trip, so form B had no case.
+- Not shown: a plot check (none was sent), a difference and an apply (L2), a game beyond ten early turns; the guard and the peer check of
+  sections 10.1 and 11, which 0.1b9h3 does not have (L3). One run: the times are no speed claim.
+- How to judge another game: `python -I server/evidence/5440/order.py <host's net_message_debug.log> <joiner's>`; exit 0 PASS, 1 a check inside
+  the AI phase, 3 no check received. The phases: `interleave.py` beside it. The guard's lines in server.log say the same from the server's side.
+
+### 10.1 The guard, and a check that is passed over (2026-12-23) [C; run on the built proxy and server with a stand-in for the EXE; no game yet]
+
+**The guard** (`SrvRemoteSync::Guard`, called in `Recv()` before a compare or an apply): one LOUD line in server.log with a count if this
+thread does not hold the game-core lock (`SrvRemote::CoreLockDepth()`), or if an `ICvGame1::Update` is under way on the other thread
+(`SrvRemote::UpdateRunning()`, one plain store each way per Update). The first 20 cases, then one in 100. It takes no lock and changes
+nothing; with the switch off it is not reached. Search for `game-core lock is not held` and `Update is under way`.
+
+**Passing a check over** (`EncodeRecvSkip`, status 3 `kRecvSkip` / `kSkip`), for a check whose sender is not known to run this build
+(ticket 6046), and the ready form if L1 refutes the order at the turn end. The DLL's `compare` cannot be used for it: its
+`CvSyncVarLogDesync` writes the `[DESYNC_DETECTED ...]` line and calls `setDesynced(true)`, which puts VP's warning in the chat, and it
+keeps its own per-turn memory; the server cannot take any of that back. So the DLL is not called at all:
+
+- The first element call of a message asks the server once. On status 3 every element call returns "equal" and puts the stream back 4 bytes,
+  onto the index the EXE has just read; the EXE's loop reads the same index until its count is used up. The payload is never read, so it may
+  be another build's. No difference is seen, so the EXE runs no apply. The skip ends at the next `GetSyncArchive` of that kind.
+- An index of a longer list reaches the sentinel first; it asks with the new operation 5 (`kOpAsk`, no payload) and passes over too. An index
+  of N + 4096 or more is outside the padding and stays unprotected, as in section 9.
+- Status 1 (`kOff`) to a compare or an ask is R2's stop as with the switch off. `GetSyncArchive` itself cannot carry it: the proxy asks for the
+  list only once per kind and process, so a sender is judged at the compare, not there.
+- Tested in `proxy/tests/sync/test_sync_recv.py` (189 checks, 2026-12-23), cases `passover` and `refused`: a differing value and a longer list's index
+  give no mismatch, no apply and no desync line; a refused sender ends the game with R2's report. The stand-in holds no game-core lock, so the
+  guard's first line does appear in its server.log; in a real game it should not.
+- The switch: a `mp_sync_send` line in server.cfg decides when there is one, else `[Multiplayer] SyncCheck` (default 0); cases `option`, `lineoff`.
+- What is lost: that one check. A real difference in it is found by the next check of the object.
+
+## 11. The peer check: who runs this same VP64 build (ticket 6046, 2026-12-23, impl-6046, account B)
+
+Built offline; no game was run. Source read at DLL pin 197833007. Marks as above. Only with the sync check's switch on
+(`[Multiplayer] SyncCheck` of the options file, id 75, default 0, read at the start; a `mp_sync_send` line in server.cfg wins);
+off, nothing is sent, noted or checked. Code: `server/src/remote/srv_mp_peers.h` (the rule, the carrier, the words) and
+`.cpp`; hooks in `srv_rt.cpp` (OnCall, LeaveUpdate) and `srv_remote_sync.cpp` (Send, Recv: each compare and each ask is judged; 5440). Test:
+`server/tests/mp/peers/run_mp_peers_test.py`.
+
+- **The rule.** Each server announces its build. It is ARMED when every other human has announced the same build and
+  confirms holding this server's announcement; checks are sent only then. A received check is judged by its sender: same
+  build announced: compared and applied; nothing or another build announced: R2's stop; sender not known, or a player whose
+  start was not seen (late join, loaded save, reconnect) within two turn changes: passed over (`EncodeRecvSkip`, section 10.1). Between a load and
+  the game's first Update nobody is known: passed over too (2026-12-23, lead-5393's reading; before, such a check was served). Our own
+  check, should the EXE hand it back: served.
+- **A player option cannot carry it** [C]. `CvDllNetMessageHandler::ResponsePlayerOption` hands any key to
+  `CvPlayer::setOption` (`CvPlayer.cpp:38749-38762`), which appends an unknown one to `m_aOptions`: a sync variable
+  (`CvPlayer.h:4461`) that is saved (`CvPlayer.cpp:46452`). A player without the patch would keep it in the save.
+- **The carrier is `sendMoveGreatWorks`** [C]. Its last argument, 999 or more, marks VP's own extension messages
+  (`CvDllNetMessageExt.cpp`, 999 to 1018 at the pin). A value without a case changes nothing and returns true, so the caller
+  returns. The same shape stands in Release-4.9.1, 5.4.0 to 5.4.8, 5.5 and 5.5.1. Ours is 0x56503634.
+- **Who sends a check** [C]. A human's own player, cities and units: that human. An AI's: the host. Plots: every machine
+  (`CvPlayer.cpp` SyncPlayer, `CvCity.cpp` SyncCities, `CvPlot.cpp` SyncPlots). `GetSyncArchive` names only the object.
+- **The build** is a hash over the server's EXE file and the DLL file. Equal installs match; the 22- and the
+  43-civilization DLL, a hotfix and a second build of one source do not. A change in the proxy alone does not show, nor do
+  different options or another modpack (5436, 5437).
+- **Checks of an unarmed turn are lost, not held** [C]: the DLL clears its change lists at each turn end.
+
+Cases that log and do not end the game: a plot's or an AI object's check while somebody has not announced this build; a
+late joiner, a loaded save or a reconnect for two turn changes; no build id could be read; a player with the switch off (no
+checks go out). An observer in a claimed slot counts as a human [C, `CvPreGame.cpp` isHuman].
+
+Open: a patched player with the switch off who joins while an armed player is just sending may get that check and with it
+R2's popup. Whether a connecting player already counts as human then is not known; `IsPlayerHotJoining` exists and was
+not tried. For the release notes.
+
+For the live game L3: all six values arrive unchanged ("our own announcement came back unchanged" in server.log, and equal
+builds in both logs); ARMED on both before the first turn end; a joiner without the patch is stopped at the first turn end
+and is not disturbed by the announcement; one PC on and one off plays on without checks; a loaded save arms on both; a
+human always sends their own player's check (inferred). Both PCs need the same package, not two builds of one commit.

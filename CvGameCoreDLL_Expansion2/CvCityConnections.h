@@ -86,6 +86,9 @@ protected:
 	std::vector<BuildingTypes> m_aBuildingsAllowAirRoutes;
 	CvPlayer* m_pPlayer;
 	bool m_bDirty;
+	//saved as the last entry of m_plotIdsToConnect when the lists were counted (no plot has a negative index)
+	// Vox Deorum: an enum needs no definition outside the class. push_back() takes a reference, so VP64's static const int might not link.
+	enum { SAVED_AS_COUNTED = -1 };
 	SingleCityConnectionStore dummy;
 };
 

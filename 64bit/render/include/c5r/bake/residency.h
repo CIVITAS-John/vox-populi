@@ -28,6 +28,8 @@
 //     material bytes changed (tile + 3 samples); onPlotsChanged and raiseTile raise it from outside. Stale tiles keep
 //     their old bake until re-baked; re-bakes set BakeRequest::areaChanged.
 //   - Counters: a frame (beforeDraw) with a visible land tile without any bake is a gray frame (acceptance C).
+//   - Ticket 5612: beforeDraw's draw copies and hand-over walk only the tiles that can need work (rings 0 and 1, the
+//     visible set, the tiles marked since the last draw), in index order, with the same effects as a walk over every tile.
 // Every call on one thread (the render thread), with that thread's device and immediate context.
 #pragma once
 #include <cstddef>
@@ -238,6 +240,18 @@ struct ResidencyOptions {
     // (terrain-decals.md 19.4): on huge it showed no measured gain (the load generations' re-baked tiles were done 0.2 s
     // after their publication with it off too) and no measured cost (set 1's extra bakes were run-to-run spread, set 2).
     bool staleFirst = false;
+    // Ticket 5643 (epic 5628 C11, row R8 of research/08-performance/multithreaded-ai-port.md; adapted from OberjarlMagnus's
+    // "VP64 Multithreaded AI" v0.1.0-beta, render/src/bakeresidency/residency.cpp, where it is on by default). Off by
+    // default here (D420). freshFirst, at radius -1 only (init's radius; off once an out-of-memory drop sets a radius):
+    // while the bake-ahead runs and some land tile has no bake at all, idle() bakes those tiles (in ring order, from their
+    // own cursor) before any re-bake of a tile whose bake is stale; a stale tile keeps drawing its older bake meanwhile,
+    // a tile without one would draw the fallback colour. balancedBake (with freshFirst only): every 8th admitted idle bake
+    // of that pass goes to a visible tile with a stale bake, when there is one, so the view's re-bakes (a decal
+    // generation published after the field) are not held for the whole bake-ahead. Neither changes what a tile's bake
+    // holds (its inputs and its content generation), only when it is made: once every tile is baked the caches are the
+    // ones the default order gives. nextBakes follows the same order. staleFirst is read only after this pass.
+    bool freshFirst = false;
+    bool balancedBake = false;
     // issue 0409: true (the default): when more visible land tiles have no bake at all than the frame's burst (the first
     // draw after a load, a jump to an unbaked part of the map), beforeDraw bakes every one of them before the draw,
     // without burst or budgetMs, then the land tiles without a bake at the view's edge that c5r::terrain::Renderer's
@@ -309,6 +323,10 @@ struct ResidencyStats {
     uint32_t nearHeld256 = 0, nearHeld512 = 0, nearFree256 = 0, nearFree512 = 0, nearTextures = 0;
     uint64_t nearBytes = 0;
     int64_t nearUpres = 0, nearShort = 0, nearBakeFailures = 0;
+    // ticket 5884: each near up-res baked (nearUpres) by what the frame before it named: hinted = in that frame's
+    // NearFrameResult::next (prep ahead's near hints); listed = in that frame's EXE visible list, not hinted; fresh = not in
+    // that list (the pan's leading edge, or the first near frame of a field). The three add up to nearUpres. Log only.
+    int64_t nearUpresHinted = 0, nearUpresListed = 0, nearUpresFresh = 0;
     uint32_t nearLastAttempts = 0;
     // issue 0371: visible tiles the last beforeDraw handed to the renderer with their near pair of 256 / 512 (the EXE's
     // draw of states 2 and 5); the other visible land tiles with a bake draw their BC1 pair
@@ -316,6 +334,12 @@ struct ResidencyStats {
     bool aheadDone = false;
     double aheadMs = -1;           // onField -> every land tile in the radius baked (first time per field)
     uint32_t aheadTiles = 0;
+    // ticket 5643: onField -> every land tile holds a bake (stale or not; the first time per field, -1 before), and the
+    // bakes and re-bakes made by then since the field; idle() bakes taken by the fresh pass and balanced visible re-bakes
+    // (ResidencyOptions::freshFirst, balancedBake; zero while they are off)
+    double coverMs = -1;
+    int64_t coverBakes = 0, coverRebakes = 0;
+    int64_t freshFirstBakes = 0, balancedRebakes = 0;
     int radiusInForce = -1;
     bool stopped = false;
 };
@@ -335,17 +359,39 @@ struct ResidencyView {
 // rings 0 and 1 only, the rest deferred); upres = the near pairs' pass
 // (nearFrame, its bakes included); scan = the count of visible tiles without a bake and the first-draw probes (this
 // thread's CPU time, the page faults); bake = the burst and the catch-up; copies = updateDrawCopies (arrays on: the
-// walk over every tile and the copies); caches = the hand-over walk over every tile (setTileCache of the changed ones);
+// walk and the copies); caches = the hand-over walk (setTileCache of the changed ones). Since ticket 5612 both walks
+// visit rings 0 and 1, the visible set and the tiles marked since the last walk (dirty, leaving ring 1, touched by the
+// near machine), in index order; the first draw after a field, an edit or a restored near state walks every tile;
 // count = the gray and stale count over the visible set, the counters and the log lines; total = the whole call after
 // its early return. calls = beforeDraw calls that ran past the early return (the laps are of the last one).
+// Ticket 5680 (5537's cut 3): upres split in three, when the near pass ran (all 0 when it did not: near pairs off, held
+// or stopped): upresLod = from upres's start to the end of the EXE's visible list (terrain::exeFrameLod and the lists'
+// set-up); upresNear = the near machine's frame (the walk marks, the list's boxes and sizes, NearCaches::frame);
+// upresBake = the up-res bakes (nearTexture, NearBaker::bakeNear, the dirty marks) and the pass's return. The three
+// add up to upres (the same QPC reads).
 struct DrawLaps {
     int64_t calls = 0;
     double total = 0, cull = 0, rings = 0, upres = 0, scan = 0, bake = 0, copies = 0, caches = 0, count = 0;
+    double upresLod = 0, upresNear = 0, upresBake = 0;   // ticket 5680: the parts of upres
     uint32_t visible = 0;        // the visible set's size after setView
     uint32_t handed = 0;         // tiles handed to the renderer (setTileCache)
     uint32_t drawCopies = 0;     // draw copies made (ResidencyStats::drawCopies' growth)
     uint32_t bakes = 0;          // bakes made in the call (the up-res pass's near pairs not included)
     bool changed = false;        // the visible set changed (rings and eviction ran)
+    uint32_t walked = 0;         // ticket 5612: tiles the hand-over walk visited (the draw copies' walk visits a subset)
+};
+
+// Ticket 5612 (epic 0686), for tests: one event of the per-frame walks (Residency::traceWalks), in the order of effect.
+struct WalkEvent {
+    uint32_t tile = 0;
+    uint8_t what = 0;          // 1 a draw copy made, 2 a tile's draw copies given back, 3 a tile handed to the renderer
+    int32_t a = -1, b = -1;    // 1: k (0 t0, 1 t8) and the draw id; 3: the t0 / t8 handed: draw ids (arrays on), near pool
+                               // entries (a near pair), 1 / 0 for a view or none (arrays off)
+    uint32_t key = 0;          // 3: the near key (0: the BC1 pair or nothing)
+    uint32_t generation = 0;   // 3: the generation handed
+    bool operator==(const WalkEvent& o) const {
+        return tile == o.tile && what == o.what && a == o.a && b == o.b && key == o.key && generation == o.generation;
+    }
 };
 
 typedef void (*ResidencyLog)(void* ctx, const char* line);
@@ -378,8 +424,8 @@ public:
                          const MapInputs* map = nullptr, RegionFieldStats* stats = nullptr);
     // Ticket 4909 (tests, the bench): [0] the tiles' field state, [1] the EXE list and class counts, [2] the bake order.
     Status fieldDigest(std::vector<uint64_t>& out) const;
-    // Plots whose content changed: index = y * plotsX + x of the game's map (plotsX = the grid's plots in x, rows without
-    // the grid's 2 + 2 margin rows). Each raises the tiles within 2 columns and 3 rows of the plot's tile (the EXE's
+    // Plots whose content changed: index = y * plotsX + x of the game's map (plotsX = the grid's plots in x less its margin
+    // columns on a map that does not wrap (ticket 5850), rows without the grid's 2 + 2 margin rows). Each raises the tiles within 2 columns and 3 rows of the plot's tile (the EXE's
     // rectangle invalidation reaches that far for a road, terrain-bake-residency.md 3.3). Indices outside: counted, ignored.
     void onPlotsChanged(const uint32_t* plotIndices, size_t count, double signalMs = -1);
     // One tile raised from outside (the tile generation block). False outside the map or before a field.
@@ -396,7 +442,8 @@ public:
     // without changing anything. near: the last beforeDraw's NearFrameResult::next (the next frames' up-res if the camera
     // goes on; near pairs on and not held). ahead: the visible tiles that still need a bake after the last beforeDraw (the
     // next frames' burst), then idle()'s order from its cursor (the stale pass first with staleFirst), at most maxAhead in
-    // all. Each with the tile's content generation now (the one its bake request will carry if nothing changes first).
+    // all. Ticket 5643: while freshFirst's pass runs, the visible tiles with a stale bake are left out (unless
+    // staleBeforeDraw), and the pass's own order comes first (balancedBake's visible re-bakes in their slots). Each with the tile's content generation now (the one its bake request will carry if nothing changes first).
     // Ticket 5586: a deferred order is rebuilt here only when a tile outside the visible set needs a bake.
     struct Hint {
         TileId tile;
@@ -412,6 +459,16 @@ public:
     const ResidencyStats& stats();
     // Ticket 5537: the last beforeDraw's laps (DrawLaps above); calls counts the calls that ran past the early return.
     const DrawLaps& lastDrawLaps() const;
+    // Ticket 5612 (epic 0686), for tests: traceWalks appends every WalkEvent to out from now on (null: off; out must stay
+    // alive); setFullWalk(true) makes both per-frame walks visit every tile (the walk before 5612, the tests' reference).
+    void traceWalks(std::vector<WalkEvent>* out);
+    void setFullWalk(bool full);
+    // failDrawCopiesAfter(n): the draw-copy allocation after n more succeed fails once as out of memory (-1: never).
+    // walkAudit: the tiles a walk over every tile would still act on now (dirty, a near key unlike the one handed, draw
+    // copies outside rings 0-1, a tile within ring 1 without a draw copy of its bake); 0 right after a beforeDraw unless an
+    // allocation failed in it.
+    void failDrawCopiesAfter(int n);
+    uint32_t walkAudit() const;
     // Ticket 5586 (epic 0686), for tests: ringsDeferred: the full rings and the bake order of the last visible-set change
     // are not rebuilt yet; tileRing: the tile's ring from the visible set (0 visible, 1 its neighbours, ...; -1 outside the
     // map, not reached, or beyond ring 1 while the rings are deferred); visibleTiles: the visible set in setView's order

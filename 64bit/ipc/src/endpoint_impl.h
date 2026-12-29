@@ -9,6 +9,7 @@
 #include <new>
 
 #include "internal.h"
+#include "run_clock.h"
 
 namespace vpipc {
 
@@ -140,7 +141,7 @@ public:
     HANDLE stopEvent_ = nullptr;
     // monitor-thread-only state
     uint64_t peerBeatCount_ = 0;
-    uint64_t peerBeatSeenQpc_ = 0;
+    RunClock peerBeat_;  // since the peer's counter was last seen to change, in this side's running time (5789)
     uint64_t heartbeatCount_ = 0;
     bool diedReported_ = false;
     bool closedReported_ = false;

@@ -18,6 +18,7 @@
 #include "units/srv_units_mode.h"
 #include "units/srv_units_scene.h"
 
+#include "srv_live_handover.h"   // ticket 5730
 #include "srv_options.h"
 
 // server.exe's SrvOptions() (server/src/srv_options.cpp) for the render units: every option at its default
@@ -957,6 +958,708 @@ bool CaseNoWriterFactory()
 	return true;
 }
 
+// ------------------------------------------------------------ ticket 5730: ServerUnits switched in a running game
+struct LiveUnits : FakeUnits
+{
+	bool ready_ = true;
+	size_t fights = 0;
+	int parks = 0, unparks = 0, begun = 0;
+	bool parked = false;
+	// ticket 5731: the trigger section it has, how often it was opened and closed, and whether a call came at a wrong moment
+	std::wstring trig;
+	int opens = 0, closes = 0;
+	bool trigWaits = false, trigWrong = false;
+	const VPShellMode* mode = nullptr;
+	LiveUnits() : FakeUnits(&ready_) {}
+	void setTriggers(const std::wstring& section) override
+	{
+		// only while the server has the units (their bit is set), and closed only while no fight is held
+		trigWrong = trigWrong || parked || !mode || !(mode->word & VPMODE_UNITS) || (section.empty() && fights);
+		(section.empty() ? closes : opens)++;
+		trig = section;
+		trigWaits = !section.empty();
+	}
+	bool triggersWait() const override { return trigWaits; }
+	void park() override { trigWrong = trigWrong || !trig.empty(); parked = true; parks++; }
+	void unpark(const UnitsOptions&) override { parked = false; unparks++; }
+	size_t fightsHeld() const override { return fights; }
+	bool ready() const override { return ready_ && !parked && failText.empty(); }
+	std::string failText;   // ticket 5731
+	bool failed(std::string& why) const override
+	{
+		if(!failText.empty())
+			why = failText;
+		return !failText.empty();
+	}
+};
+
+LiveUnits* g_made = nullptr;
+std::unique_ptr<SceneUnits> LiveFactory(const UnitsOptions&)
+{
+	g_made = new LiveUnits();
+	return std::unique_ptr<SceneUnits>(g_made);
+}
+
+// A game of a scene, its unit scene and the compositor. Per frame: the EXE draws its units when the latch of the Present
+// before lacks the unit bit (the compositor's rule: at once in the first such frame); the server draws when
+// the scene says so (gate) or, as before this ticket, when the option is on (gate = false: what the gate is for).
+struct LiveGame
+{
+	srvrender::Scene s;
+	TestSection sec;
+	LiveUnits* u = nullptr;
+	srvrender::SceneOptions next;
+	uint32_t frame = 100;
+	bool gate = true, option = true, compositor = true;
+	int both = 0, neither = 0, serverFrames = 0, exeFrames = 0;
+	std::string who;   // a letter per frame: S, E, B (both), N (neither)
+
+	explicit LiveGame(int start, bool withCompositor = true) : option(start != 0), compositor(withCompositor)
+	{
+		next.unitsOpt.passes = true;
+		next.unitsPositions = srvrender::SceneOptions::kUnitsPositionsExe;
+		next.unitsReadyHoldMs = 600000;
+		if(start)
+		{
+			u = new LiveUnits();
+			s.setUnits(std::unique_ptr<SceneUnits>(u));
+			s.unitsMode()->setOptions(600000, true);
+		}
+		else
+		{
+			std::string why;
+			RegisterSceneUnitsFactory(&LiveFactory);
+			s.parkUnits(UnitsOptions(), why);
+			RegisterSceneUnitsFactory(&MakeSceneUnitsLive);   // the module's own again
+			u = g_made;
+		}
+		s.unitsMode()->attach(sec.mode());
+		u->mode = sec.mode();
+		if(compositor)
+			sec.mode()->filterState = VPFILTER_CAN_DROP;
+		run(6);
+		both = neither = serverFrames = exeFrames = 0;   // a start's own first frame is not a switch's
+		who.clear();
+	}
+	void set(int v)
+	{
+		option = v != 0;
+		s.setUnitsLive(option, next, g_options);
+	}
+	// ticket 5731: both options at once, as Scene::applyLiveOptions (the section is empty unless both are on)
+	void set(int v, int combat)
+	{
+		const std::wstring was = next.unitsOpt.triggerSection;
+		next.unitsOpt.triggerSection = v && combat ? L"fights" : L"";
+		if(option != (v != 0))
+			set(v);
+		if(next.unitsOpt.triggerSection != was)
+			s.setCombatLive(next.unitsOpt.triggerSection);
+	}
+	void run(int n)
+	{
+		for(int i = 0; i < n; ++i)
+		{
+			s.poll();
+			const bool exe = !(sec.mode()->latchedWord & VPMODE_UNITS);
+			const bool ours = s.unitsFrameIsOurs((int64_t)frame);
+			const bool server = (gate ? ours : option) && u->ready_;
+			if(!s.unitsParked())
+				s.unitsFrameDone();
+			s.unitsHandFrameDone();
+			if(compositor)
+			{
+				sec.mode()->latchedWord = sec.mode()->word;
+				sec.mode()->latchedPresent = frame;
+			}
+			++frame;
+			both += exe && server ? 1 : 0;
+			neither += !exe && !server ? 1 : 0;
+			serverFrames += server ? 1 : 0;
+			exeFrames += exe ? 1 : 0;
+			who += exe ? (server ? 'B' : 'E') : (server ? 'S' : 'N');
+		}
+	}
+};
+
+// setLive: off clears both bits in one store and counts no loss; nothing writes while it is off; on: the start-up rule
+bool CaseLiveWriter()
+{
+	TestSection sec;
+	ModeWriter w;
+	MakeLive(w, sec, 50);
+	w.setUnitShadow(true, 1);
+	EXPECT(sec.mode()->word == (VPMODE_UNITS | VPMODE_UNIT_SHADOWS));
+	const uint32_t changes = sec.mode()->changes;
+	w.setLive(true, 2);   // the same value: nothing
+	EXPECT(sec.mode()->changes == changes && w.live());
+	w.setLive(false, 3);
+	EXPECT(sec.mode()->word == 0 && sec.mode()->changes == changes + 1 && !w.live());
+	w.onFrame(true, 4);
+	w.onPoll(false, 5);
+	w.onPoll(false, 100000);   // far beyond the loss bound of 50 ms
+	w.onLoadBegin(100001);
+	w.onFrame(false, 200000);
+	std::string why;
+	EXPECT(sec.mode()->word == 0 && sec.mode()->changes == changes + 1 && !w.failed(why));
+	EXPECT(w.counters().losses == 0 && sec.mode()->readyLossTotal == 0);
+	w.setLive(true, 200001);
+	w.onPoll(false, 300000);   // an opening takes its time: no loss either
+	w.onFrame(false, 400000);
+	EXPECT(sec.mode()->word == 0 && !w.failed(why) && w.counters().losses == 0);
+	w.onFrame(true, 400001);
+	EXPECT(sec.mode()->word == (VPMODE_UNITS | VPMODE_UNIT_SHADOWS));
+	w.onPoll(false, 400002);   // and the old rules hold again
+	EXPECT(sec.mode()->word == 0 && w.counters().losses == 1);
+	return true;
+}
+
+// Without the gate (the server follows the option's value, as before this ticket) a switch on draws the units twice and a
+// switch off leaves frames without any; with it neither happens, in the same game. This is the case that fails without it.
+bool CaseLiveGate()
+{
+	for(int gate = 0; gate < 2; ++gate)
+	{
+		std::unique_ptr<LiveGame> g0(new LiveGame(0)), g1(new LiveGame(1));   // two scenes: not on the stack
+		LiveGame& on = *g0;   // the double at a switch on
+		on.gate = gate != 0;
+		EXPECT(on.s.unitsParked() && !on.s.units());
+		on.set(1);
+		on.run(10);
+		EXPECT(gate ? on.both == 0 : on.both > 0);
+		EXPECT(on.neither == 0);
+		LiveGame& off = *g1;   // the gap at a switch off
+		off.gate = gate != 0;
+		off.set(0);
+		off.run(10);
+		EXPECT(gate ? off.neither == 0 : off.neither > 0);
+		EXPECT(off.both == 0);
+	}
+	return true;
+}
+
+// 0-1-0-1 and 1-0-1-0 in one process: every frame drawn by exactly one side, the server's and the EXE's turns in order, the
+// scene's own counters agree, nothing LOUD
+bool CaseLiveBothWays()
+{
+	srvrender::LogOpen(nullptr, &HostLog);
+	for(int start = 0; start < 2; ++start)
+	{
+		LiveGame g(start);
+		g.run(5);
+		for(int i = 1; i <= 4; ++i)
+		{
+			const int v = (start + i) & 1;
+			g.set(v);
+			if(v)
+			{
+				g.u->ready_ = false;   // the opening: the EXE draws as long as it takes
+				g.run(30);
+				EXPECT(g.who.substr(g.who.size() - 30) == std::string(30, 'E') && !g.s.unitsParked());
+				g.u->ready_ = true;
+			}
+			g.run(12);
+			EXPECT(g.who.back() == (v ? 'S' : 'E'));
+			EXPECT(g.s.unitsParked() == (v == 0) && (g.s.units() != nullptr) == (v != 0) && g.u->parked == (v == 0));
+		}
+		EXPECT(g.both == 0 && g.neither == 0);
+		const UnitHandOver::Counters& c = g.s.unitsHandOver().counters();
+		EXPECT(c.checked > 90 &&c.both == 0 && c.neither == 0 && c.unchecked <= 1);
+		EXPECT(g.u->parks == (start ? 2 : 3) && g.u->unparks == 2);
+	}
+	srvrender::LogOpen(nullptr, nullptr);
+	EXPECT(LogCount("LOUD") == 0);
+	return true;
+}
+
+// A second switch while the first one runs, at every frame of it, off after on and on after off: no half state
+bool CaseLiveSecondSwitch()
+{
+	for(int start = 0; start < 2; ++start)
+		for(int opening = 0; opening < 2; ++opening)   // the second one meets an opening that is not ready yet
+			for(int after = 0; after < 8; ++after)
+			{
+				LiveGame g(start);
+				g.u->ready_ = !opening || start != 0;
+				g.set(!start);
+				g.run(after);
+				g.set(start);
+				g.run(12);
+				EXPECT(g.both == 0 && g.neither == 0);
+				EXPECT(g.who.back() == (start ? 'S' : 'E') && g.s.unitsParked() == (start == 0));
+				g.u->ready_ = true;
+				g.set(!start);   // and the switch still works
+				g.run(12);
+				EXPECT(g.both == 0 && g.neither == 0 && g.who.back() == (start ? 'E' : 'S'));
+			}
+	return true;
+}
+
+// A load that begins during the opening, and one while the scene is parked
+bool CaseLiveLoad()
+{
+	LiveGame g(0);
+	g.u->ready_ = false;
+	g.set(1);
+	g.run(5);
+	g.s.unitFeed(LoadBatch());
+	g.run(5);
+	EXPECT(g.sec.mode()->word == 0 && g.s.unitsMode()->phase() == ModeWriter::kLoading);
+	g.u->ready_ = true;
+	g.run(12);
+	EXPECT(g.both == 0 && g.neither == 0 && g.who.back() == 'S' && g.s.unitsHandOver().active());
+	g.set(0);
+	g.run(2);
+	g.s.unitFeed(LoadBatch());   // during the switch off
+	g.run(12);
+	EXPECT(g.s.unitsParked() && g.who.back() == 'E');
+	g.s.unitFeed(LoadBatch());   // parked
+	g.run(3);
+	EXPECT(g.sec.mode()->word == 0);
+	g.set(1);
+	g.run(12);
+	EXPECT(g.both == 0 && g.neither == 0 && g.who.back() == 'S');
+	return true;
+}
+
+// Off waits for the fights the server plays; on again meanwhile: nothing has changed
+bool CaseLiveFightWait()
+{
+	srvrender::LogOpen(nullptr, &HostLog);
+	LiveGame g(1);
+	g.u->fights = 2;
+	const uint32_t changes = g.sec.mode()->changes;
+	g.set(0);
+	g.run(10);
+	EXPECT(g.who == std::string(10, 'S') && g.sec.mode()->changes == changes && !g.s.unitsParked());
+	EXPECT(LogCount("ServerUnits = 0 waits until the fights held now end") == 1);
+	g.set(1);
+	g.u->fights = 0;
+	g.run(10);
+	EXPECT(g.who == std::string(20, 'S') && g.sec.mode()->changes == changes && g.u->unparks == 0);
+	g.u->fights = 1;
+	g.set(0);
+	g.run(3);
+	g.u->fights = 0;
+	g.run(12);
+	EXPECT(g.s.unitsParked() && g.who.back() == 'E' && g.both == 0 && g.neither == 0);
+	srvrender::LogOpen(nullptr, nullptr);
+	return true;
+}
+
+// Ticket 5731: from every pair of ServerUnits and ServerCombat to every pair, and on to every third one: the fights follow
+// the units (opened once the server has them, closed before they go), the picture is the units' rule alone
+bool CaseLiveCombatPairs()
+{
+	srvrender::LogOpen(nullptr, &HostLog);
+	for(int way = 0; way < 64; ++way)
+	{
+		const int pair[3] = {way & 3, (way >> 2) & 3, (way >> 4) & 3};
+		LiveGame g(pair[0] & 1);
+		for(int k = 0; k < 3; ++k)
+		{
+			const int units = pair[k] & 1, fights = units && (pair[k] & 2);
+			g.set(units, pair[k] & 2);
+			g.run(12);
+			EXPECT(g.who.back() == (units ? 'S' : 'E') && g.s.unitsParked() == !units);
+			EXPECT(g.u->trig == (fights ? L"fights" : L"") && !g.u->trigWrong);
+			g.u->trigWaits = false;   // the shell's answer
+			g.run(2);
+		}
+		EXPECT(g.both == 0 && g.neither == 0);
+		EXPECT(g.u->opens - g.u->closes == (pair[2] == 3 ? 1 : 0) && g.u->opens <= 2);
+	}
+	srvrender::LogOpen(nullptr, nullptr);
+	EXPECT(LogCount("LOUD") == 0);
+	return true;
+}
+
+// Ticket 5731: the waits. Off: until no fight is held, alone or with the units; a second change during the wait; on: the
+// units first, however long their opening takes, then the stream, which waits for the shell's answer
+bool CaseLiveCombatWait()
+{
+	srvrender::LogOpen(nullptr, &HostLog);
+	LiveGame g(1);
+	g.set(1, 1);
+	EXPECT(g.u->opens == 1 && g.u->trig == L"fights");
+	EXPECT(LogCount("ServerCombat = 1 waits for the shell's answer about route S") == 1);
+	g.u->trigWaits = false;
+	g.run(3);
+	g.u->fights = 1;
+	g.set(1, 0);
+	g.run(10);
+	EXPECT(g.u->closes == 0 && LogCount("ServerCombat = 0 waits until the fights held now end") == 1);
+	g.set(1, 1);   // on again during the wait: nothing has changed
+	g.u->fights = 0;
+	g.run(5);
+	EXPECT(g.u->closes == 0 && g.u->opens == 1);
+	g.set(1, 0);   // no fight: at once
+	EXPECT(g.u->closes == 1 && g.u->trig.empty());
+	g.set(1, 1);
+	EXPECT(g.u->opens == 2);
+	g.u->trigWaits = false;
+	g.u->fights = 2;
+	g.set(0, 0);   // both at once: one wait, the fights' stream before the units
+	g.run(6);
+	EXPECT(g.u->trig == L"fights" && g.who.back() == 'S' && LogCount("ServerUnits = 0 waits until the fights held now end") == 1);
+	g.u->fights = 0;
+	g.run(12);
+	EXPECT(g.u->trig.empty() && g.u->closes == 2 && g.s.unitsParked() && g.who.back() == 'E');
+	g.u->ready_ = false;
+	g.set(1, 1);
+	g.run(20);
+	EXPECT(g.u->opens == 2 && g.u->trig.empty() && g.who.back() == 'E');   // the server has no units yet
+	g.u->ready_ = true;
+	g.run(12);
+	EXPECT(g.u->opens == 3 && g.u->trig == L"fights" && g.who.back() == 'S');
+	EXPECT(!g.u->trigWrong && g.both == 0 && g.neither == 0);
+	srvrender::LogOpen(nullptr, nullptr);
+	EXPECT(LogCount("LOUD") == 0);
+	return true;
+}
+
+// Ticket 5731: the clock of srvrender::Qpc put forward, so that a wait of 60 s is a case of no time: this program's own import
+// slot of QueryPerformanceCounter names Read while a SkippedClock lives.
+struct SkippedClock
+{
+	typedef BOOL(WINAPI* Fn)(LARGE_INTEGER*);
+	static Fn s_real;
+	static int64_t s_add;
+	Fn* slot = nullptr;
+	static BOOL WINAPI Read(LARGE_INTEGER* t)
+	{
+		const BOOL ok = s_real(t);
+		t->QuadPart += s_add;
+		return ok;
+	}
+	SkippedClock()
+	{
+		uint8_t* const b = (uint8_t*)GetModuleHandleW(nullptr);
+		const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(b + ((const IMAGE_DOS_HEADER*)b)->e_lfanew);
+		const DWORD at = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+		for(const IMAGE_IMPORT_DESCRIPTOR* d = (const IMAGE_IMPORT_DESCRIPTOR*)(b + at); at && d->Name && !slot; ++d)
+		{
+			const IMAGE_THUNK_DATA* name = (const IMAGE_THUNK_DATA*)(b + d->OriginalFirstThunk);
+			for(size_t i = 0; d->OriginalFirstThunk && name[i].u1.AddressOfData && !slot; ++i)
+				if(!IMAGE_SNAP_BY_ORDINAL(name[i].u1.Ordinal) &&
+				   !strcmp((const char*)((const IMAGE_IMPORT_BY_NAME*)(b + name[i].u1.AddressOfData))->Name, "QueryPerformanceCounter"))
+					slot = (Fn*)(b + d->FirstThunk) + i;
+		}
+		if(slot)
+		{
+			s_real = *slot;
+			s_add = 0;
+			put(&Read);
+		}
+	}
+	~SkippedClock()
+	{
+		if(slot)
+			put(s_real);
+	}
+	void put(Fn f)
+	{
+		DWORD was = 0;
+		VirtualProtect(slot, sizeof(Fn), PAGE_READWRITE, &was);
+		*slot = f;
+		VirtualProtect(slot, sizeof(Fn), was, &was);
+	}
+	void skip(int seconds) { s_add += seconds * srvrender::QpcFreq(); }
+};
+SkippedClock::Fn SkippedClock::s_real = nullptr;
+int64_t SkippedClock::s_add = 0;
+
+// Ticket 5731: a wait of more than 60 s is said LOUD, once per wait and with what it waits for, and the switch acts all the
+// same once the wait ends; 59 s is not said, and the next wait counts from its own start. Not here: the last shadow map's wait
+bool CaseLiveWaitLoud()
+{
+	SkippedClock clock;
+	EXPECT(clock.slot);
+	const int64_t before = srvrender::Qpc();
+	clock.skip(5);
+	EXPECT(srvrender::QpcToMs(srvrender::Qpc() - before) >= 5000.0);   // the scene's clock is the skipped one
+	srvrender::LogOpen(nullptr, &HostLog);
+	LiveGame g(1);
+	size_t loud = 0;
+	// 59 s: nothing; 61 s: the line, once, however long it goes on
+	auto waited = [&](const char* text) {
+		g.run(3);
+		clock.skip(59);
+		g.run(3);
+		const bool early = LogCount("LOUD") != loud;
+		clock.skip(2);
+		g.run(5);
+		clock.skip(120);
+		g.run(5);
+		return !early && LogCount("LOUD") == ++loud && LogCount(std::string("LOUD: units: live: ") + text) == 1;
+	};
+	g.set(1, 1);   // the shell does not answer
+	EXPECT(waited("ServerCombat = 1 has waited 60 s for the shell's answer about route S"));
+	EXPECT(g.u->opens == 1 && g.u->trigWaits);
+	g.u->trigWaits = false;
+	g.run(3);
+	g.u->fights = 1;
+	g.set(1, 0);
+	EXPECT(waited("ServerCombat = 0 has waited 60 s until the fights held now end"));
+	EXPECT(g.u->closes == 0 && g.u->trig == L"fights");
+	g.u->fights = 0;
+	g.run(2);
+	EXPECT(g.u->closes == 1 && g.u->trig.empty());   // it still acts
+	g.set(1, 1);
+	g.u->fights = 1;   // a fight runs across the switch on: the same wait with its other text
+	EXPECT(waited("ServerCombat = 1 has waited 60 s until the fights held now end"));
+	g.u->trigWaits = false;
+	g.run(3);
+	g.set(0, 0);
+	EXPECT(waited("ServerUnits = 0 has waited 60 s until the fights held now end"));
+	EXPECT(g.who.back() == 'S' && !g.s.unitsParked());
+	g.u->fights = 0;
+	g.run(12);
+	EXPECT(g.who.back() == 'E' && g.s.unitsParked() && g.u->closes == 2);
+	g.u->ready_ = false;
+	g.set(1, 0);
+	EXPECT(waited("ServerUnits = 1 has waited 60 s: the server has not taken the units over yet"));
+	EXPECT(g.who.back() == 'E');
+	g.u->ready_ = true;
+	g.run(12);
+	EXPECT(g.who.back() == 'S' && !g.u->trigWrong && g.both == 0 && g.neither == 0 && LogCount("LOUD") == loud);
+	srvrender::LogOpen(nullptr, nullptr);
+	return true;
+}
+
+// Ticket 5731: a switch on that fails before the server has drawn a unit is refused: the game draws on, nothing is fatal, the
+// scene is parked, the reason comes once, the word is set after it, and no later switch on is tried; with ServerCombat = 1 the
+// fights stay the game's too. From the first unit bit on the same failure is fatal (D118).
+bool CaseLiveRefused()
+{
+	const std::wstring name = L"c5_5731_mode_" + std::to_wstring(GetCurrentProcessId());
+	HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, VPSHELL_SECTION_BYTES, name.c_str());
+	EXPECT(map);
+	VPShellHeader* hdr = (VPShellHeader*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, VPSHELL_SECTION_BYTES);
+	EXPECT(hdr);
+	volatile uint32_t& word = VPSHELL_OVERLAY(hdr)->refused;
+	for(int kind = 0; kind < 3; ++kind)   // the pre-check's art, another failure, a compositor that cannot drop
+	{
+		g_log.clear();
+		srvrender::LogOpen(nullptr, &HostLog);
+		LiveGame g(0);
+		word = VPREF_UNITS;   // an earlier server's
+		EXPECT(g.s.attach(name) && word == 0 && VPSHELL_OVERLAY(hdr)->serverPid == GetCurrentProcessId());
+		g.s.unitsMode()->attach(g.sec.mode());   // the mode word stays the test's section
+		int told = 0;
+		uint32_t wordThen = 99;
+		std::string why, detail;
+		g.s.setUnitsRefusedSink([&](const std::string& w, const std::string& d) {
+			told++;
+			wordThen = word;
+			why = w;
+			detail = d;
+		});
+		g.u->ready_ = false;
+		g.set(1, 1);
+		g.run(5);
+		EXPECT(told == 0 && !g.s.unitsParked());
+		if(kind == 0)
+			g.u->failText = "units: pre-check: 2 of 300 art rows failed: UNIT_ARCHER (ART_DEF_UNIT_ARCHER, style '', era ''): no file";
+		else if(kind == 1)
+			g.u->failText = "units: pre-check: the unit module did not open: x";
+		else
+			g.sec.mode()->filterState = VPFILTER_CANNOT_DROP | (VPFILTER_R_PATH2_REFUSED << VPFILTER_REASON_SHIFT);
+		g.run(3);
+		std::string fatal;
+		EXPECT(told == 1 && wordThen == 0 && word == VPREF_UNITS && g.s.unitsRefused() && g.s.unitsParked() && !g.s.unitsFailed(fatal));
+		EXPECT(why == (kind == 0 ? "the picture files of a unit cannot be used: ART_DEF_UNIT_ARCHER"
+		                         : kind == 1 ? "the unit pictures of this game cannot be opened"
+		                                     : "the game's own units cannot be hidden on this system"));
+		EXPECT(!detail.empty() && LogCount("LOUD: units: live: ServerUnits = 1 is refused: ") == 1);
+		g.u->ready_ = true;
+		g.set(0, 1);   // the options file set back
+		g.run(5);
+		g.set(1, 1);   // and 1 again
+		g.run(12);
+		EXPECT(told == 1 && g.u->unparks == 1 && g.s.unitsParked() && LogCount("ServerUnits = 1 stays refused") == 1);
+		EXPECT(g.u->opens == 0 && !g.u->trigWrong);   // the fights are not taken for units that the game draws
+		EXPECT(g.who.find_first_not_of('E') == std::string::npos && g.sec.mode()->word == 0);
+		srvrender::LogOpen(nullptr, nullptr);
+	}
+	UnmapViewOfFile(hdr);
+	CloseHandle(map);
+	// after the hand-over, and after a start with 1: fatal as before
+	for(int start = 0; start < 2; ++start)
+	{
+		LiveGame g(start);
+		int told = 0;
+		g.s.setUnitsRefusedSink([&](const std::string&, const std::string&) { told++; });
+		if(!start)
+		{
+			g.set(1);
+			g.run(12);
+		}
+		EXPECT(g.who.empty() || g.who.back() == 'S');
+		g.u->failText = "units: the unit animation controller refused frame 9: x";
+		g.run(2);
+		std::string fatal;
+		EXPECT(g.s.unitsFailed(fatal) && fatal == g.u->failText && !g.s.unitsRefused() && told == 0);
+	}
+	return true;
+}
+
+// ServerUnits = 1 without a switch: the server draws every frame, the mode word's writes are those of the writer alone, no
+// hand-over counter and no text of it
+bool CaseLiveNoSwitch()
+{
+	LiveGame g(1);
+	g.run(50);
+	EXPECT(g.who == std::string(50, 'S') && g.sec.mode()->changes == 1 && !g.s.unitsHandOver().used() && !g.s.unitsHandOver().active());
+	EXPECT(g.s.unitsHandOver().counters().checked == 0 && g.s.unitsHandOver().counters().unchecked == 0);
+	g.s.unitFeed(LoadBatch());
+	g.run(5);
+	EXPECT(g.sec.mode()->changes == 3 && g.u->parks == 0 && g.u->unparks == 0);
+	return true;
+}
+
+// No compositor that answers (the headless server): the switch is at once
+bool CaseLiveNoCompositor()
+{
+	LiveGame g(1, false);
+	g.set(0);
+	g.run(1);
+	EXPECT(g.s.unitsParked() && g.sec.mode()->word == 0);
+	g.set(1);
+	EXPECT(g.s.unitsFrameIsOurs(g.frame) && !g.s.unitsParked());
+	return true;
+}
+
+// The hand-over's own rules: off and on again within one frame with a latch read between the two writes; the shadow
+// counters; a latch that was not sampled; a frame id far from the Presents
+bool CaseLiveRules()
+{
+	bool both = false, neither = false;
+	{
+		UnitHandOver h;
+		EXPECT(!h.active() && h.serverDraws(5) && !h.used());
+		h.shadow(true, false);   // no switch: not counted
+		EXPECT(h.counters().shadowChecked == 0);
+		h.latch(9, VPMODE_UNITS, both, neither);
+		h.latch(10, VPMODE_UNITS, both, neither);
+		h.begin(false);
+		h.begin(true);
+		EXPECT(h.serverDraws(11));
+		h.frameDone(true, true);       // the bit is set again ...
+		h.latch(11, 0, both, neither);   // ... but this latch read the word between the two writes
+		EXPECT(!both && !neither && !h.serverDraws(12));
+		h.frameDone(true, true);
+		h.latch(12, VPMODE_UNITS, both, neither);
+		EXPECT(!both && !neither && h.serverDraws(13));
+		h.frameDone(true, true);
+		h.latch(13, VPMODE_UNITS, both, neither);
+		EXPECT(!both && !neither && !h.toServer() && h.serverDraws(14));
+		EXPECT(h.counters().checked == 3 && h.counters().both == 0 && h.counters().neither == 0);
+		h.shadow(false, true);
+		h.shadow(true, false);
+		h.shadow(true, true);
+		h.shadow(false, false);
+		EXPECT(h.counters().shadowChecked == 4 && h.counters().shadowBoth == 1 && h.counters().shadowNeither == 1);
+		h.latch(20, VPMODE_UNITS, both, neither);   // 14 to 19 not sampled
+		EXPECT(h.counters().unchecked == 1 && h.counters().checked == 3);
+	}
+	{
+		// what the check itself finds: a server frame drawn although the latch let the EXE's units through, and the reverse
+		UnitHandOver h;
+		h.latch(10, 0, both, neither);
+		h.begin(true);
+		h.serverDraws(11);
+		h.frameDone(true, false);
+		h.latch(11, VPMODE_UNITS, both, neither);
+		EXPECT(!both && !neither);
+		EXPECT(h.serverDraws(12));
+		h.frameDone(false, true);   // the latch has the bit, the scene drew nothing
+		h.latch(12, VPMODE_UNITS, both, neither);
+		EXPECT(neither && !both && h.counters().neither == 1);
+	}
+	return true;
+}
+
+// The server.cfg lines of ServerUnits and ServerCombat with their live values (srv_live_handover.h), from every pair at the
+// start to every pair: the lines and the followers come and go as a start with the new values writes them, a test's own line
+// wins, the parse takes the result
+bool CaseLiveLookup()
+{
+	using namespace srvrender;
+	namespace V = Vp64Opt;
+	std::map<std::string, std::string> cfg;
+	const std::function<std::string(const char*)> get = [&cfg](const char* k) {
+		const auto it = cfg.find(k);
+		return it == cfg.end() ? std::string() : it->second;
+	};
+	auto proxy = [&cfg](int units, int combat) {   // proxy_shell.cpp UnitLines
+		cfg.clear();
+		if(units)
+			cfg = {{"render_units", "1"}, {"render_units_passes", "1"}, {"render_units_positions", "exe"}};
+		if(units && combat)
+			cfg["render_units_triggers"] = "1";
+	};
+	const LiveHandOverTable t = LiveHandOverRows();
+	V::Options start;
+	for(int pair = 0; pair < 16; ++pair)
+	{
+		const int s = pair & 1, sc = (pair >> 1) & 1, v = (pair >> 2) & 1, vc = (pair >> 3) & 1;
+		start.value[V::kServerUnits] = s;
+		start.value[V::kServerCombat] = sc;
+		V::Options live = start;
+		live.value[V::kServerUnits] = v;
+		live.value[V::kServerCombat] = vc;
+		proxy(s, sc);
+		const auto look = LiveHandOverLookup(get, start, live, t);
+		EXPECT((look("render_units") == "1") == (v == 1));
+		EXPECT(look("render_units_passes") == (v ? "1" : "") && look("render_units_positions") == (v ? "exe" : ""));
+		EXPECT((look("render_units_triggers") == "1") == (v && vc));   // ticket 5731: only with both
+		EXPECT(look("render_units_anim").empty());
+		HostConfig c;
+		std::string why;
+		EXPECT(ParseHostConfig(look, "C:/no/such/game", "C:/no/such/run", c, why));
+		EXPECT(RenderUnitsPositionsOption() == (v ? SceneOptions::kUnitsPositionsExe : SceneOptions::kUnitsPositionsOwn));
+		EXPECT(LiveHandOverOf(V::kServerUnits, get, start, start, live, t) == (s == v ? kHandOverNone : kHandOverLive));
+		EXPECT(LiveHandOverOf(V::kServerCombat, get, start, start, live, t) == (sc == vc ? kHandOverNone : kHandOverLive));
+		// a test's own line of a follower stays what it is; its own line of the option takes the followers with it, and the
+		// fights, which have no units of the server then
+		cfg["render_units_positions"] = "own";
+		EXPECT(look("render_units_positions") == "own");
+		proxy(s, sc);
+		cfg["render_units"] = "0";
+		EXPECT(look("render_units") == "0" && look("render_units_passes") == get("render_units_passes") &&
+		       look("render_units_triggers") == get("render_units_triggers"));
+		if(s != v)
+			EXPECT(LiveHandOverOf(V::kServerUnits, get, start, start, live, t) == kHandOverTestKey);
+		if(sc != vc)
+			EXPECT(LiveHandOverOf(V::kServerCombat, get, start, start, live, t) == kHandOverTestKey);
+		// a test's own line of the fights: theirs alone
+		proxy(s, sc);
+		cfg["render_units_triggers"] = "0";
+		EXPECT(look("render_units_triggers") == "0" && (look("render_units") == "1") == (v == 1));
+		if(sc != vc)
+			EXPECT(LiveHandOverOf(V::kServerCombat, get, start, start, live, t) == kHandOverTestKey);
+		// an option of group C without a row (none today): held, the start's value kept, every other row as before
+		proxy(s, sc);
+		const LiveHandOverTable less = {t.rows, t.count - 1};
+		EXPECT(t.rows[t.count - 1].id == V::kServerCombat && !less.find(V::kServerCombat) && less.find(V::kServerUnits));
+		V::Options out;
+		LiveHandOverValues(live, start, less, out);
+		EXPECT(out.value[V::kServerCombat] == sc && out.value[V::kServerUnits] == v);
+		if(sc != vc)
+			EXPECT(LiveHandOverOf(V::kServerCombat, get, start, start, live, less) == kHandOverHeld);
+	}
+	// every option of group C has its row
+	for(int i = 0; i < V::kCount; ++i)
+		EXPECT(V::Definition((V::Id)i).live != V::kLiveHandOver || t.find((V::Id)i));
+	// the defaults again for the cases after this one (the parse's results are statics)
+	cfg.clear();
+	HostConfig c;
+	std::string why;
+	EXPECT(ParseHostConfig(get, "C:/no/such/game", "C:/no/such/run", c, why));
+	return true;
+}
+
 // the two host keys: defaults, both values, refused values (ParseHostConfig's path for bad values)
 bool CaseHostKeys()
 {
@@ -1026,6 +1729,20 @@ const Case kCases[] = {
     {"scene_fatal", CaseSceneFatal},
     {"scene_filter_fatal", CaseSceneFilterFatal},
     {"scene_line", CaseSceneLine},
+    {"live_writer", CaseLiveWriter},   // ticket 5730, to live_lookup
+    {"live_gate", CaseLiveGate},
+    {"live_both_ways", CaseLiveBothWays},
+    {"live_second_switch", CaseLiveSecondSwitch},
+    {"live_load", CaseLiveLoad},
+    {"live_fight_wait", CaseLiveFightWait},
+    {"live_combat_pairs", CaseLiveCombatPairs},   // ticket 5731
+    {"live_combat_wait", CaseLiveCombatWait},
+    {"live_wait_loud", CaseLiveWaitLoud},
+    {"live_refused", CaseLiveRefused},
+    {"live_no_switch", CaseLiveNoSwitch},
+    {"live_no_compositor", CaseLiveNoCompositor},
+    {"live_rules", CaseLiveRules},
+    {"live_lookup", CaseLiveLookup},
     {"host_keys", CaseHostKeys},
     {"no_writer_factory", CaseNoWriterFactory},
 };

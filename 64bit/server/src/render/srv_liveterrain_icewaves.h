@@ -77,7 +77,9 @@ class IceWaves
 public:
 	// A new load: the table the EXE built its ice grid and waves from (the bake's table of the field's load) is both
 	// what the EXE holds and what the field shows.
-	void onLoad(uint32_t loadSeq, uint32_t W, uint32_t H, const std::vector<SrvFeed::PlotRecord>& baseline);
+	// marginLeft (ticket 5850): the field's margin columns left of the map (c5r::heightfield::marginLeft: 2 on a map that
+	// does not wrap, 0 on one that wraps); a written rectangle's column c is plot column c / 64 - marginLeft.
+	void onLoad(uint32_t loadSeq, uint32_t W, uint32_t H, const std::vector<SrvFeed::PlotRecord>& baseline, uint32_t marginLeft = 0);
 	bool haveLoad() const { return m_have; }
 	uint32_t loadSeq() const { return m_load; }
 	// A table the server's field now shows (a live change written, or a change the producer found nothing to draw for).
@@ -120,7 +122,7 @@ public:
 
 private:
 	bool m_have = false;
-	uint32_t m_load = 0, m_W = 0, m_H = 0;
+	uint32_t m_load = 0, m_W = 0, m_H = 0, m_marginLeft = 0;
 	std::vector<SrvFeed::PlotRecord> m_drawn;   // the table the field was last made from
 	std::vector<uint8_t> m_exeIce;              // the EXE's ice grid as far as the answers say
 	std::vector<uint8_t> m_exeWaves;            // the wave classes the EXE's waves were built from

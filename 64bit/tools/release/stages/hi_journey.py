@@ -164,6 +164,7 @@ from types import SimpleNamespace
 if __name__ == '__main__':     # 0650: `python -I tools/release/stages/hi_journey.py finish ...` (-I adds no script folder)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import fightlog
 from take_release import GateRefused, StageResult, StopRequested, sha256_file
 from stages import _common, report
 from stages import instance as I
@@ -1143,6 +1144,23 @@ def crashed(ctx, name, res, c, when, j, route) -> dict:
     return res
 
 
+def lost_fights(user: Path, pid, res: dict) -> None:
+    """Ticket 5795: a fight the server lost on the product route. Since ticket 5783 the first one is let go with a LOUD
+    line in vpproxy.log and no box, so the replay itself passes: the row says it and fails (exit 1), as the disarm's box
+    failed it before. The log is in the game's own run folder, <stamp>-<pid>-<n>."""
+    logs = fightlog.game_logs(user, pid)
+    if not logs:
+        res['fight_log'] = f'no vpproxy.log of pid {pid}: fights let go not checked'
+        return
+    res['fight_log'] = str(logs[-1])
+    lines = _common.fight_lines(logs[-1].read_text(encoding='utf-8', errors='replace'))
+    res.update(lines)
+    faults = _common.fight_faults(lines)
+    if faults:
+        was = f'; the replay: exit {res.get("exit")}' + (f', {res["why"]}' if res.get('why') else '')
+        res.update(exit=1, why='; '.join(faults) + was)
+
+
 def play(ctx, st, j, route, name, user, saves_dir, ini, out_root, suffix='') -> dict:
     """One replay of journey j on route. Returns its summary row; raises LeftRunning when the game cannot be left."""
     res = {'route': route, 'journey': j['name']}
@@ -1234,6 +1252,8 @@ def play(ctx, st, j, route, name, user, saves_dir, ini, out_root, suffix='') -> 
             res.update(exit=1, why=f'the game was still running {EXIT_WAIT_S} s after the journey\'s EXIT and Yes')
     if running(ctx, name):
         stop_game(ctx, name, f'the replay of {j["name"]} (exit {res.get("exit")})')
+    if route == 'product':
+        lost_fights(user, pid, res)
     lo = ctx.run(tool(ctx, 'cli') + ['-i', name, 'leftovers', '--json'], name='leftovers', heavy=False)
     left = json_of(lo).get('leftovers')
     res['leftovers'] = left if left is not None else f'unreadable ({lo.log})'

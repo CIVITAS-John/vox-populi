@@ -92,6 +92,10 @@ rose by about the removed fraction or stayed within the sampling noise (about +-
 No item changed its floor verdict between the two profiles except MI9, which reaches 0.44 % on L at bc9f5dde3 (0.30 at
 79e4e8100): it goes into P5 with MI10.
 
+**The current profile is `turn-time-profile-b10.md`** (ticket 6008, 2026-12-23: DLL batch 7 `1978330079`, release-pgo `7b751bf3`,
+the same saves and turns, 16 runs a map with intervals); this 2.2 is the older one it compares against. Two of its items without a
+ticket were counted by 6037 (that file, section 7).
+
 ## 3. Packages on the coming pin
 
 "Removable" = the part of the turn the item can cut `[I]`, from the census's per-item reading of what the change
@@ -180,6 +184,17 @@ grade A on PGO arms **G -1.21 %** (significant), L -0.14 % (not). Details: `turn
 - **Outside the lists, noted:** the path finder's open-list heap (upstream 5.5's positional binary heap; `SiftDownOpenNode`
   6.9 / 2.7 % at 79e4e8100): any faster queue must pop in exactly the same order, ties included: the idea child 5329
   at p1. `IsTestCityStrategy_UnderBlockade` 0.55 / 0.68 has no row in any list (a candidate for the same idea list).
+  **2026-12-23 (6015, counted): no memo.** The function uses the city only for its owner (owner, capital, the owner's
+  tactical analysis map, two zone flags) `[C]`; 6008's stacks (oldpc, `7b751bf3`) put all of its 0.460 / 0.269 % beneath
+  `GetZoneByCity` -> the map's rebuild, 0 samples outside it `[L]`. Local counting build (pin `1978330079` + 121 counter
+  lines, fast, DLL `977a7baa`, never committed to the fork or carried; workstation, saves `VP55-HUGE_0350-B` 350-355 and
+  `HI-0771-LC21B55-T200` 200-210, VP64Server `14ccb12a`) `[L]`: G 563 calls, 422 (75.0 %) repeat an earlier call's
+  inputs (owner, turn, capital, same map build; 0 with another answer), L 846 / 474 (56.0 %); but 99.2 / 99.4 % of the
+  function's cycles are the 108 / 196 calls that rebuilt the map, and every one of those rebuilds was next read by another
+  reader (the tactical AI), so the rebuild only moves here. A memo removes at most the repeats' look-ups: 0.77 / 0.57 % of
+  the function = **0.0035 / 0.0015 % of a turn `[I]`**, far under the 0.3 % floor. Invalidation risk, had it been built:
+  the key needs the map's build (every `Invalidate`, incl. war-state changes) and the capital. Evidence
+  `server/evidence/6015/`; 6008's successor profile re-checks the share.
   `GetTotalBuildingCount` inside `LogBuildingYields` costs only with statistics logging on, which players do not have.
 
 ## 4. Order and files

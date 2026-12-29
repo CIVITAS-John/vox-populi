@@ -4,14 +4,20 @@
     set C5_SERVER_BIN=<build_server out>/bin                    (also the live checks: a new game and its load)
     set C5_TEST_RUN_ROOT=<folder for the run folders>           (default: a temporary folder, removed afterwards)
 
-Hermetic: check server.cfg with a stub descriptor and no external process. Live (C5_SERVER_BIN and a descriptor): a
-Tiny Continents new game with --save-at-start lists the descriptor's mods; the same save loads in the server and plays
-two turns; --save-mods none lists none. Headers are read with server/tools/civ5save.py.
+Hermetic: check server.cfg with a stub descriptor and no external process (ticket 5709, fork PR #106: the server
+writes the mods from save_mod lines). Ticket 5709 keeps 0303's after-run fill for servers built before 5709: a fake
+server's save with the mods reads 'same' and is unchanged; an empty list is filled; --save-mods none and --load leave
+it empty; a broken save gives exit 5; without server/tools/civ5save.py (the export) nothing is checked. 0303's checks
+of set_save_mods on a synthetic .Civ5Save stay. Live (C5_SERVER_BIN and a descriptor): a Tiny Continents new game with
+--save-at-start lists the descriptor's mods, written by the server ('same'); the same save loads in the server and
+plays two turns; --save-mods none lists none and its load keeps the empty list; a bad save_mod line ends the server
+with exit 1. Headers are read with server/tools/civ5save.py.
 """
 import io
 import os
 import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -28,10 +34,109 @@ import run_server  # noqa: E402
 import civ5save  # noqa: E402
 
 SPEC = ROOT / 'server' / 'specs' / 'continents-tiny-fixed-seed.json'
+# The stub descriptor's mods of MainInProcess (a GUID given in upper case, a name with the separator in it).
+WANT = [['12345678-1234-1234-1234-123456789abc', 7, 'First'], ['abcd1234-5678-1234-1234-123456789abc', 12, 'Next | mod']]
+WANT_LINES = [f'save_mod={g}|{v}|{n}' for g, v, n in WANT]
 
 
 def mods_of(save: Path) -> list:
     return civ5save.parse_header(save.read_bytes())[0]['mods']
+
+
+def s(x: str) -> bytes:
+    e = x.encode('utf-8')
+    return struct.pack('<I', len(e)) + e
+
+
+def synthetic_save(mods=(), body=b'body ' * 40000, pregame=b'\x07pregame bytes\x00' * 30) -> bytes:
+    """A .Civ5Save as the server writes a new game: header (save version 8, the 7 type strings, one DLC entry, the mod
+    list, 3 names, DLL GUID and version, the constant GUID, u32 0), the pregame, u32 2, the body in pieces."""
+    h = b'CIV5' + struct.pack('<I', 8) + s('1.0.3.279 (403694)') + s('403694') + struct.pack('<I', 0) + b'\x00'
+    for t in ('CIVILIZATION_EGYPT', 'HANDICAP_PRINCE', 'ERA_ANCIENT', 'ERA_ANCIENT', 'GAMESPEED_STANDARD',
+              'WORLDSIZE_TINY', 'Assets\\Maps\\Continents.lua'):
+        h += s(t)
+    h += struct.pack('<I', 1) + bytes(range(16)) + struct.pack('<I', 1) + s('Mongolia')
+    h += run_server.mod_block(list(mods))
+    h += s('') + s('') + s('PLAYERCOLOR_EGYPT') + bytes(16) + s('1.0.0') + civ5save.CONST_GUID + struct.pack('<I', 0)
+    tail = pregame + struct.pack('<I', 2) + b''.join(struct.pack('<I', len(p)) + p for p in civ5save.deflate(body))
+    return h + tail
+
+
+# Ticket 5709: the after-run fill (run_server.set_save_mods) is kept for servers built before 5709, which ignore the
+# save_mod lines. These are 0303's hermetic checks of it, unchanged.
+class Hermetic(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix='t0303-'))
+        self.want = [['12345678-1234-1234-1234-123456789abc', 7, 'First'],
+                     ['abcd1234-5678-1234-1234-123456789abc', 12, 'Next | mod']]
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_descriptor_mods(self):
+        if run_server.REL is None:
+            self.skipTest('no release descriptor on this machine')
+        want = run_server.descriptor_mods()
+        self.assertTrue(want)
+        self.assertEqual(want, [[m.guid.lower(), m.version, m.folder] for m in run_server.REL.mods])
+        for g, v, n in want:
+            self.assertEqual(g, g.lower())
+            self.assertNotIn('{', g)
+            self.assertIsInstance(v, int)
+            self.assertTrue(n)
+            self.assertNotIn('\n', n)
+
+    def test_set_keeps_every_other_byte(self):
+        save = self.dir / 'a.Civ5Save'
+        old = synthetic_save()
+        save.write_bytes(old)
+        _, a, z = run_server.header_mods(old)
+        self.assertEqual(mods_of(save), [])
+        self.assertEqual(run_server.set_save_mods(save, self.want), 'set')
+        new = save.read_bytes()
+        self.assertEqual(mods_of(save), self.want)
+        blk = run_server.mod_block(self.want)
+        self.assertEqual(new, old[:a] + blk + old[z:])
+        h0, hb0, pre0, pc0 = civ5save.split(old)
+        h1, hb1, pre1, pc1 = civ5save.split(new)
+        self.assertEqual(pre0, pre1)
+        self.assertEqual(pc0, pc1)
+        h0.pop('mods'), h1.pop('mods')
+        self.assertEqual(h0, h1)
+        self.assertFalse(list(self.dir.glob('*.tmp')))
+        self.assertEqual(run_server.set_save_mods(save, self.want), 'same')
+        self.assertEqual(save.read_bytes(), new)
+
+    def test_header_with_mods_is_kept(self):
+        save = self.dir / 'b.Civ5Save'
+        other = [['00000000-0000-0000-0000-000000000001', 3, 'Other']]
+        save.write_bytes(synthetic_save(other))
+        before = save.read_bytes()
+        self.assertEqual(run_server.set_save_mods(save, self.want), 'kept')
+        self.assertEqual(save.read_bytes(), before)
+
+    def test_not_a_save_raises_and_keeps_file(self):
+        for name, data in (('nomagic', b'XIV5' + synthetic_save()[4:]), ('cut', synthetic_save()[:60]),
+                           ('empty', b'')):
+            save = self.dir / f'{name}.Civ5Save'
+            save.write_bytes(data)
+            with self.assertRaises(ValueError, msg=name):
+                run_server.set_save_mods(save, self.want)
+            self.assertEqual(save.read_bytes(), data, name)
+        self.assertFalse(list(self.dir.glob('*.tmp')))
+
+    def test_reference_save_round_trip(self):
+        ref = run_server.REL.reference_saves.get('huge') if run_server.REL and run_server.REL.reference_saves else None
+        if not ref or not Path(ref.path).is_file():
+            self.skipTest('the descriptor\'s huge reference save is not on this machine')
+        orig = Path(ref.path).read_bytes()
+        mods, a, z = run_server.header_mods(orig)
+        self.assertEqual(mods, run_server.descriptor_mods(), 'the 32-bit save lists the descriptor\'s mods in the same form')
+        save = self.dir / 'ref.Civ5Save'
+        save.write_bytes(orig[:a] + run_server.mod_block([]) + orig[z:])
+        self.assertEqual(mods_of(save), [])
+        self.assertEqual(run_server.set_save_mods(save, mods), 'set')
+        self.assertEqual(save.read_bytes(), orig)
 
 
 def fake_db(path: Path):
@@ -60,8 +165,14 @@ class MainInProcess(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def launch(self, extra):
-        """Capture the configuration delivered to the server, without running it."""
+    def launch(self, extra, save_bytes=None, names=(), want_rc=0):
+        """Capture the save_mod lines of the configuration delivered to the server, without running it. With
+        save_bytes the fake server writes NAME.Civ5Save for each of names (an old or a new server's save)."""
+        lines, rc, out = self.run_main(extra, save_bytes, names)
+        self.assertEqual(rc, want_rc, out)
+        return [line for line in lines if line.startswith('save_mod=')]
+
+    def run_main(self, extra, save_bytes=None, names=()):
         # The server is started by subprocess.run (before ticket 0488) or jobcap.run (since 0488, main 4a515a43f).
         # Both are replaced by the fake. Every other way of starting a process is refused, and a run in which neither
         # fake started the server fails. Ticket 0627: from 2026-11-17 to 2026-11-20 this test patched only
@@ -69,7 +180,10 @@ class MainInProcess(unittest.TestCase):
         started = []
 
         def fake_run(cmd, *a, **kw):
-            started.append(Path(cmd[2]).read_text(encoding='utf-8').splitlines())
+            cfg = Path(cmd[2])
+            started.append(cfg.read_text(encoding='utf-8').splitlines())
+            for n in names:
+                (cfg.parent / f'{n}.Civ5Save').write_bytes(save_bytes)
             cp = subprocess.CompletedProcess(cmd, 0)
             cp.jobcap_events = []
             return cp
@@ -93,15 +207,12 @@ class MainInProcess(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 run_server.main()
         self.assertEqual(len(started), 1, f'the server was started {len(started)} times through the fakes: {out.getvalue()}')
-        self.assertEqual(cm.exception.code, 0, out.getvalue())
-        return [line for line in started[0] if line.startswith('save_mod=')]
+        self.out = out.getvalue()
+        return started[0], cm.exception.code, self.out
 
     def test_new_game_gets_mods(self):
         """Supply the ordered mod list once for all native saves."""
-        self.assertEqual(self.launch([str(self.spec), '--save-at-start', 's0', '--save-out', 's1']), [
-            'save_mod=12345678-1234-1234-1234-123456789abc|7|First',
-            'save_mod=abcd1234-5678-1234-1234-123456789abc|12|Next | mod',
-        ])
+        self.assertEqual(self.launch([str(self.spec), '--save-at-start', 's0', '--save-out', 's1']), WANT_LINES)
 
     def test_save_mods_none(self):
         """Explicit opt-out leaves the default empty list."""
@@ -110,6 +221,54 @@ class MainInProcess(unittest.TestCase):
     def test_load_keeps_header(self):
         """The loaded save supplies its own mods."""
         self.assertEqual(self.launch(['--load', str(self.dir / 'in.Civ5Save'), '--save-out', 's1']), [])
+
+    # Ticket 5709: what the launcher does after the run, by the server's kind.
+    def test_new_server_header_reads_same(self):
+        """A server that wrote the mods itself: the after-run check reads 'same' and changes no byte."""
+        data = synthetic_save(WANT)
+        args = [str(self.spec), '--save-at-start', 's0', '--save-out', 's1']
+        self.assertEqual(self.launch(args, data, ('s0', 's1')), WANT_LINES)
+        for n in ('s0', 's1'):
+            self.assertEqual((self.dir / 'run' / f'{n}.Civ5Save').read_bytes(), data, n)
+            self.assertIn(f'{n}.Civ5Save header mods: same (First v7, Next | mod v12)', self.out)
+        self.assertNotIn('built before 5709', self.out)
+
+    def test_old_server_empty_list_is_filled(self):
+        """A server built before 5709 ignores save_mod and writes an empty list: filled after the run, as 0303 did."""
+        self.assertEqual(self.launch([str(self.spec), '--save-at-start', 's0'], synthetic_save(), ('s0',)), WANT_LINES)
+        self.assertEqual(mods_of(self.dir / 'run' / 's0.Civ5Save'), WANT)
+        self.assertIn('s0.Civ5Save header mods: set after the run: this server ignores save_mod (built before 5709)',
+                      self.out)
+
+    def test_none_keeps_old_server_empty_list(self):
+        self.assertEqual(self.launch([str(self.spec), '--save-at-start', 's0', '--save-mods', 'none'], synthetic_save(),
+                                     ('s0',)), [])
+        self.assertEqual(mods_of(self.dir / 'run' / 's0.Civ5Save'), [])
+        self.assertNotIn('header mods', self.out)
+
+    def test_load_keeps_empty_header(self):
+        """A loaded game's save keeps the list the server wrote (its loaded header's), an empty one too."""
+        loaded = self.dir / 'in.Civ5Save'
+        loaded.write_bytes(synthetic_save())
+        self.assertEqual(self.launch(['--load', str(loaded), '--save-out', 's1'], synthetic_save(), ('s1',)), [])
+        self.assertEqual(mods_of(self.dir / 'run' / 's1.Civ5Save'), [])
+        self.assertNotIn('header mods', self.out)
+
+    def test_broken_save_exits_5(self):
+        bad = b'CIV5' + b'\xff' * 40
+        self.assertEqual(self.launch([str(self.spec), '--save-at-start', 's0'], bad, ('s0',),
+                                     want_rc=run_server.SAVE_MODS_RC), WANT_LINES)
+        self.assertEqual(run_server.SAVE_MODS_RC, 5)
+        self.assertIn('FAILED', self.out)
+        self.assertEqual((self.dir / 'run' / 's0.Civ5Save').read_bytes(), bad)
+
+    def test_without_civ5save_py_no_check(self):
+        """The exported tree has no server/tools/civ5save.py: the server's header is kept as written, no error."""
+        with mock.patch.object(run_server, 'CIV5SAVE_PY', self.dir / 'missing' / 'civ5save.py'):
+            bad = b'CIV5' + b'\xff' * 40
+            self.assertEqual(self.launch([str(self.spec), '--save-at-start', 's0'], bad, ('s0',)), WANT_LINES)
+        self.assertEqual((self.dir / 'run' / 's0.Civ5Save').read_bytes(), bad)
+        self.assertNotIn('header mods', self.out)
 
 
 @unittest.skipUnless(os.environ.get('C5_SERVER_BIN'), 'set C5_SERVER_BIN for the live checks')
@@ -144,6 +303,9 @@ class Live(unittest.TestCase):
         print('header mods:', h['mods'])
         print('header DLC:', [n for _, _, n in h['dlc']])
         self.assertEqual(h['mods'], want)
+        # Ticket 5709: the server wrote them itself (the after-run check found them), not the launcher's fill
+        self.assertIn('s0.Civ5Save header mods: same', p.stdout)
+        self.assertNotIn('built before 5709', p.stdout)
         self.assertNotIn('VP Modpack', [n for _, _, n in h['dlc']])
         run2, p2 = self.run_server('load', ['--load', str(save), '--turns', '2', '--save-out', 's2'])
         self.assertEqual(p2.returncode, 0, p2.stdout[-2000:])
@@ -153,6 +315,30 @@ class Live(unittest.TestCase):
         run, p = self.run_server('none', [str(SPEC), '--turns', '0', '--save-at-start', 's0', '--save-mods', 'none'])
         self.assertEqual(p.returncode, 0, p.stdout[-2000:])
         self.assertEqual(mods_of(run / 's0.Civ5Save'), [])
+        # Ticket 5709: a loaded save keeps its own list, the empty one too (the launcher's default is descriptor)
+        run2, p2 = self.run_server('none-load', ['--load', str(run / 's0.Civ5Save'), '--turns', '1', '--save-out', 's1'])
+        self.assertEqual(p2.returncode, 0, p2.stdout[-2000:])
+        self.assertFalse([x for x in (run2 / 'server.cfg').read_text(encoding='utf-8').splitlines()
+                          if x.startswith('save_mod=')])
+        self.assertEqual(mods_of(run2 / 's1.Civ5Save'), [])
+
+    def test_invalid_save_mod_refused(self):
+        """Ticket 5709: server.cfg's save_mod lines are checked; a bad one ends the server at the configuration (exit 1,
+        one line naming the form) before any DLL is loaded. The cases: GUID too short, a non-hex digit, a dash out of
+        place, no version, a version that is no number, one above 2^32-1, no name, no second separator."""
+        exe = run_server.server_exe(Path(os.environ['C5_SERVER_BIN']))
+        g = '12345678-1234-1234-1234-123456789abc'
+        bad = [g[:-1] + '|1|n', g[:-1] + 'g|1|n', g.replace('-', 'x', 1) + '|1|n', g + '||n', g + '|1a|n',
+               g + '|4294967296|n', g + '|1|', g + '|1']
+        cfgdir = self.root / 'badcfg'
+        cfgdir.mkdir(parents=True, exist_ok=True)
+        for i, entry in enumerate(bad):
+            cfg = cfgdir / f'bad{i}.cfg'
+            cfg.write_text(f'run_dir={cfgdir}\nsave_mod={g}|4294967295|ok\nsave_mod={entry}\n', encoding='utf-8')
+            p = subprocess.run([str(exe), '--config', str(cfg)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 1, f'{entry!r}: {p.stderr[-500:]}')
+            self.assertIn('invalid save_mod: expected GUID|version|name', p.stderr, entry)
+            self.assertFalse((cfgdir / 'server.log').exists(), entry)
 
 
 if __name__ == '__main__':

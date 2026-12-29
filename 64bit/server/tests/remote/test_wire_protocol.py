@@ -31,6 +31,9 @@ REPO = HERE.parents[2]
 _spec = importlib.util.spec_from_file_location('test_exe_crash_report', HERE / 'test_exe_crash_report.py')
 ecr = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ecr)  # 0418's builds, hidden desktop and layout
+_spec = importlib.util.spec_from_file_location('build_server', REPO / 'server' / 'build_server.py')
+bs = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(bs)   # what the build names the server (ticket 5814: it was a second literal, red since 5135)
 rt = ecr.rt
 check = rt.check
 REMEDY = 'Run the VP64 patch installer again.'
@@ -43,8 +46,9 @@ def wire_protocol():
 
 def run_case(root, name, b, standin, fake, wire_arg):
     bins = b / 'bin'
+    server = bs.server_exe(bins).name
     c = ecr.Case(root, name, standin, fake)
-    for f in ('server.exe', 'lua51_x64.dll', 'CvGameDatabase_x64.dll', 'CvLocalization_x64.dll'):
+    for f in (server, 'lua51_x64.dll', 'CvGameDatabase_x64.dll', 'CvLocalization_x64.dll'):
         shutil.copy2(bins / f, c.proxy / 'VP64' / f)
     (c.run / 'server.log').unlink()   # the real server writes its own
     c.cfg.update({'dll': str(bins / 'CvGameCore_Expansion2.dll'), 'lua_dll': str(c.proxy / 'VP64' / 'lua51_x64.dll'),
@@ -54,7 +58,7 @@ def run_case(root, name, b, standin, fake, wire_arg):
     cfg = c.write_cfg()
     go = c.d / 'go'
     go.write_text('go\n', encoding='ascii')
-    p = rt.OnDesktop(ecr.desk().name, [str(c.exe), str(c.proxy / 'VP64' / 'server.exe'), str(cfg), '0', str(go), 'boot',
+    p = rt.OnDesktop(ecr.desk().name, [str(c.exe), str(c.proxy / 'VP64' / server), str(cfg), '0', str(go), 'boot',
                                        wire_arg], ecr.safe_env(), c.d / 'standin.txt', cwd=c.d)
     src = p.wait(90)
     out = p.text()
@@ -98,7 +102,7 @@ def main():
             return 1
         root = s / 'cases'
         root.mkdir()
-        server_says = 'the patch\'s server (VP64\\server.exe) speaks wire protocol %d' % wire
+        server_says = 'the patch\'s server (VP64\\VP64Server.exe) speaks wire protocol %d' % wire
         for name, arg, want in (('proxy-none', 'none', 'the patch\'s proxy (CvGameCore_Expansion2.dll in the game\'s '
                                                        'folder) sends no wire protocol number (it is older than this '
                                                        'check)'),

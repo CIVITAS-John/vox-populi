@@ -21,6 +21,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # The DLL names itself after the nearest vd-x64-* or Release-* tag, which needs the history and tags.
+          fetch-depth: 0
+          filter: blob:none  # The checkout fetches only the files it needs.
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

@@ -35,6 +35,7 @@ public:
 	void ChangeFlavors(const CvEnumMap<FlavorTypes, int>& piDeltaFlavorValues, const char* reason, bool effectstart);
 
 	int GetLatestFlavorValue(FlavorTypes eFlavor, bool bAllowNegative = false);
+	void CopyLatestFlavorValues(const CvFlavorRecipient& kOther);
 
 protected:
 

@@ -5,13 +5,16 @@
 // With "hold" it does not end itself: it waits up to 60 s for the server's test_exe_kill to end it (exit 0x77 if not).
 // With "incall" it sends kRt_Boot, SetDLLIFace and Init (as vp_selftest) and ends itself inside the first engine call
 // the server's DLL makes back, so the server's CALL sees PeerDied (the path of srv_rt.cpp, live in 0418's run 1).
+// With "stay" (ticket 6041) it does the same but does not end: it holds the engine call open until the
+// go file is removed (30 s at most), so that the server's
+// own thread can be made to crash with the DLL's exception filter in place (server/tests/crashlog).
 // With "record <run dir>" (ticket 0519) it first writes <run dir>\exe-crash.txt as the proxy's chained filter does
 // (proxy_crash_filter.cpp FormatRecord's lines: an access violation in the EXE, "process: <its own pid>"), then ends
 // itself with <hex code>: an EXE that Windows Error Reporting's box ended with 255 after the proxy recorded its crash.
 // With "boot <wire>" (ticket 5283) it sends kRt_Boot as a proxy of that wire protocol version would ("none": a proxy older
 // than the check, no number; else the u32), prints the answer ("kRt_Boot ok <n>", "kRt_Boot message '<text>'",
 // "kRt_Boot server wire <n>|none") and ends itself with <hex code>.
-//   exe_crash_standin.exe <server.exe> <server.cfg> <hex code> <go-file> [hold|incall|record <run dir>|boot <wire>]
+//   exe_crash_standin.exe <server.exe> <server.cfg> <hex code> <go-file> [hold|incall|stay|record <run dir>|boot <wire>]
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <windows.h>
 #include <stdio.h>
@@ -25,12 +28,21 @@
 namespace
 {
 unsigned long s_code = 0xC0000005ul;
+bool s_stay = false;          // ticket 6041
+const char* s_szStay = "";   // the go file: its removal ends the stay
 
 // incall: the first engine call from the server ends this process inside the call.
 void OnCall(void*, vpipc::Channel&, uint32_t method, vpipc::Reader&, vpipc::Writer&)
 {
 	printf("engine call 0x%08x %s: ending with 0x%08lX inside it\n", method,
 	       vpk_method_key(method) ? vpk_method_key(method) : "(runtime)", s_code);
+	if(s_stay)
+	{
+		printf("staying in it\n");
+		fflush(stdout);
+		for(int i = 0; i < 600 && GetFileAttributesA(s_szStay) != INVALID_FILE_ATTRIBUTES; ++i)
+			Sleep(50);
+	}
 	TerminateProcess(GetCurrentProcess(), (UINT)s_code);
 }
 }  // namespace
@@ -46,7 +58,9 @@ int main(int argc, char** argv)
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 	const unsigned long code = strtoul(argv[3], NULL, 16);
 	const bool hold = argc >= 6 && !strcmp(argv[5], "hold");
-	const bool incall = argc >= 6 && !strcmp(argv[5], "incall");
+	s_stay = argc >= 6 && !strcmp(argv[5], "stay");
+	s_szStay = argc >= 5 ? argv[4] : "";
+	const bool incall = s_stay || (argc >= 6 && !strcmp(argv[5], "incall"));
 	const bool record = argc >= 7 && !strcmp(argv[5], "record");
 	const bool boot = argc >= 7 && !strcmp(argv[5], "boot");
 	vpipc::EndpointConfig cfg;

@@ -229,6 +229,10 @@ white, normals set) and the last 8 are outline (COLOR0 white, COLOR1 0, normal 0
 
 - Called from world pass B 0x7492E0 after the Terrain render and the 0x200000 and 0x20 systems, before the 0x80, City,
   Unit and later systems, under view bit 0x400000. It is also called from pass A under the Overlay bit (P3).
+  *Note 2026-12-19 (ticket 5804):* this is the call order, not the order of the draws on the GPU: 3801's capture
+  (`arrows-and-path-line.md` 3) has the two arc draws after the world's model draws, so trees, buildings and figures
+  behind the arc show through it. A re-implementation that draws it at the call's place (before the models, with its
+  depth pre-pass) hides them (`live-options.md` 6.15).
 - It resets its batch, then fills the shared constant buffer id 38 (0x60 bytes): rows 0-3 = View × Projection (the
   globals 0xDA1310 × 0xDA12D0, row vectors), row 4.x = `alpha`, row 5.x = `ambient_light_level`.
 - **Two passes "Arrow Visualization"**, state presets 2 then 8, no render target named (the current frame target). In
@@ -370,6 +374,26 @@ tests. These are calls that route (b) (MovementPath on) adds to the served traff
   the EXE file, and the world matrices of 2.3. SelectedAni's animation (`ec="1000"`, clock +0x5E88) moves the mesh
   through a Granny transform track [I: per-bone rigid motion, evaluated by the EXE's pose code; a reader must evaluate
   that track too].
+
+### 2.5 The column of light over the selected unit, and what it shares with the markers (ticket 5803, impl-5803, 2026-12-20) [C]
+
+Read in build 4390913. The "god ray" of 2.1 and 2.4 **is** the column of pale light over the selected unit: draw 399 of 4152's stock
+frame uses the geometry of `FXM_God_Ray`, byte for byte, and its 6 textures (`unit-playback.md` section 4; before, that was inferred).
+
+- **When.** The handler 0x4F9790 of the event that shows or hides the path system's light arms it (+0x5F20) and sets its place (the
+  plot's centre at the height field's height) and its clock (+0x5E8C = 0). Place and clock are set there only, so in the code the column
+  does not follow a unit that walks. 0x42C510 advances the clock while view bit 0x800000 is set; 0x5AA280 disarms at a game's end.
+- **How.** Blend ONE / SRC_ALPHA, depth LESS_EQUAL with write, the last draw of the world pass, from lists of its own
+  (+0x5EA0..0x5EF0; +0x5F28 view, +0x5F2C blend state).
+- **The markers share nothing with it but the system and the view bit.** The 18 marker models are objects of 0x60 bytes from +0x940
+  of the system: +0x00 the model, +0x30 its draw groups, +0x38 how many. The pre-pass 0x70BE30 hands these fields to the recorder
+  0x459E40, which returns at once when the number is 0.
+- **Who writes +0x38:** the loader's init (0x4C6FD0, from 0x505430, called by 0x4B5580) and the release (0x8D2C50, 0x8EB0E0). What the
+  release frees it takes from flags, not from the number, so a 0 there loses no memory. 0x6BBF10 releases all 18. The objects are
+  static: their addresses stay, their content may be loaded anew.
+
+**So the markers can be switched off alone**: the bit set and the 18 numbers at 0. That is what the proxy does since 5803 while the
+server draws the markers (`proxy/src/proxy_path_markers.h`; `live-options.md` 6.17; the addresses' rows: `exe-build-table.md` 20).
 
 ## 3. Who calls the five path functions (P6) [C]
 

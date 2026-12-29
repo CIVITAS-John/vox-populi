@@ -91,13 +91,42 @@ std::string Apply(HMODULE hDll, bool remote)
 		f.intro = "VP64Options.ini sets [Performance] HiddenEmbarks = 1, but the game DLL the 64-bit server loaded does not\n"
 		          "have the feature (a DLL from another build of the patch?). Nothing else is wrong: the game goes on and\n"
 		          "shows every embark and disembark as the normal game does. Please send this folder in.\n";
-		f.failure = d.line + "\n";
+		f.failure = "stopped part: its skipping of AI embarks that no one can see\n" + d.line + "\n";   // ticket 5870: the box's first line
 		bool on = false;
 		const std::string folder = SrvExeCrash::ReportServerFailure(f, &on);
 		return d.line + (on ? "; report: " + (folder.empty() ? std::string("(the folder could not be made)") : folder)
 		                    : std::string("; the report is off"));
 	}
 	return d.line;
+}
+
+int ApplyLive(int value, std::string* what)
+{
+	if(!s_pfn)
+	{
+		// the start found no export of this version (Apply's line said so): off is what the DLL does anyway
+		*what = value ? "the DLL has no export VP64HiddenEmbarkControl of version 1 (see the start's hidden-embark line); "
+		                "every embark stays shown as in the stock game"
+		              : "nothing to tell: the DLL has no export of version 1, so every embark was shown as in the stock "
+		                "game already";
+		return value ? 1 : 0;
+	}
+	s_pfn(value ? 1 : 0, NULL);
+	Stats st;
+	memset(&st, 0, sizeof(st));
+	st.iSize = (int)sizeof(st);
+	s_pfn(-1, &st);
+	const long long pending = st.iSize == (int)sizeof(st) ? st.iPendingNow : -1;
+	if(value)
+		*what = Fmt("told the DLL on (it reads %s): from the next embark on, an embark no watching human can see is held back "
+		            "until its unit comes into view, as in a game started with 1; held back now: %lld",
+		            st.iSize == (int)sizeof(st) ? (st.iEnabled ? "on" : "OFF") : "?", pending);
+	else
+		*what = Fmt("told the DLL off (it reads %s): every embark from the next one on is posted as in the stock game; the "
+		            "%lld embark(s) held back before stay held until their units come into view and are then posted with "
+		            "the unit's true state, as before (what a watching human sees is the stock picture; the side table is "
+		            "never game state)", st.iSize == (int)sizeof(st) ? (st.iEnabled ? "ON" : "off") : "?", pending);
+	return 0;
 }
 
 std::string SummaryLine(const Stats& st)

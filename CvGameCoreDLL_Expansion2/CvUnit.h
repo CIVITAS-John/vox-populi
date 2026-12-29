@@ -789,7 +789,7 @@ public:
 	// canEnterTerrain(enterPlot, iMoveFlags | MOVEFLAG_DESTINATION) in one evaluation
 	void VP64CanEnterTerrainBoth(const CvPlot& enterPlot, int iMoveFlags, bool& bWithoutDestination, bool& bWithDestination) const;
 #endif
-#line 538
+#line 787
 	bool canMoveInto(const CvPlot& pPlot, int iMoveFlags = 0) const;
 	bool canMoveOrAttackInto(const CvPlot& pPlot, int iMoveFlags = 0) const;
 
@@ -1127,16 +1127,24 @@ public:
 	void UnlinkUnits();
 	void MoveLinkedLeader(CvPlot* pDestPlot);
 	void DoGroupMovement(CvPlot* pDestPlot);
+	// The Lua functions come here: in a network game the order is sent, so that every machine carries it out
+	void ChooseLinkUnits();
+	void ChooseUnlinkUnits();
+	void ChooseGroupMovement(CvPlot* pDestPlot);
+	void ChooseLinkedLeaderMovement(CvPlot* pDestPlot);
 #endif
 
 	// VP - Squads control groups modmod
+	// The squad state steers the units' moves, so it is written on every machine by the player's network message only.
+	// The interface calls Choose...: that sends the message. It shows its own choice at once, while the message is still on its way.
 	int  GetSquadNumber() const;
 	void AssignToSquad(int iNewSquadNumber);
-	void RemoveFromSquad();
+	int  GetSquadNumberShown() const;
+	void ChooseSquad(int iNewSquadNumber);
 	CvPlot* GetSquadCenterOfMass();
 	void DoSquadPlotAssignmentsByDomain(const std::vector<CvUnit*>& eligibleUnits, CvPlot* pDestPlot, std::map<CvUnit*, CvPlot*>& unitToPlotMap);
 	std::map<CvUnit*, CvPlot*> DoSquadPlotAssignments(CvPlot* pDestPlot, bool escort, bool computeOnly);
-	void DoSquadMovement(CvPlot* pDestPlot, bool escort);
+	void DoSquadMovement(CvPlot* pDestPlot, bool escort, SquadsEndMovementType endMovementType);
 	void GetSquadMovementPreview(std::vector<CvPlot*>& pPlotList, CvPlot* pDestPlot);
 	bool IsUnitInActiveMoveMission();
 	bool IsSquadMoving();
@@ -1147,6 +1155,8 @@ public:
 	CvPlot* GetSquadDestination();
 	SquadsEndMovementType GetSquadEndMovementType() const;
 	void SetSquadEndMovementType(SquadsEndMovementType endMovementType);
+	void ChooseSquadEndMovementType(SquadsEndMovementType endMovementType);
+	void ChooseSquadMovement(CvPlot* pDestPlot, bool escort);
 
 	int GetRange() const;
 	int GetNukeDamageLevel() const;
@@ -2670,6 +2680,8 @@ protected:
 	int m_iSquadDestinationX;
 	int m_iSquadDestinationY;
 	int m_SquadEndMovementType;
+	int m_iSquadNumberChosen; // not serialized, interface only; -2 = no message on its way
+	int m_iSquadEndMovementTypeChosen; // not serialized, interface only; -1 = nothing chosen
 
 	int m_iHotKeyNumber;
 	int m_iDeployFromOperationTurn;

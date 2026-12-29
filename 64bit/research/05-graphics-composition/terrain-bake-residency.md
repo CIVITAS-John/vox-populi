@@ -922,6 +922,16 @@ with a tuned rate floor, (D) no code. The MC chose B: "it must stay minutes, not
   mode is 1, and `requestPrep` asks for the next bakes' products only inside the period (or with 0712's own mode 1). The
   worker starts at the first request; outside the period a bake finds no product and computes inline (counted as a miss in
   `pipeline steps 1s`). The bytes are the same either way (`prepCpu` is the one code path, 9.1) [C].
+  **Added by 5884 (2026-12-20/21, branch `task-5884`), OFF by default:** the near lane (lane 0) can be asked after every
+  live beforeDraw also after the period (`PrepLanes` in `srv_bake_idle.h`; `ResidencySourceConfig::prepNearAfterLoad`, -1 =
+  `C5_RENDER_PREP_NEAR_AFTER_LOAD`, TEST ONLY, else `kPrepNearAfterLoadDefault` = 0; no key, MC #53619), so a near up-res
+  after the load takes its CPU products made ahead; lane 1 stays inside the period. The worker is built for any lane that
+  can be asked (`PrepWorkerWanted`). The bake itself stays in its frame; the picture is unchanged. The laptop series of
+  2026-12-21 `[L]` (`research/08-performance/auto-cycle-pan-cost.md` 25.5-25.6): with the lane on, every hinted near bake
+  was a hit (hit share = hinted + listed, 0.46), each about 3.6 ms shorter, upres_bake -0.123 ms a moving frame; no frame
+  percentile moved detectably; only 46 % of the near bakes after the period were hinted (fresh 0.54), below the rule's
+  0.5, so the default went to 0 (MC-B, 2026-12-21). Was: "default 1 until the series says otherwise ... the laptop
+  measurement not yet" (impl-5884b, 2026-12-20).
 - **Switch**: `ResidencySourceConfig::postLoadFit`, -1 = `C5_RENDER_POST_LOAD_FIT` (TEST ONLY: 0 off = the slices before
   0882, 1 the default = fit + prep ahead, 2 the fit only), else 1. No server.cfg or options key (MC #21333); off without
   the host's yield, as the fit. A value the variable cannot take: one LOUD line, the default.
@@ -984,6 +994,91 @@ with a tuned rate floor, (D) no code. The MC chose B: "it must stay minutes, not
   block's `readQpc` (the read's QPC, the server's clock; `shell_composite.cpp`), so arrival anchoring needs no new
   field. No product change in 5608 (test-only touches): the MC (0136 #44018) filed the server change (anchor at
   `readQpc`) as ticket 5610.
+- **The window anchored at the camera's arrival: built, not shipped (ticket 5610, dropped 2026-12-19, MC-B).** The change
+  (the window from the camera block's `readQpc`, gap samples arrival to arrival, `C5_RENDER_FIT_ANCHOR`, its rig case) is
+  commit `ec044ed44` on branch `task-5610` (syntax-checked only, never built or run); main's fit is as 5608 describes it.
+  Why, in three parts that are not to be mixed. Readers and outputs: `server/evidence/5610/` (`results_2026-12-19.txt`).
+  - **Measured in the game** [L: 5622's laptop jobs of 2026-12-17 read again 2026-12-19, `still_5610.py`: release 0.1b9 for
+    VP 5.5.1, save Release-5.5-HUGE_0350 (Huge, turn 350), uncapped, arm h1 = the release defaults, 6 launches; the camera
+    stands still for 90 s and more and the bake-ahead ends inside that time, after 74-90 s, so the same view is compared with
+    and without bakes]. Bake window minus after it, paired per launch, 95 % interval: frame mean **+0.73 ms [+0.34, +1.12]**,
+    median +0.65 +- 0.43, p95 +2.20 +- 1.03, p99 +1.31 +- 1.16, frames of 25 ms and more +2.6 +- 1.6 points. Where the
+    mean goes (the three parts of a frame add up to it): the server takes the camera later +0.39 +- 0.17, the draw -0.06 +-
+    0.45, the EXE's stretch from the server's ready to its next camera +0.40 +- 0.17 (cause not shown; contention for the
+    processor or the GPU is [I]). Only the first part can be won by a better bake window. The arms with a model key off
+    (c0, l0, f0; 6 launches each) show +1.23, +0.95 and +1.13 ms.
+    **The arrival is the worse anchor**: on the frames without bakes the next camera's publish scatters by sd 2.10 ms from
+    the server's ready and 3.22 ms from this camera's publish (+1.13 +- 0.18 in h1; worse in all five arms, +0.47 to +1.13).
+    Weak points: one set of 6 launches on one machine and save; the bake window is always the earlier stretch, and the
+    control for that (arm a0, whose bakes end after about 35 s: 45-75 s against 80 s and later, 5 launches) reads -0.05 +-
+    0.67 ms, too wide to exclude a drift of that size.
+    Replaced: a first reading the same day gave "at most about 0.3 ms to win", from 0899's older jobs alone (beta 5's layout with
+    0899's server, 2026-11-29, Huge T350, n = 6: early minus rest -0.06 +- 0.40 ms mean, p95 -0.5 +- 1.1, p99 -0.7 +- 1.7, and
+    the median the other way, +0.67 +- 0.54 from 1-ms bins); 5622's newer logs had been missed. The two sets are different
+    builds and sessions and are not compared.
+  - **The rig's number** [L: 5608 above]: 63 of 109 slices ending after the next camera, 6 anchored (the 6 by replay). It
+    holds for 8-ms bakes, an exact 40 Hz clock and no lockstep, none of which the game has (bakes of 1.1-2.7 ms there). Not re-run in
+    5610; ticket 5643's bake order, off by default, left the fit's code alone.
+  - **A model** [I: `model_5610.py`]: the EXE works, waits for the server's frame, works, reads the next camera; the bake,
+    draw and work times are set by hand near 0899's. It shows the rig's effect (45 % late slices, 0 anchored) and, uncapped,
+    the anchored rule as the worse one (late slices 16 -> 57 %, frame mean +0.2 ms); under a 30 or 60 fps cap late slices
+    fall and the frame time does not move. It has no contention and shows no cost for the rule as built, which the
+    measurement above contradicts: it ranks the rules, it does not size them.
+  - What would reopen this anchor: a regime where the next camera follows the last one more closely than the server's ready,
+    e.g. a frame cap, with a measured cost in frame time. (The first condition set, a log after beta 5 on a huge save whose
+    bake window is worse than the rest, is met by the numbers above; it calls for the next-camera sample below, not for this anchor.)
+- **The EXE's next camera follows the server's publish, not its own last camera, whenever it waited** [L: composite
+  `lockstep 1s`, `regime_5610.py`]: inside the bake-ahead the EXE waited for the server's frame on 53-68 % of the frames in 0899's
+  jobs and on 87-93 % in 0.1b9's h1 launches. A rule that predicts the next camera from the last camera's arrival is wrong
+  there.
+- **The fit's gap estimate is too long and seldom renewed** [L: the same logs]. A sample is taken only in a gap without a bake
+  and runs from the ready to the next `beforeDraw` [C: `ResidencySource::beforeDraw`, `fitIdle`], so (a) it contains the
+  time the server takes to pick the camera up (the tap's prepare pass included; 1.5-2.5 ms in bake-free h1 frames), and (b) once
+  every gap holds a bake no sample comes: 57-73 of each launch's 64-80 seconds had none. The estimate's median was 5.0-12.2 ms in the
+  six h1 launches, the real median from the ready to the next camera 3.1-3.5 ms. So the fit admits bakes that end after the camera
+  came. That this causes the +0.39 ms is [I], not tested; a follow-up is proposed in the log of
+  `tracker/issues/5610-fit-window-anchor-readqpc.md`.
+- **Mended: a gap sample in every gap** (ticket 5831, in 5604's branch, 2026-12-20) [C]: the sample runs from the server's ready to
+  the next camera's `readQpc` (`ViewInfo::readQpc`), so it holds no pick-up time, and is taken whether the gap held a bake or
+  not (`kFitGapEveryDefault`; TEST ONLY `C5_RENDER_FIT_GAP_EVERY=0` gives the old rule). The anchor stays the ready.
+- **Why 5831's old-rule case failed under load, and the rig that no longer depends on wall time** (ticket 5896, 2026-12-20).
+  Cause [C: `srv_render_host.cpp` 2836, `fitIdle`, `beforeDraw`; L below]: a camera that arrives while the host draws makes the
+  pass's `idle()` call budget 0 (`cameraPending()`), so the gap opens with no bake, and the old rule samples it at about 0 ms
+  (beforeDraw follows at once). The gap ring holds only the four clean samples taken before the first fitted bake (after that
+  every gap holds one), so a few such gaps take the median (`FitRing::pct(0.5)`) below the 14-ms bake: from then every gap
+  is clean, samples the 11-ms camera gap, and the bakes wait for the 250-ms bound (forced 9-21). It is the old rule working
+  on a host that draws slowly, not the frozen estimate the case shows. Measured [L: workstation, `render_host_test.exe` of main
+  52a0522db (5884's rt-m, no source change since), load = own `build_render_tests.py` builds below normal at 4 jobs, CPU 25-46 %
+  overall; every publish read from VPShellHeader frameQpc]: main's case 3 of 9 failed (forced 9, 10, 21; the 6 passes had
+  forced 0-5); in all 9 runs 2-5 gaps after the switch had a publish within 4 ms of the last one (the budget-0 gap) before the
+  bakes fell to the bound. The fix, in the test only (`test_bake_fit.py`, `FOLLOW_MS`, `SWITCH_AFTER_FRAMES`): the camera writer
+  writes a camera only 8 ms after a publish later than its last camera (inside the bake that follows the publish), so none
+  comes during a draw, and the 90-Hz cameras begin 8 published frames after the period's line instead of after a 0.2-s sleep.
+  Under the same load 20 of 20 passed (forced 0, cut 31-73 calls), with 0 budget-0 gaps in each; failing-first with the
+  rules swapped in a scratch edit: clean_only with the new rule 16 >= 25 false, default with the old rule (as before 5831)
+  77 <= 22 false. What is left on wall time: the 8-ms margin (a host thread held off the processor for more than 8 ms
+  between its publish and its `idle()` call would give one budget-0 gap again; none was seen) [I].
+- **A frozen estimate decided how long the bake-ahead takes** [L, one launch each; workstation, c5h-551-a hidden, EXE and server
+  on processors 0-3, Huge T350, 0.1b9h2 with the branch's server, the old rule; the second with the lower worker priority and
+  the third with the pause of ipc-design-and-measurements.md 8.6]. The lines `residency fit 1s:` of render.log:
+
+  | launch | the line repeated to the end of the period | bakes a second | the bake-ahead |
+  |---|---|---|---|
+  | `ws6/01-0` | 12:12:14 `gap_ms=42.49 admitted=624 cut=0 deferred=0 gap_samples=0` | 302-400 | 19.2 s |
+  | `ws6/02-1` | 12:16:21 to 12:17:33 `gap_ms=2.46 admitted=0 cut=40-43 deferred=365-381 gap_samples=0` | 33-83 | 90.3 s |
+  | `ws6/03-2` | 12:21:33 to 12:21:45 `gap_ms=7.25 admitted=30-37 cut=23-26 gap_samples=0-2` | 139-167 | 32.8 s |
+
+  At 40-43 frames a second the real gap does not differ by a factor of 17. Too long an estimate takes the processors, too
+  short a one draws the bake-ahead out. With the sample in every gap (`ws7/01-a`) `gap_samples` stays at 9-30 a second and
+  the estimate follows the frames (5-38 ms); the four launches of ws7 without a pause took 17.7-21.1 s, the two with it
+  26.3 and 26.6 s.
+- **5831's laptop A/B** [L, 2026-12-20; the series of ipc-design-and-measurements.md 8.6, arms P (as main) and Q (5831 with
+  5604's pause; no script but the game's own, so the pause acts in only 65-80 idle calls of a launch), all processors, 6
+  launches each, a row a frame from `lockstep_csv`]: frames in the first 80 s after the first drawn frame P 5393 [5263,
+  5522], Q 5385 [5333, 5437], difference -8 [-141, +125]; their 95th percentile P 17.30 ms, Q 17.33 ms, difference +0.03
+  [-0.29, +0.35]. No claim: no gain in frames or in the tail is shown. What the gap sample does change: the bake-ahead's
+  length is steady (Q 56.0-57.8 s, sd 0.6 s; P 46.5-71.5 s, sd 12 s; with the sampler on 4 processors G 24.6-26.1 s against
+  S 24.2-55.5 s). The +0.39 ms of 5610's reading did not show up as a difference here.
 
 ### 10.3 The beta 5 env arms on the laptop (before the step 1 build)
 
@@ -1298,3 +1393,119 @@ ones. Frame-level tables and the why of the frame: research/08-performance/auto-
   was read.
 - The A/B ran on the laptop only (no oldpc run) and at radius -1 only; radius >= 0 keeps the eager walk (11.2).
 - The model of 11.3 is a model of the design in Python, not of the C++; the C++ is checked by 11.4's tests.
+
+## 12. The per-frame walks over the listed tiles only (ticket 5612, epic 0686, 2026-12-15) [C: code; L: as marked]
+
+Written 2026-12-15 by w16-0686 (account B, branch `task-5612-walks-dirty-ring1`, from main 90e1b5027, after 5586's
+merge 608d9b3ac). The cut 2 of research/08-performance/auto-cycle-pan-cost.md 20.7: `updateDrawCopies` and the
+hand-over in `Residency::beforeDraw` walked every tile of the map on every frame, moving or still (caches 0.6-0.7 +
+copies 0.34-0.39 ms of every frame on the huge save, 20.4; 0.73 + 0.42 after 5586, 11.5).
+
+### 12.1 What each walk does per tile, and when it can do something [C: `residency.cpp` at 608d9b3ac]
+
+- **The draw copies' walk** (`updateDrawCopies`, arrays on): a tile within one ring of the view (`dist` 0 or 1) with a
+  bake gets a draw copy of its current bake (a pool texture from the free list, `allocDraw`, then `copyOut`) unless it
+  holds one of its bake already (`drawGen == bakedGen`); any other tile gives its draw copies back (no-op without any).
+  So it acts only on a tile of rings 0-1, or one that holds draw copies and has left them.
+- **The hand-over** (the loop after it): for every tile, the near key (`nearDraw`: the held near pair's size and pool
+  entry while the EXE's draw would bind it, states 2 and 5, else 0); a key unlike the last handed (`nearShown`) sets
+  `dirty`; a dirty tile is handed (`setTileCache`, the draw copy, the own textures or the near pair) and cleared. The
+  visible tiles drawn from a pair are counted (`nearDrawn256/512`). So it acts only on a dirty tile or one whose key
+  changed.
+- **Order matters**: draw copies come from a LIFO free list, so which draw id a tile gets depends on the order of the
+  give-backs and takes; the hand-over's order is the order of the `setTileCache` calls.
+
+### 12.2 The change [C: `residency.{h,cpp}` on the branch]
+
+- `Impl::marks` (with a per-tile flag `marked`, so each tile is listed once) holds the tiles that may need work besides
+  rings 0-1: every tile set dirty (`setDirty`: a bake, a dropped tile, given-back draw copies, a near pair taken, a
+  restored pair), every dropped tile (`dropTile`: its near pair goes back, `onEvict`), the tiles of the old `near1` when
+  the rings are recomputed (`computeRings`, `nearRings`: they may leave rings 0-1 holding draw copies), and every tile of
+  the near machine's frame list (`nearFrame`: `NearCaches::frame` changes only the tiles of its list, including 0667's
+  drop of a held pair without an up-res). `markAll` (every tile) at a field (`onField`, also the same field again: every
+  resident tile is handed again), a live edit (`onFieldRegion`, rare), `releaseAll` (device lost, shutdown) and a
+  restored near state (`restoreNear`: `loadState` replaces every tile's state).
+- `beforeDraw`: `gatherWalk` adds `near1` (exactly the tiles of `dist` 0 or 1, 5586) and the visible set to the marks
+  and sorts them; the draw copies' walk visits the list's first n tiles; `gatherWalk` again (the draw copies' walk can
+  mark tiles: a draw-copy allocation out of memory lowers the radius and evicts, `onOutOfMemory`), sorting only when
+  the list grew; the hand-over visits the list; then the marks are cleared. Ascending index = the order of the walk over
+  every tile, so the free list gives the same draw ids and the calls come in the same order.
+- Why nothing is missed [C, by the code]: a tile holds draw copies only while within ring 1 (the walk gives them back
+  otherwise) and leaves ring 1 only by a ring recomputation (its old `near1` marked) or a dropped bake (`dropTile` gives
+  them back itself and marks); a near key changes only through a near-machine call on that tile (`onBake` from a bake,
+  `onEvict` from `dropTile`, `upresFailed` and `frame` in `nearFrame`) or a `markAll` event (`init` at a field,
+  `loadState`, `releaseNearTextures`); every `dirty = true` goes through `setDirty`. A tile outside the list is neither
+  dirty, nor within ring 1, nor holding draw copies, nor holding a changed key: the full walk does nothing there.
+- New for tests: `DrawLaps::walked` (tiles the hand-over visited; the draw copies' walk visits a subset),
+  `Residency::traceWalks` (every draw copy made and given back with its draw id, every tile handed with its draw ids or
+  near entries, near key and generation, in order: `WalkEvent`), `Residency::setFullWalk` (every tile, the reference).
+- More seams after the lead's review (#44137, red 2 / green 2): `failDrawCopiesAfter(n)` (the n-th draw-copy allocation
+  of the walk fails as out of memory, so `onOutOfMemory` runs inside the draw copies' walk) and `walkAudit()` (what a
+  walk over every tile would still do after the frame: dirty tiles, keys unlike `nearShown`, draw copies outside rings
+  0-1; 0 on both residencies after every frame).
+- No key, no option: the effects are the full walk's (12.3; RULE A in 12.4).
+
+### 12.3 Tests [L: workstation, 2026-12-16 18:35-18:47 EST, GAP 5612, `render/build.py` Release, D3D11 hardware device]
+
+`render/tests/bakeresidency/residency_test.cpp` (end): `walks_visit_only_the_listed_tiles_and_match_the_full_walk` and
+`walks_match_the_full_walk_after_restore_edit_and_release`. Each runs a cut residency and a full-walk one
+(`setFullWalk`) side by side, fed the same calls, and after every frame compares the traces (`traceWalks`: draw ids,
+tile, near entries and key, generation, order), the stats (`nearDrawn256/512`, `drawCopies`, `drawInUse`) and
+`walkAudit()`. Case 1 over five set-ups (near over the whole map; near at radius 1 with wrap; no near with out of memory
+by `memoryLimitMb`; no near with wrap; near arrays off): first draw, settled state-5 pairs, idle bake-ahead, a close view
+with `nearHeld512 > 0` (the near switch), a moving path, a raise of a visible tile, a raise plus idle, failed near bakes,
+a draw-copy allocation failing in the middle of the walk (arrays cases: radius -1 -> 5, 1 -> 0 evicting ring-1 tiles
+before and after it, 5 -> 4), the far side, settle; on still frames without near `walked` equals rings 0-1 exactly.
+Case 2: `restoreNear` onto tiles without a BC1 bake, `onFieldRegion` turning a paired tile to water (`dropTile`'s
+`onEvict` before its early return), `releaseAll` and the field again. Failing-first: red = 7ccae08a7 (main's walk over
+every tile with all the seams).
+
+- **Red** (7ccae08a7's `residency.{h,cpp}`, the branch's test, head 91bc1f123): `c5r_bakeresidency_test` exit 1, 50
+  cases run, the two 5612 cases FAIL and only on the walk-size checks: `walked < TX * TY` (line 2431) 175 times and
+  `walked == ring01()` (line 2434) 12 times; every trace, stat and audit check equal on red too (the old walk is the
+  reference). The 48 other cases pass. Both files back by SHA-256.
+- **Green** (7d32f9df7): exit 0, 50 of 50 cases, the guards among them: `near_draw_binds_the_pair_in_state_5_and_the_bc1_pair_otherwise`,
+  `near_switch_off_by_default_and_needs_a_baker`, `near_switch_on_upres_two_per_settled_frame_and_release_on_eviction`,
+  `near_switch_failed_near_bake_leaves_bc1` (ctest -V rerun in the slot, exit 0). The close view's `nearHeld512 > 0`
+  assumption held. The code compiled at the first build.
+- The same GAP built `server.exe` and the proxy of the branch and of the merge base 90e1b5027 (`build_server.py
+  --config release --offline --jobs 4`, the lock source 0ad1ec653, exit 0 both, 187 / 181 s) and their m sets (main
+  `9df491c2...`, branch `0d9e0764...`) for the A/B. Outputs: `perf/evidence/0686/walkcut/gap/` (`gap.log`,
+  `red-summary.txt`, `green-summary.txt`).
+
+### 12.4 Rule A [L: workstation, as marked]
+
+- **Run 1, 2026-12-17 01:08-01:54 EST, head 227ea311a (branch from 90e1b5027, main not merged): run_all exit 1, NOT a
+  pass.** render-host 378/0, scenebundle-programs 5/0, scenebundle-py 42/0, offline-equals-live 17 passed, 1 failed at
+  `C5_P1_TOLERANCE=0:0`. The failed bundle, `C5H-0742-OVERTAKE_0009_20261216-123929_workstation`, is equal at its first
+  dumped frame (1462) and differs from 1512 on (about 53 k of 3.6 M pixels, depth too). It was re-recorded on main on
+  2026-12-16 after 5596 (a striker reaches its own target); the head lacked 5596, so the replay ran the older combat
+  code against the newer recording `[I: ancestry checked; no residency file changed on main since 90e1b5027]`. The 17
+  other bundles are byte-equal. Record: `perf/evidence/0686/walkcut/rulea5612.txt`. origin/main merged (6deaf383f) for
+  run 2.
+- **Run 2, 2026-12-17 02:52-03:43 EST, head 9cebc5aac (code 6deaf383f: the branch with origin/main 8fe42bfcb merged):
+  run_all exit 1 as run; every bundle byte-equal.** offline-equals-live 18/0 at `C5_P1_TOLERANCE=0:0` (OVERTAKE_0009
+  included), scenebundle-py 42/0, scenebundle-programs 5/0, render-host 377 passed, 1 failed:
+  `test_decal_wiring.py::test_decal_loader_modes_draw_the_same_frame`, mode 1, whose 60 s wait for the 20th frame's dump
+  ran out. Its render.log shows one line that took 21029 ms to write (the render loop away 21 s), then frames 1 and 40
+  drawn and no further camera; the residency's first draw took 9.3 ms `[L: the log lines; I: why the write stalled]`.
+  Run again alone on the same builds inside the same slot (`perf/evidence/0686/walkcut/rerun5612.sh`, 03:43-03:44):
+  rc 0, 1 passed in 53 s. The same test passed in run 1 on the same code, and 5237's rule A (2026-12-05) had the same
+  timeout under load (unit-server-scene.md). START #45431, END #45455 on 0136.
+- TRAP: a branch cut before a bundle's re-recording on main fails offline-equals-live on that bundle alone; merge
+  origin/main before the RULE A run whenever the scene library was re-recorded after the branch's base (the library's
+  bundle names carry the recording date).
+
+### 12.5 The A/B [L: laptop tb1-551, 2026-12-16 22:02 to 2026-12-17 02:05 EST; research/08-performance/auto-cycle-pan-cost.md 22]
+
+n = 6 interleaved jobs an arm a save, all counted (foreign cores 0.342-0.388). Copies + caches, moving: huge 1.168 ->
+0.060 ms, Large 0.462 -> 0.038 ms; predraw moving -1.14 [-1.21, -1.06] ms huge, -0.45 [-0.51, -0.39] ms Large; still
+-1.15 / -0.45 ms. Huge F1 frame mean -0.42 [-0.82, -0.01] ms (auto pans -0.75), Large frame n.s. (EXE-bound). No
+other residency part moved. Memory unchanged.
+
+### 12.6 Not verified (5612)
+
+- Rule A run 2 (12.4) passed every suite but one render-host test as run; that test passed only when run again alone.
+  No run with all four suites passing in one run_all exists.
+- The live server does not log `walked`; the walk size is proven by the unit tests only.
+- oldpc not run.

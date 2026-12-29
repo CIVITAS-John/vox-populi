@@ -434,6 +434,84 @@ static void TestPostLoadOffAndSettle()
 	CHECK(q.on() && q.step(10, true, false, false, false, &e) && e == PL::kOpened && !q.prep());
 }
 
+// ---- ticket 5604: LuaDense, when Lua calls count as dense ----
+static void TestLuaDense()
+{
+	CHECK(kLuaYieldDefault && kLuaDensePerMs == 4 && kLuaDenseLookMs == 1 && kLuaDenseHoldMs == 3);   // as measured (8.6)
+	{   // the first look has no rate, whatever the count; a count that stands still is never dense
+		LuaDense d;
+		CHECK(!d.look(1000000, 50));
+		for(int i = 1; i < 100; ++i)
+			CHECK(!d.look(1000000, 50 + i));
+	}
+	{   // a loop at 400 calls a ms, looked at every ms, then the hold after its end
+		LuaDense d;
+		CHECK(!d.look(0, 0));
+		for(int i = 1; i <= 20; ++i)
+			CHECK(d.look(400 * i, i));
+		CHECK(d.look(8000, 21) && d.look(8000, 22.9) && !d.look(8000, 23.1) && !d.look(8000, 30));
+		CHECK(d.look(8400, 31));   // the next loop is seen by the first look with a rate
+	}
+	{   // the threshold: kLuaDensePerMs a ms is dense, a little less is not (fork #90's 90 us a call is about 11 a ms)
+		LuaDense a, b, c;
+		a.look(0, 0); b.look(0, 0); c.look(0, 0);
+		CHECK(a.look((long)(kLuaDensePerMs * 10), 10));
+		CHECK(!b.look((long)(kLuaDensePerMs * 10) - 1, 10));
+		CHECK(c.look(22, 2));
+	}
+	{   // looks closer than kLuaDenseLookMs add up to one rate; they do not move the reference
+		LuaDense d;
+		d.look(0, 0);
+		CHECK(!d.look(300, 0.5) && !d.look(500, 0.99) && d.look(501, 1.0));
+	}
+	{   // the count wraps (32 bits on the server)
+		LuaDense d;
+		d.look(0x7FFFFF00L, 0);
+		CHECK(d.look((long)(int32_t)0x80000100u, 1));
+		LuaDense e;
+		e.look((long)-10, 0);
+		CHECK(e.look(400, 1));
+	}
+	{   // an ordinary frame's calls: 30 in one 16.7-ms frame
+		LuaDense d;
+		d.look(0, 0);
+		for(int i = 1; i < 60; ++i)
+			CHECK(!d.look(30 * i, 16.7 * i));
+	}
+}
+
+// Ticket 5884: the lanes requestPrep asks, inside and after the post-load period, with the near lane's switch; and when the
+// pipeline is built with the prep worker.
+static void TestPrepLanes()
+{
+	const int N = kPrepLaneNear, A = kPrepLaneAhead;
+	CHECK(kPrepNearAfterLoadDefault == 0);   // the laptop series' rule (5884, 2026-12-21)
+	// inside the period (mode 1): both lanes after a draw, the ahead lane after an idle slice; the switch changes nothing
+	CHECK(PrepLanes(0, true, 1, 0, true) == (N | A));
+	CHECK(PrepLanes(0, true, 1, 1, true) == (N | A));
+	CHECK(PrepLanes(0, true, 1, 1, false) == A);
+	CHECK(PrepLanes(0, true, 1, 0, false) == A);
+	// after the period (closed, mode 1): the near lane alone after a draw, nothing after an idle slice
+	CHECK(PrepLanes(0, false, 1, 1, true) == N);   // AFTER
+	CHECK(PrepLanes(0, false, 1, 1, false) == 0);
+	// the switch off: the rule before 5884, nothing after the period
+	CHECK(PrepLanes(0, false, 1, 0, true) == 0);
+	CHECK(PrepLanes(0, false, 1, 0, false) == 0);
+	// the period off (0) or the fit only (2): the near lane alone with the switch on, whether "open" or not
+	CHECK(PrepLanes(0, false, 0, 1, true) == N);   // AFTER
+	CHECK(PrepLanes(0, true, 2, 1, true) == N);    // AFTER
+	CHECK(PrepLanes(0, false, 2, 1, true) == N);   // AFTER
+	CHECK(PrepLanes(0, true, 2, 0, true) == 0);
+	CHECK(PrepLanes(0, true, 2, 1, false) == 0);
+	// prep ahead's own mode 1 (0712): both lanes everywhere, as before
+	CHECK(PrepLanes(1, false, 0, 0, true) == (N | A));
+	CHECK(PrepLanes(1, false, 1, 1, true) == (N | A));
+	CHECK(PrepLanes(1, false, 1, 0, false) == A);
+	// the worker: built for any lane that can be asked
+	CHECK(PrepWorkerWanted(0, 1, 0) && PrepWorkerWanted(1, 0, 0) && PrepWorkerWanted(0, 2, 1));   // WORKER
+	CHECK(!PrepWorkerWanted(0, 2, 0) && !PrepWorkerWanted(0, 0, 0));
+}
+
 int main()
 {
 	TestBudget();
@@ -455,6 +533,8 @@ int main()
 	TestPostLoadEnds();
 	TestPostLoadLiveEditKeepsPeriod();
 	TestPostLoadOffAndSettle();
+	TestLuaDense();
+	TestPrepLanes();
 	if(g_fails)
 	{
 		printf("bake_idle_test: FAILED: %d of %d checks\n", g_fails, g_checks);

@@ -3307,6 +3307,8 @@ outside the run outputs), saves restored, `provision.py verify` rc 0, the DLL fd
   No `given by the bound` line.
 - **LOUD**: 16, all the models' known tap lines ("the scene pass's store drew ... the drawn tap should have held"; 0971's
   run had 18 of them); no `units` LOUD.
+  *(Since ticket 5976, 2026-12-22, that line is LOUD only when it goes on, comes again and again or the tap was cut;
+  `model-store.md` 4b.)*
 - **Pictures**: 212 back-buffer dumps in `C:/c5-64bit-work/0973/shots-K1` (not in git), not compared frame by frame in this
   session [not verified: that a figure now leaves the screen together with its flag; the counters show the mechanism ran,
   not the picture].

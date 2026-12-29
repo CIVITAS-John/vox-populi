@@ -3,7 +3,7 @@
 // the slot rule (Dekker handshake with the composite's slot claim), and either a shared fence (VPSYNC_FENCE: Signal +
 // Flush, READY at submit) or CPU sync (VPSYNC_CPU: READY after the GPU finished). Never blocks except the CPU mode's
 // GPU wait in end(), which is bounded (2 s, then Error; a frame the composite waits for under lockstep: its deadline,
-// ticket 5167).
+// ticket 5167; both in the render thread's running time, a standstill counting 1 s, ticket 5927).
 //
 // Atomicity: the x64 side's aligned 64-bit loads and stores are single accesses. The x86 consumer uses interlocked
 // 64-bit operations for the fields it writes outside a seqlock (ring_source.cpp).
@@ -11,6 +11,7 @@
 #include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <d3dcompiler.h>
+#include "../../ipc/src/run_clock.h"   // ticket 5927: the CPU-sync wait's limit counts running time (ticket 5789's rule)
 #pragma comment(lib, "d3dcompiler.lib")
 
 namespace vpframe {
@@ -50,21 +51,124 @@ static inline void SeqEnd(volatile uint32_t* seq) { MemoryBarrier(); *seq = *seq
 
 // Ticket 5167: the publish block's deadlineQpc when the composite waits for frame `frameId` under lockstep (lockstep = 1 and
 // the block's frame is this one), read under the block's seqlock; 0 otherwise (or while the block is being written).
+// Ticket 5931: the composite may move deadlineQpc for the same frame with one 64-bit store and seq unchanged: one 64-bit read,
+// so that a 32-bit build (the compile check, the tests) cannot see half of it either.
 static int64_t LockstepDeadline(void* sec, int64_t frameId)
 {
-	const VPFramePublish* pub = VPFRAME_PUBLISH(sec);
+	VPFramePublish* pub = VPFRAME_PUBLISH(sec);
 	for (int tries = 0; tries < 8; ++tries)
 	{
 		const uint32_t s0 = pub->seq;
 		MemoryBarrier();
 		if (!s0 || (s0 & 1u)) { YieldProcessor(); continue; }
-		const int64_t id = pub->frameId, dl = pub->deadlineQpc;
+		const int64_t id = pub->frameId, dl = InterlockedCompareExchange64((volatile LONGLONG*)&pub->deadlineQpc, 0, 0);
 		const uint32_t ls = pub->lockstep;
 		MemoryBarrier();
 		if (pub->seq != s0) continue;
 		return ls == 1 && id == frameId ? dl : 0;
 	}
 	return 0;
+}
+
+// Ticket 5927: the CPU-sync GPU wait of end() (tickets 5167, 5235), apart from the device so that a stand-in GPU and a
+// stand-in clock drive it (shell/frame/tests/test_cpu_wait_clock.cpp compiles this file in). look(): the GPU's answer
+// (S_OK done, S_FALSE not yet, a failure); removed(): the device's removed reason (S_OK while it works); now(): QPC.
+// failAtOnce: the TEST switch testCpuWait with ms = 0 (the wait reports its timeout at its first look).
+// The limit: kCpuWaitLimitMs, or up to the frame's lockstep deadline when that is later (5167); the device's removed reason
+// every 100 ms of wall time (5235).
+// Ticket 5927: the limit counts the render thread's running time, not wall time (ipc/src/run_clock.h, ticket 5789's rule:
+// one step of the loop counts at most 1 s). A standstill inside the wait (a system sleep, a suspended process, a paused VM)
+// gave the frame up at the first look after it when the GPU had not finished, and the deadline was then past for every
+// redraw of that camera: a GPU slower than 2 s a frame (VMware SVGA 3D, K55) then never published it, and the composite's
+// exact wait, which does not count the standstill (ticket 0997), ended the game after lockstep_hung_ms of its running time
+// (research/05-graphics-composition/route-s-outer-bound.md 10.6). A GPU that never finishes is still given up: after the
+// limit in running time, at the latest after limit / 1 s steps of any length.
+enum { kCpuWaitDone = 0, kCpuWaitRemoved = 1, kCpuWaitFailed = 2 };
+static const uint32_t kCpuWaitStandstillLines = 3;   // standstill lines per wait (the done or failed line counts them all)
+struct CpuWaitResult
+{
+	int end = kCpuWaitDone;
+	HRESULT hr = S_OK;          // the last look's answer
+	HRESULT removed = S_OK;     // kCpuWaitRemoved: the device's removed reason
+	int64_t wallTicks = 0;      // from f0 to the end
+	uint64_t countedTicks = 0;  // of them counted against the limit
+	uint64_t limitTicks = 0;    // the limit
+	uint32_t standstills = 0;   // steps not counted whole
+	bool pastNoted = false;     // the wait ran past 2 s inside the lockstep deadline
+};
+
+template <class Look, class Removed, class Now>
+static CpuWaitResult CpuWait(Look look, Removed removed, Now now_, int64_t f0, int64_t fq, int64_t deadline, int64_t frameId,
+	bool failAtOnce, const ring::Logger& log)
+{
+	CpuWaitResult out;
+	const uint64_t limit2s = (uint64_t)(kCpuWaitLimitMs * (double)fq / 1000.0);
+	const uint64_t toDeadline = deadline > f0 ? (uint64_t)(deadline - f0) : 0;
+	out.limitTicks = toDeadline > limit2s ? toDeadline : limit2s;
+	vpipc::RunClock clock;   // ticket 5927
+	clock.begin((uint64_t)f0);
+	// Ticket 5235 (K60, fork #53): the device's removed reason is read every 100 ms of the spin. DXVK (Proton
+	// Experimental) removes a device whose GPU submission runs over 5 s, and no query of it completes again: before this,
+	// the spin found that only at the deadline (30 s a frame live, three devices in about 95 s).
+	const int64_t removedEvery = fq / 10;
+	int64_t nextRemovedCheck = f0 + removedEvery;
+	for (unsigned spins = 0;; ++spins)
+	{
+		HRESULT hr = failAtOnce ? S_FALSE : look();
+		const int64_t now = now_();
+		const uint64_t notCounted = clock.step((uint64_t)now, (uint64_t)fq);
+		out.hr = hr;
+		out.wallTicks = now - f0;
+		out.countedTicks = clock.counted;
+		out.standstills = clock.standstills;
+		if (notCounted && clock.standstills <= kCpuWaitStandstillLines)   // ticket 5927
+			log("ring sink: GPU wait for frame %lld was not run for %.1f s (a standstill: a system sleep, a suspended process); "
+				"1 s of it counted, %.0f ms of running time of its limit %.0f ms (ticket 5927)", (long long)frameId,
+				(double)(notCounted + (uint64_t)fq) / fq, (double)clock.counted * 1000.0 / fq, (double)out.limitTicks * 1000.0 / fq);
+		if (hr == S_OK)
+		{
+			if (out.pastNoted)
+				log("ring sink: GPU of frame %lld done after %.0f ms (past the 2 s limit, inside the lockstep deadline; ticket 5167)",
+					(long long)frameId, (double)(now - f0) * 1000.0 / fq);
+			if (clock.standstills)
+				log("ring sink: GPU of frame %lld done after %.0f ms, %.0f ms of running time (%u standstill%s not counted; ticket 5927)",
+					(long long)frameId, (double)(now - f0) * 1000.0 / fq, (double)clock.counted * 1000.0 / fq, clock.standstills,
+					clock.standstills == 1 ? "" : "s");
+			return out;
+		}
+		if (!out.pastNoted && clock.counted > limit2s && out.limitTicks > limit2s)
+		{
+			out.pastNoted = true;
+			log("ring sink: GPU wait for frame %lld passed 2 s; the composite waits for it under lockstep: waiting up to its "
+				"deadline, %.1f s more (ticket 5167)", (long long)frameId, (double)(out.limitTicks - clock.counted) / fq);
+		}
+		if (now >= nextRemovedCheck)   // ticket 5235
+		{
+			nextRemovedCheck = now + removedEvery;
+			const HRESULT rr = removed();
+			if (rr != S_OK)
+			{
+				log("ring sink: GPU wait for frame %lld failed (0x%08lX) after %.0f ms: the device is removed (0x%08lX)%s "
+					"(ticket 5235)", (long long)frameId, hr, (double)(now - f0) * 1000.0 / fq, (unsigned long)rr,
+					ring::UnderWine() ? "; under Wine, DXVK removes a device when one GPU submission runs over 5 s" : "");
+				out.end = kCpuWaitRemoved;
+				out.removed = rr;
+				return out;
+			}
+		}
+		if (failAtOnce || FAILED(hr) || clock.counted > out.limitTicks)
+		{
+			char ran[128] = "";   // ticket 5927: the running time when a standstill was not counted
+			if (clock.standstills)
+				_snprintf_s(ran, sizeof(ran), _TRUNCATE, ", %.0f ms of running time (%u standstill%s not counted; ticket 5927)",
+					(double)clock.counted * 1000.0 / fq, clock.standstills, clock.standstills == 1 ? "" : "s");
+			log("ring sink: GPU wait for frame %lld failed (0x%08lX) after %.0f ms%s", (long long)frameId, hr,
+				(double)(now - f0) * 1000.0 / fq, ran);
+			out.end = kCpuWaitFailed;
+			return out;
+		}
+		if (spins > 64) SwitchToThread(); else YieldProcessor();
+	}
 }
 
 bool RingSink::open(ID3D11Device* dev, ID3D11DeviceContext* ctx, const SinkConfig& cfg)
@@ -721,6 +825,9 @@ SinkStatus RingSink::end(const FrameInfo& f, const DrawReport& rep)
 	{
 		m_ctx->End(m_doneQuery);
 		m_ctx->Flush();
+		// Ticket 5931: the deadline before f0. After f0, a standstill between the two reads, over which the composite moved the
+		// deadline, made the limit the standstill longer: a GPU that never finishes then held the game up to the busy cap.
+		const int64_t deadline = LockstepDeadline(m_sec, f.frameId);
 		int64_t f0 = Qpc(), fq = ring::QpcFreq();
 		// ticket 5167 (TEST ONLY, testCpuWait): this wait reports its timeout at once, or its GPU counts as busy for a while
 		++m_cpuWaits;
@@ -741,57 +848,25 @@ SinkStatus RingSink::end(const FrameInfo& f, const DrawReport& rep)
 		// waited for it ended the game (VMware SVGA 3D: 1.3-2 s GPU frames for seconds at a time); this spin counts as busy
 		// with progress in the server's busy watch (0922), so the composite keeps waiting. The bounded mode's deadline
 		// (publish + the bound, at most 10 ms) is below 2 s, so it keeps the 2 s limit.
-		const int64_t limit2s = f0 + (int64_t)(kCpuWaitLimitMs * (double)fq / 1000.0);
-		const int64_t deadline = LockstepDeadline(m_sec, f.frameId);
-		const int64_t limitQpc = deadline > limit2s ? deadline : limit2s;
-		bool pastNoted = false;
-		// Ticket 5235 (K60, fork #53): the device's removed reason is read every 100 ms of the spin. DXVK (Proton
-		// Experimental) removes a device whose GPU submission runs over 5 s, and no query of it completes again: before this,
-		// the spin found that only at the deadline (30 s a frame live, three devices in about 95 s).
-		const int64_t removedEvery = fq / 10;
-		int64_t nextRemovedCheck = f0 + removedEvery;
-		for (unsigned spins = 0; !m_testSkipCpuWait; ++spins)
+		// The wait itself: CpuWait above (ticket 5927)
+		if (!m_testSkipCpuWait)
 		{
-			HRESULT hr = testFail ? S_FALSE : m_ctx->GetData(m_doneQuery, nullptr, 0, 0);
-			if (hr == S_OK && testBusyUntil && Qpc() < testBusyUntil) hr = S_FALSE;
-			if (m_testLost) hr = S_FALSE;   // ticket 5235 (TEST ONLY): a removed device's query never completes (DXVK)
-			const int64_t now = Qpc();
-			if (hr == S_OK)
+			const CpuWaitResult w = CpuWait(
+				[&]() -> HRESULT {
+					HRESULT hr = m_ctx->GetData(m_doneQuery, nullptr, 0, 0);
+					if (hr == S_OK && testBusyUntil && Qpc() < testBusyUntil) hr = S_FALSE;
+					if (m_testLost) hr = S_FALSE;   // ticket 5235 (TEST ONLY): a removed device's query never completes (DXVK)
+					return hr;
+				},
+				[&]() { return removedReason(); }, []() { return Qpc(); }, f0, fq, deadline, f.frameId,
+				testFail, m_log);
+			if (w.end != kCpuWaitDone)
 			{
-				if (pastNoted)
-					m_log("ring sink: GPU of frame %lld done after %.0f ms (past the 2 s limit, inside the lockstep deadline; ticket 5167)",
-						(long long)f.frameId, (double)(now - f0) * 1000.0 / fq);
-				break;
-			}
-			if (!pastNoted && now > limit2s && limitQpc > limit2s)
-			{
-				pastNoted = true;
-				m_log("ring sink: GPU wait for frame %lld passed 2 s; the composite waits for it under lockstep: waiting up to its "
-					"deadline, %.1f s more (ticket 5167)", (long long)f.frameId, (double)(limitQpc - now) / fq);
-			}
-			if (now >= nextRemovedCheck)   // ticket 5235
-			{
-				nextRemovedCheck = now + removedEvery;
-				const HRESULT rr = removedReason();
-				if (rr != S_OK)
-				{
-					m_log("ring sink: GPU wait for frame %lld failed (0x%08lX) after %.0f ms: the device is removed (0x%08lX)%s "
-						"(ticket 5235)", (long long)f.frameId, hr, (double)(now - f0) * 1000.0 / fq, (unsigned long)rr,
-						ring::UnderWine() ? "; under Wine, DXVK removes a device when one GPU submission runs over 5 s" : "");
-					abandon();
-					VPFRAME_SERVER(m_sec)->drawErrorsTotal++;
-					return SinkStatus::DeviceLost;
-				}
-			}
-			if (testFail || FAILED(hr) || now > limitQpc)
-			{
-				m_log("ring sink: GPU wait for frame %lld failed (0x%08lX) after %.0f ms", (long long)f.frameId, hr,
-					(double)(now - f0) * 1000.0 / fq);
 				abandon();
 				VPFRAME_SERVER(m_sec)->drawErrorsTotal++;
+				if (w.end == kCpuWaitRemoved) return SinkStatus::DeviceLost;
 				return deviceLost() ? SinkStatus::DeviceLost : SinkStatus::Error;
 			}
-			if (spins > 64) SwitchToThread(); else YieldProcessor();
 		}
 	}
 	if (deviceLost()) { abandon(); return SinkStatus::DeviceLost; }

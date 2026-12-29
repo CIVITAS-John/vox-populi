@@ -717,7 +717,8 @@ render.log's `units 1s` lines, medians across about 312 seconds a launch (`perf/
   Confirmed on the huge save (5522's h0 arm, n = 6, auto-cycle-pan-cost.md 14.4) `[L]`: with `FixUnitPlacement = 0`
   part A is 7.55 -> 0.70 ms, the job 9.26 -> 3.35 ms, the join wait 2.84 -> 0.00 ms; the frame while moving -1.02 ms
   [-1.73, -0.31]. Its Large-save share is not measured.
-- Animated figures drawn doubled (15 -> 30, every second); not explained `[I]`.
+- Animated units drawn, median 15 -> 30: the camera's course, not the build (corrected 2026-12-23, ticket 6012, section
+  11.7; this read "doubled, every second; not explained"). The rows above are therefore not medians over the same views.
 
 ### 11.6 Part A's FixUnitPlacement cost: the split and the cache (ticket 5531, w2-0686, 2026-12-12)
 
@@ -777,3 +778,69 @@ auto-cycle-pan-cost.md 14.5): frame mean -2.93 [-3.30, -2.56] ms (paired -2.93 [
 
 Tables: `perf/evidence/0686/5531/series/` (an5522's `an6.txt`/`an6.tsv` base h, `an6-h0.txt` base z, `partA6.tsv`,
 `trend6.tsv`, `jobs-status.tsv`, the series log).
+
+### 11.7 The animated count did not double between 0.1b7 and 0.1b8h1: the two series' cameras stood at different places (ticket 6012, impl-6012, 2026-12-23)
+
+Reading of code and recorded logs only, no run. Logs: 5226's mid series (0.1b7's cut e626876d1 and two branch builds on it,
+18 product launches, `F:/c5-64bit-work/5226/mid`), 5239's live series (12, `F:/c5-64bit-work/5239/live`), 5522's Large series
+(0.1b8h1 = 12730802c, and main, 12, `D:/c5-64bit-evidence/0686/c1/L`). Tool and output: `perf/evidence/6012/anim6012.py`, `.txt`.
+
+**Answer.** Nothing doubled. 15 and 30 are medians over a launch's seconds, and the two series spent those seconds at
+different camera places. Where both looked at the same place, both builds animated the same number of units `[L]`.
+
+**The counter means the same in both** `[C: render/src/unitanim/controller.cpp and srv_units_scene.cpp at e626876d1 and
+12730802c]`: `anim_drawn` = held units that are in the frame's drawn set (after the cull and the fog filter; units, not
+figures); `anim_quiet` = the other held units. 5239 changed how the loop walks them, not what is counted; drawn + quiet
+= table = 980 in the lines read of both.
+
+**The same place gives the same count** `[L]`: 15 camera places (EXE eye position to 1 world unit, camera still) occur in more
+than one series; the median count is equal at all 15, and at the 11 that both 0.1b7's and 0.1b8h1's series visited, table,
+listed, culled and fog_hidden are equal too:
+
+| camera eye (x, y) | listed / culled / fog_hidden | drawn, 0.1b7 series | drawn, 0.1b8h1 and main |
+|---|---|---|---|
+| (-1247, -1659), the 90 s of rest at the start | 845 / 815 / 31 | 30 | 30 |
+| (-992, -441) | 848 / 843 / 28 | 5 | 5 |
+| (-1120, -1219) | 864 / 817 / 12 | 47 | 47 |
+| (-1091, -1166) | 863 / 821 / 13 | 42 | 42 |
+| (-897, -1155) | 869 / 829 / 7 | 40 | 40 |
+| (-673, -995) | 871 / 856 / 5 | 15 | 15 |
+
+**Why the medians differ** `[L]`: save bytes (699e9bde...), job form, settle time and quick modes are the same; the camera's
+course is not. In 5226 and 5239 the unit cycle stuck: only 7 different units were skipped in 16 cycles, and from cycle 7
+on the camera stayed at (-673, -995), where 15 units are in view, for 164-178 of about 320 seconds a launch in 5226. That is
+more than half, so the median is 15. In 5522 all 16 cycles skipped a different unit and the camera went on to views of 16 to 56
+units; no view holds half of the seconds. Means: 23.0-23.4 against 33.3-33.8.
+
+**Why the cycle stuck** (all 24 launches of 5226, stock included, against all 18 of 5522): the window's size. `[L]` 5226's
+back buffer is 1914 x 1018 (copy `tb1-55`), 5522's 1530 x 835 with a client of 3825 x 2087 (copy `tb1-551`).
+`meas0904.drag_ends` drags only when both ends lie in a central box. In cycle 6 the start is at 764.5 of 1018 px, 1 px under the
+box's edge (763.5): skipped; in 5522 it is at 1556-1557 of 2087, inside (1565). Without that drag the camera stands exactly
+on plot (32, 19) in cycle 7, whose next unit is on the same plot, so the drag is 2 px long; after it the selected
+unit is again the one just skipped (131172, not 131143), and every later cycle repeats this. The 2-px drag acts
+as a click that selects the plot's first unit: 450 of 450 recorded ones changed the selection, no longer drag did (`[L]`,
+2026-12-23, ticket 6017, auto-cycle-pan-cost.md 14.7; this was `[I, strong]`).
+
+**The candidates:**
+- FixUnitPlacement: ruled out `[L]`. It was off in the 0.1b7 series and on in 0.1b8h1's, with equal counts at 11 places; on
+  the huge save h and h0 (on / off, one series) both have a median of 14.
+- VP 5.5 -> 5.5.1 data (and the EXE build): ruled out for this count `[L]`, by the same equal table, listed and culled counts.
+- Wasted work: no sign of it `[C, L]`: units outside the view or in fog are not in the count. Not checked: how tightly the cull
+  fits the screen; the logs do not say.
+
+**What it changes in other sections.** (1) 11.5's and auto-cycle-pan-cost.md 14.3's tables put medians of 5226 / 5239 beside
+5522's: different views and back buffers, so differences there in the parts that follow the number of drawn units (prepare
+above all) are not build differences. FixUnitPlacement's part A cost does not rest on them (h0 and 5531's series measured it within one
+series). (2) 5522's arms compare within one series with one course and one back buffer: not affected; its limits hold at
+1530 x 835, not 1920 x 1080. (3) 5226's and 5239's "every second" medians are mostly one view at rest.
+
+**Not verified:** why the two copies' windows differ. 5531's raw logs were not found (`F:/c5-64bit-work/0686/w2`
+is gone; only its tables are committed), so its back buffer and course are not checked; the answer does not need them.
+
+**For the next series** (done by ticket 6017, auto-cycle-pan-cost.md 14.7): the job skips a drag shorter than about 10 px, ends non-zero or flags the
+launch when a skipped unit comes back, and records the back buffer's size; a table across series compares seconds at the same place.
+
+Command (reads logs only, a few seconds):
+```
+python -I -X utf8 perf/evidence/6012/anim6012.py "0.1b7=F:/c5-64bit-work/5226/mid/2026*" "5239=F:/c5-64bit-work/5239/live/2026*" "0.1b8h1+main=D:/c5-64bit-evidence/0686/c1/L/2026*"
+```

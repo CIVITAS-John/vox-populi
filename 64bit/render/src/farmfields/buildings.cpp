@@ -235,6 +235,7 @@ Status placeBuildings(const LayoutInput& in, const FarmLayout& layout, const Bui
         b.pillaged = p.state == FarmState::Pillaged;
         double c[2];
         plotCentreLayout(p.x, p.y, c);
+        c[0] += 64.0 * static_cast<double>(in.marginLeft);   // ticket 5850: the layout's fields are in the field's frame
         double dist = 0;
         // ticket 0657: the stock rule (the centroid of the nearest-centroid field with |F| >= 100), not the nearest
         // outline point of 0653 (cities-and-landmarks.md 2.6.2: 357 of 373 stock records within 1 unit of this rule)
@@ -250,7 +251,9 @@ Status placeBuildings(const LayoutInput& in, const FarmLayout& layout, const Bui
         const float fx = std::min(std::max(b.pos[0], in.worldRect[0]), in.worldRect[2]);
         const float fy = std::min(std::max(b.pos[1], in.worldRect[1]), in.worldRect[3]);
         b.quarter = buildingQuarter(in.gameSeed, p.x, p.y);
-        double a = fieldAngle(fp, fx, fy / kLayoutYScale) + b.quarter * (kPiB / 2.0);
+        // ticket 5850: the direction field in the layout's own frame (layoutFarms lays the fields out 64 marginLeft west of
+        // the field's frame and moves them east after), so the building faces along its fields
+        double a = fieldAngle(fp, fx - 64.0 * static_cast<double>(in.marginLeft), fy / kLayoutYScale) + b.quarter * (kPiB / 2.0);
         a = std::fmod(a, 2.0 * kPiB);
         if (a < 0) a += 2.0 * kPiB;
         b.facing = static_cast<float>(a);

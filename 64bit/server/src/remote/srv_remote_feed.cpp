@@ -516,8 +516,11 @@ namespace
 		const uint64_t dropped = SrvFeed::GetCounters().dropped;
 		const bool bOverflow = dropped != s_lastDropped;
 		s_lastDropped = dropped;
+		// ticket 5891: a stale table (a new game began; OnNewGame) takes a snapshot here even when the load's never came;
+		// its EndSnapshot clears the mark, so one snapshot per mark (a failed grid read retries at the next Update)
+		const bool bStale = SrvFeed::TableStale();
 		bool bSnapshot = bAtLoad || s_bSnapshotNext || !s_bHaveTable || bOverflow || iTurn < s_lastTurn ||
-		                 (s_lastTurn != INT32_MIN && iTurn > s_lastTurn + 1);
+		                 (s_lastTurn != INT32_MIN && iTurn > s_lastTurn + 1) || bStale;
 		// ticket 0529: the first LeaveUpdate after the load's snapshot reads every plot, as a turn change does
 		const bool bLoadRefresh = !bAtLoad && s_bRefreshNext;
 		const bool bFull = bTurnChanged || bLoadRefresh;
@@ -678,7 +681,19 @@ namespace
 					}
 				srvrender::FarmIdsResolved();
 				srvrender::ForestFeatureIdsResolved();   // epic 0431, ticket 4554: every feature on the map was read above
+				if(bAtLoad)
+					SrvFeed::MarkLoadSnapshot();   // ticket 5895: its generation is published with the table
 				SrvFeed::EndSnapshot();
+				if(bStale)
+				{
+					const SrvFeed::Counters2 c2 = SrvFeed::GetCounters2();
+					SrvLog("feed: the new game's snapshot (%u x %u, %s) ends the stale mark: %s; since the start %llu marks, "
+					       "%llu getter writes dropped, %llu layout writes kept for it, %llu applied (ticket 5891)",
+					       w, h, bAtLoad ? "under the load screen" : "at an Update",
+					       SrvFeed::TableStale() ? "NOT cleared (a new mark came during it)" : "cleared",
+					       (unsigned long long)c2.staleMarks, (unsigned long long)c2.staleDropped,
+					       (unsigned long long)c2.pendingKept, (unsigned long long)c2.pendingApplied);
+				}
 				s_bHaveTable = true;
 				s_bSnapshotNext = false;
 				s_bRefreshNext = bAtLoad;   // ticket 0529: the first Update after the load re-reads every plot
@@ -1127,6 +1142,57 @@ void OnPlotStateChange(const ICvPlot1* pPlot, int iResource, int iImprovement, i
 	{
 		NoteException("GameplayPlotStateChange");
 	}
+}
+
+int RetakeConnectionAnyOwner(ICvGameContext1* pContext, bool bOn, int* pChanged)
+{
+	if(pChanged)
+		*pChanged = 0;
+	if(!SrvFeed::Enabled())
+		return -1;
+	uint32_t w = 0, h = 0;
+	SrvFeed::GetSize(w, h);
+	if(w == 0 || h == 0)
+		return -2;
+	ICvMap1* pMap = bOn && pContext ? pContext->GetMap() : NULL;
+	if(bOn && !pMap)
+		return -3;
+	int nPlain = 0, nChanged = 0;
+	try
+	{
+		for(uint32_t y = 0; y < h; ++y)
+			for(uint32_t x = 0; x < w; ++x)
+			{
+				const uint32_t idx = y * w + x;
+				SrvFeed::PlotRecord r;
+				if(!SrvFeed::GetPlot(idx, r) || !(r.known & 2) || (r.routeState != 0 && r.routeState != 1))
+					continue;
+				++nPlain;
+				bool bit = false;
+				if(bOn)
+				{
+					ICvPlot1* pPlot = pMap->GetPlot((int)x, (int)y);
+					if(pPlot)
+					{
+						bit = OnAnyConnection(pPlot);
+						pPlot->Destroy();
+					}
+				}
+				SrvFeed::PlotRecord v = SrvFeed::EmptyRecord();
+				v.flags = bit ? SrvFeed::kPlotFlagConnectionAnyOwner : 0;
+				if(SrvFeed::UpdatePlot(idx, SrvFeed::kFConnectionAnyOwner, v))
+					++nChanged;
+			}
+	}
+	catch(...)
+	{
+		NoteException("RetakeConnectionAnyOwner");
+	}
+	if(pMap)
+		pMap->Destroy();
+	if(pChanged)
+		*pChanged = nChanged;
+	return nPlain;
 }
 
 void OnFeatureChanged(ICvPlot1* pPlot, int iFeature)
@@ -1674,6 +1740,10 @@ uint32_t OnCombat(uint16_t uKind, ICvCombatInfo1* pInfo)
 		if(pInfo->GetDefenderCaptured()) fl |= SrvFeed::kCombatDefenderCaptured;
 		if(pInfo->GetVisualizeCombat()) fl |= SrvFeed::kCombatVisualize;
 		fl |= CombatGameFlags();
+		// ticket 5806: the DLL makes this call only with Quick Combat off. The option read here may be a later moment's: the EXE
+		// turns it on when the strategic view opens, between the DLL's decision and this line. The EXE shows the fight it is told
+		// to show, and the shell holds it for our end: it is a fight.
+		if(fl & SrvFeed::kCombatVisualize) fl &= (uint16_t)~SrvFeed::kCombatQuickOption;
 		c.flags = fl;
 		c.nuclearLevel = (int32_t)pInfo->GetNuclearDamageLevel();
 		// the damage members (CvStructs.h CvCombatMemberEntry), at most GetMaxDamageMemberCount and 256
@@ -1810,6 +1880,24 @@ void OnEraChanged(int iPlayer, int iEra)
 	catch(...)
 	{
 		NoteException("GameplayEraChanged");
+	}
+}
+
+void OnNewGame(const char* szWhat)
+{
+	if(!SrvFeed::Enabled())
+		return;
+	try
+	{
+		uint32_t w = 0, h = 0;
+		SrvFeed::GetSize(w, h);
+		SrvFeed::MarkTableStale();
+		SrvLog("feed: a new game or a load begins at %s: the %u x %u plot table is the previous game's and is marked stale (plot "
+		       "writes wait for the new game's snapshot; ticket 5891)", szWhat ? szWhat : "?", w, h);
+	}
+	catch(...)
+	{
+		NoteException("the new game's stale mark");
 	}
 }
 

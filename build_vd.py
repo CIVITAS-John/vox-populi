@@ -15,7 +15,7 @@ import zipfile
 SRC = Path(__file__).resolve().parent
 VP = SRC / '64bit'
 OUT = Path(os.environ.get('VD_BUILD_DIR', SRC.parent / 'temp/vp64')).resolve()
-VERSION = '0.1b9'
+VERSION = '0.1b10'
 CACHE = OUT / 'cache' / VERSION
 RELEASE = f'https://github.com/VoxPopuliTeam/VP64/releases/download/{VERSION}'
 DLL = 'CvGameCore_Expansion2.dll'
@@ -126,7 +126,7 @@ def require_desktop_game():
 
 def extract_live(stage):
     '''Unpack the standard 22-civ release without executing its installer.'''
-    sums = cached(f'{RELEASE}/SHA256SUMS.txt', '7d3014bcfcbe1de132f21b29178065623e11eac63f734beae6c39e0fbbaae587')
+    sums = cached(f'{RELEASE}/SHA256SUMS.txt', '8922c26c82be0830e96037ea8136697cce4c4cef6c06ef26eaca80c9080e75df')
     hashes = {name: digest for digest, name in map(str.split, sums.read_text().splitlines())}
     name = f'VP64-Patch-{VERSION}-for-VP5.5.1.exe'
     installer = cached(f'{RELEASE}/{name}', hashes[name])
@@ -303,7 +303,7 @@ def deploy(package, out, assets, inference):
     cp = mods / CP
     if not (cp / 'VP64/manifest.json').is_file():
         sys.exit(f'Install VP64 in {cp} before deploying')
-    # manifest.release identifies VP (5.5.1), not the VP64 patch (0.1b9).
+    # manifest.release identifies VP (5.5.1), not the VP64 patch (0.1b10).
     record = home / 'VP64/install/record.txt'
     if not record.is_file() or f'release\t{VERSION}' not in record.read_text(encoding='utf-8-sig').splitlines():
         sys.exit(f'Install VP64 {VERSION} before deploying: check {record}')

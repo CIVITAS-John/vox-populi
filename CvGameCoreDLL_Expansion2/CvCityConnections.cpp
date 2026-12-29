@@ -80,7 +80,7 @@ void CvCityConnections::Serialize(CityConnections& cityConnections, Visitor& vis
 	visitor(cityConnections.m_plotsWithConnectionToCapital);
 	visitor(cityConnections.m_plotsWithIndustrialConnectionToCapital);
 	visitor(cityConnections.m_connectionState);
-	visitor(cityConnections.m_plotIdsToConnect);
+	//m_plotIdsToConnect: see Read() and Write()
 }
 
 /// Serialization read
@@ -88,6 +88,16 @@ void CvCityConnections::Read(FDataStream& kStream)
 {
 	CvStreamLoadVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
+	kStream >> m_plotIdsToConnect;
+
+	//the last entry may be no plot but the note that the lists were counted when the game was saved, see Write(). older saves do not have it
+	//without it the lists are counted again at the first question, as before
+	m_bDirty = true;
+	if (!m_plotIdsToConnect.empty() && m_plotIdsToConnect.back() == SAVED_AS_COUNTED)
+	{
+		m_plotIdsToConnect.pop_back();
+		m_bDirty = false;
+	}
 }
 
 /// Serialization write
@@ -95,6 +105,15 @@ void CvCityConnections::Write(FDataStream& kStream) const
 {
 	CvStreamSaveVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
+
+	//the lists are counted at the start of the player's turn and then only when something marks them dirty. keep that state over a save,
+	//so that a loaded game counts them when the game that was saved does, and not at its first question in the middle of the turn.
+	//keep the format of the savegame: the state goes into the plots to connect as an entry which is no plot (and which older versions
+	//never look at: they count the list anew before they read it). barbarians never count, so nothing is written for them
+	PlotIndexStore plotIdsToConnect = m_plotIdsToConnect;
+	if (!m_bDirty && m_pPlayer && !m_pPlayer->isBarbarian())
+		plotIdsToConnect.push_back(SAVED_AS_COUNTED);
+	kStream << plotIdsToConnect;
 }
 
 FDataStream& operator>>(FDataStream& loadFrom, CvCityConnections::CityConnectionTypes& writeTo)
@@ -284,6 +303,13 @@ const CvCityConnections::SingleCityConnectionStore& CvCityConnections::GetDirect
 		return it->second;
 
 	return dummy;
+}
+
+// Sort and remove duplicates, as binary_search and set_difference need
+static void SortPlotIndexStore(CvCityConnections::PlotIndexStore& plots)
+{
+	sort(plots.begin(), plots.end());
+	plots.erase(unique(plots.begin(), plots.end()), plots.end());
 }
 
 void CvCityConnections::UpdateRouteInfo(void)
@@ -555,13 +581,11 @@ void CvCityConnections::UpdateRouteInfo(void)
 		{
 			CvPlot* pPlot = GC.getMap().plotByIndexUnchecked( it->iPlotIndex );
 
-			//if it's one of our own cities, set the connection flag - also for the capital itself
+			//if it's one of our own cities, remember it - also the capital itself
+			//the connection flag is set further down, once the plot lists are complete
 			CvCity* pCity = pPlot->getPlotCity();
 			if (pCity && pCity->getOwner() == m_pPlayer->GetID())
-			{
-				pCity->SetRouteToCapitalConnected(true, prevState[pCity->GetID()]);
 				vConnectedCities.push_back(pCity);
-			}
 		}
 		
 		//Set industrial routes as needed.
@@ -622,6 +646,15 @@ void CvCityConnections::UpdateRouteInfo(void)
 						m_plotsWithIndustrialConnectionToCapital.push_back(pPlot->GetPlotIndex());
 				}
 			}
+		}
+
+		//setting the connection flag can update the city's plot yields, which look up the plot lists with binary_search
+		SortPlotIndexStore(m_plotsWithConnectionToCapital);
+		SortPlotIndexStore(m_plotsWithIndustrialConnectionToCapital);
+
+		for (size_t i = 0; i < vConnectedCities.size(); i++)
+		{
+			vConnectedCities[i]->SetRouteToCapitalConnected(true, prevState[vConnectedCities[i]->GetID()]);
 		}
 
 		int iCityLoop = 0;
@@ -690,8 +723,7 @@ std::vector<int> CvCityConnections::GetPlotsToConnect()
 void CvCityConnections::CheckPlotRouteStateChanges(PlotIndexStore& lastState, PlotIndexStore& newState)
 {
 	// Make sure the new state is sorted and unique
-	sort(newState.begin(), newState.end());
-	newState.erase(unique(newState.begin(), newState.end()), newState.end());
+	SortPlotIndexStore(newState);
 
 	// Find the differences between last state and new state
 	PlotIndexStore addedPlots;

@@ -19,6 +19,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -152,6 +153,8 @@ Status repackFile(const c5m::FileInfo& fi, const FileLayout& lay, FileBuffers& o
 struct MaterialParam { std::string block, name, value; };
 Status materialParams(const uint8_t* data, size_t size, const c5m::StringDatabase* strings,
                       std::vector<std::vector<MaterialParam>>& out);
+// The same from a file loaded already (ticket 5948: read_gr2's keep), as a load of its own would give them.
+Status materialParams(const c5m::RawFile& file, std::vector<std::vector<MaterialParam>>& out);
 
 // ---------------------------------------------------------------------------------------------- the library
 enum class Source : uint8_t { LandmarkRow, Wonder, Wall, GreatWall, CitySet };
@@ -220,7 +223,12 @@ public:
     // files (the art catalogue), every named file read once and laid out (keys computed, the bytes dropped). Checks:
     // the art catalogue not loaded [NotFound]; ArtDefine_Landmarks missing [NotFound]. A model file that is missing or
     // refused is not an error: its ModelFile has ok = false and a problem, and its parts hold no keys.
-    Status load(const gamefs::GameFiles& files, c5m::TableSource& db, const cities::ArtCatalogue& art);
+    // keepBuffers (ticket 5948, the server's open): each file's repacked buffers, which the keys are made from, stay
+    // resident, so WireIndex::build reads no file; whoever builds no index leaves it false and holds nothing.
+    // stop (ticket 5948, the server's early open): asked before each model file; true ends the load [Io, "stopped ..."],
+    // the library is then not loaded. Empty: never asked.
+    Status load(const gamefs::GameFiles& files, c5m::TableSource& db, const cities::ArtCatalogue& art,
+                bool keepBuffers = false, const std::function<bool()>& stop = std::function<bool()>());
     bool loaded() const { return loaded_; }
 
     const std::vector<ModelFile>& files() const { return files_; }
@@ -260,6 +268,7 @@ public:
 
     // Residency: a file's buffers, made on first use (read and repacked again). Checks: index out of range
     // [BadLayout]; a file that is not ok [NotFound]; the read or repack failing [its code].
+    // Made at the load already with keepBuffers (above).
     // The CPU copies' readers [C, ticket 0581, city-renderer.md 12.10]: WireIndex::build (the wire hashes, at the open)
     // and ModelRenderer::fileBuffers (the IMMUTABLE upload); nothing reads a file's copy after its upload, so the
     // renderer releases it there. A pointer from resident() is valid until release(file) or evictAll(); a later
@@ -274,8 +283,9 @@ public:
     void evictAll();
 
 private:
+    void setResident(uint32_t file, std::unique_ptr<Buffers> b);
     Status readFile(const std::string& gr2, c5m::FileInfo& fi, std::string* origin,
-                    std::vector<uint8_t>* bytes = nullptr) const;
+                    c5m::RawFile* keep = nullptr) const;
     int32_t addFile(const std::string& gr2, float scale, ModelClass cls);
 
     bool loaded_ = false;
