@@ -11806,8 +11806,7 @@ void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 			reachablePlotsPruned.insertNoIndex(*it);
 		}
 
-		reachablePlotsPruned.createIndex();
-		//swap instead of copy, the pruned plots are not needed anymore
+		// Cached moves are iterated in pathfinder order. Only the outer cache needs a lookup.
 		gReachablePlotsLookup[SPathFinderStartPos(unit, freedPlots_r, plannedEnemies)].swap(reachablePlotsPruned);
 	}
 
@@ -13581,8 +13580,7 @@ void CvSupportPosition::updateMovePlotsForUnit(SUnitStats unit)
 			reachablePlotsPruned.insertNoIndex(*it);
 		}
 
-		reachablePlotsPruned.createIndex();
-		//swap instead of copy, the pruned plots are not needed anymore
+		// Cached moves are iterated in pathfinder order. Only the outer cache needs a lookup.
 		gReachablePlotsLookup[SPathFinderStartPos(unit, freedPlots_r, plannedEnemies)].swap(reachablePlotsPruned);
 	}
 }
