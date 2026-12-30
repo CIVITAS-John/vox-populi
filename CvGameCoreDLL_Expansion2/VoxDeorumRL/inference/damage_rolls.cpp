@@ -15,12 +15,12 @@
 #include <iterator>
 
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
-// CvUnitCombat.cpp's default expected roll. Operational scopes restore it after each estimate;
-// each simulator thread owns its roll so concurrent branches cannot change each other's damage.
-thread_local __attribute__((require_constant_initialization)) int operationalExpectedRollPer200 = 100;
+// CvUnitCombat.cpp's default forecast rolls. Each simulator thread owns its rolls, so concurrent branches cannot change
+// each other's damage.
+thread_local __attribute__((require_constant_initialization)) SForecastRolls gForecastRolls = { 100, 0 };
 #endif
 
-// Lists the first count rolls, zero past the given ones, capped at the override's call limit.
+// Lists the first count rolls, zero past the given ones, capped at the probe's call limit.
 DamageProbe MakeDamageRolls(const std::vector<int>& rolls, size_t count)
 {
     DamageProbe result{};
@@ -43,7 +43,7 @@ const std::vector<int>& DamageClasses(DamageClassMemo& memo, const int* args, in
     {
         CvSeeder seed;
         DamageProbe single = MakeDamageRolls(std::vector<int>(1, 0), 1);
-        DamageRollScope scope(&single);
+        ForecastRollScope scope(&single);
         int previous = 0;
         for (int roll = 0; roll < size; ++roll)
         {

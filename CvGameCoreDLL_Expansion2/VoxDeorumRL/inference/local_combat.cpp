@@ -329,7 +329,7 @@ private:
         if (found != probes_.end()) return found->second;
         DamageProbe probe = MakeDamageRolls(rolls, rolls.size());
         {
-            DamageRollScope scope(&probe);
+            ForecastRollScope scope(&probe);
             RunDamageHelper(setup_);
         }
         return probes_[rolls] = probe;
@@ -348,7 +348,7 @@ private:
         DamageProbe scored = MakeDamageRolls(rolls, static_cast<size_t>(std::max(0, reached)));
         AttackOutcome outcome;
         {
-            DamageRollScope scope(&scored);
+            ForecastRollScope scope(&scored);
             outcome = ScoreAttack(setup_);
         }
         return outcomes_[rolls] = outcome;
@@ -389,7 +389,7 @@ private:
             std::min(rolls.size(), static_cast<size_t>(std::max(0, probe.nCalls))));
         AttackOutcome outcome;
         {
-            DamageRollScope scope(&scored);
+            ForecastRollScope scope(&scored);
             outcome = ScoreAttack(setup_);
         }
         *dealt += weight * (outcome.withdraw * outcome.withdrawSupport + (1.0 - outcome.withdraw) * outcome.dealt);

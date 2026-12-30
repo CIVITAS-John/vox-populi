@@ -64,31 +64,6 @@ int STacticalStopScope::MoveFlags(const CvUnit& unit)
 	return gOperationalStops ? gOperationalStops->pGate->SearchMoveFlags(unit) : 0;
 }
 
-namespace
-{
-	// Temporarily changes projected damage without changing random combat or native cached estimates.
-	class OperationalDamageRollScope
-	{
-	public:
-		// Saves the caller's roll and installs this estimate's roll.
-		explicit OperationalDamageRollScope(int iRollPer200) : m_iPrevious(operationalExpectedRollPer200)
-		{
-			operationalExpectedRollPer200 = iRollPer200;
-		}
-		// Restores the caller's roll, including when the estimate returns early.
-		~OperationalDamageRollScope()
-		{
-			operationalExpectedRollPer200 = m_iPrevious;
-		}
-	private:
-		// Prevents a copied scope from restoring the roll twice.
-		OperationalDamageRollScope(const OperationalDamageRollScope&);
-		// Prevents assignment from losing the saved roll.
-		OperationalDamageRollScope& operator=(const OperationalDamageRollScope&);
-		int m_iPrevious;
-	};
-}
-
 // Per-posture offsets, indexed by eTacticalPosture. A unit fight inside one zone gets native's posture row, except
 // Hedgehog's RISK (native -10).
 const signed char OPERATIONAL_POSTURE_FLAVOR_ROWS[][STacticalFlavors::NUM_SLOTS] =
@@ -3195,7 +3170,7 @@ static int AirStrikeChance(const CvUnit& kAttacker, const CvPlot& kTarget, const
 {
 	if (kAttacker.getDomainType() != DOMAIN_AIR)
 		return 10000;
-	OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+	ForecastRollScope roll(EnemyRollPer200(iRisk));
 	return TacticalAIHelpers::GetAirStrikeChance(&kAttacker, pInterceptor, &kTarget, 0, 0, iSelfDamage);
 }
 
@@ -3217,14 +3192,14 @@ static SOperationalAttackDamage ProjectCityAttackDamage(const CvCity& kCity, con
 		? damage.pCurrent->GetCurrHitPoints() : damage.iTotalGarrisonDamage;
 	// The first projection supplies our hit; the second supplies only the enemy-roll retaliation for the suicide test.
 	{
-		OperationalDamageRollScope roll(OurRollPer200(iRisk));
+		ForecastRollScope roll(OurRollPer200(iRisk));
 		hit.iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnCity(&kCity, &kAttacker, kAttacker.plot(), hit.iSelfDamage, hit.iGarrisonDamage,
 			true, 0, damage.iCityDamage, iAssumedGarrisonDamage, true, true, damage.pCurrent);
 	}
 	// Native non-air ranged attacks have no self damage.
 	if (!kAttacker.IsCanAttackRanged() || kAttacker.getDomainType() == DOMAIN_AIR)
 	{
-		OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+		ForecastRollScope roll(EnemyRollPer200(iRisk));
 		int iIgnoredGarrisonDamage = 0;
 		TacticalAIHelpers::GetSimulatedDamageFromAttackOnCity(&kCity, &kAttacker, kAttacker.plot(), hit.iSelfDamage, iIgnoredGarrisonDamage, true, 0,
 			damage.iCityDamage, iAssumedGarrisonDamage, true, true, damage.pCurrent);
@@ -3237,14 +3212,14 @@ static SOperationalAttackDamage RawUnitAttackDamage(const CvUnit& kTarget, const
 {
 	SOperationalAttackDamage hit = { 0, 0, 0 };
 	{
-		OperationalDamageRollScope roll(OurRollPer200(iRisk));
+		ForecastRollScope roll(OurRollPer200(iRisk));
 		hit.iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(&kTarget, &kAttacker, kTarget.plot(), kAttacker.plot(),
 			hit.iSelfDamage, true, 0, 0, true);
 	}
 	// Native non-air ranged attacks have no self damage.
 	if (!kAttacker.IsCanAttackRanged() || kAttacker.getDomainType() == DOMAIN_AIR)
 	{
-		OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+		ForecastRollScope roll(EnemyRollPer200(iRisk));
 		TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(&kTarget, &kAttacker, kTarget.plot(), kAttacker.plot(),
 			hit.iSelfDamage, true, 0, 0, true);
 	}
@@ -3263,7 +3238,7 @@ static bool ProjectWithdrawnAttackDamage(const CvUnit& kTarget, const CvUnit& kA
 	if (!pFrom)
 		pFrom = kAttacker.plot();
 
-	OperationalDamageRollScope roll(OurRollPer200(iRisk));
+	ForecastRollScope roll(OurRollPer200(iRisk));
 	int iSelfDamage = 0;
 	int iShot = -1;
 	int iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(&kTarget, &kAttacker, kTarget.plot(), pFrom,
@@ -3342,7 +3317,7 @@ static vector<SOperationalAirExchange> PlanAirExchanges(PlayerTypes ePlayer, con
 			int iIgnoredInterceptorDamage = 0;
 			int iDamageToSweeper = 0;
 			{
-				OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+				ForecastRollScope roll(EnemyRollPer200(iRisk));
 				TacticalAIHelpers::GetSimulatedAirSweepDamage(pSweeper, pInterceptor, pSweeper->plot(), &kTarget,
 					0, 0, iIgnoredInterceptorDamage, iDamageToSweeper);
 			}
@@ -4225,7 +4200,7 @@ int CvTacticalOperationalLoop::LocalUnitDamage(PlayerTypes ePlayer, const CvUnit
 	{
 		if (!pCity->canRangeStrikeAt(pTargetPlot->getX(), pTargetPlot->getY()) || pCity->isMadeAttack() || pCity->getStrengthValue(true) <= 0)
 			continue;
-		OperationalDamageRollScope roll(OurRollPer200(iRisk));
+		ForecastRollScope roll(OurRollPer200(iRisk));
 		iDamage += pCity->rangeCombatDamage(&kTarget, false, pTargetPlot);
 	}
 	int iMeleeCount = 0;
@@ -6968,7 +6943,7 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 			if ( pAttacker && !pAttacker->isDelayedDeath() && !pAttacker->IsDead() )
 			{
 				int iDummy = 0;
-				OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+				ForecastRollScope roll(EnemyRollPer200(iRisk));
 				int iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, pPlot, pAttacker->plot(), iDummy, false, 0, 0, true);
 				if (!pPlot->IsKnownVisibleToTeam(pAttacker->getTeam()))
 					iDamage = (iDamage * 80) / 100; //there's a chance they won't spot us
@@ -6992,7 +6967,7 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 			if (!pCity || pCity->getTeam() == pUnit->getTeam())
 				continue;
 
-			OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+			ForecastRollScope roll(EnemyRollPer200(iRisk));
 			int iCityDamage = pCity->rangeCombatDamage(pUnit, false, pPlot);
 			iPlotDamage += iCityDamage;
 			SOperationalThreatDamage threat = { it->first, it->second, true, iCityDamage, 0 };
@@ -7048,13 +7023,13 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 			int iDamage = 0;
 			int iAreaDamage = 0;
 			{
-				OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+				ForecastRollScope roll(EnemyRollPer200(iRisk));
 				iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, pPlot, bOutOfRange ? NULL : pAttacker->plot(), iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true, NULL, NULL, false, &iAreaDamage);
 			}
 			// Native non-air ranged attacks have no retaliation.
 			if (!pAttacker->IsCanAttackRanged() || pAttacker->getDomainType() == DOMAIN_AIR)
 			{
-				OperationalDamageRollScope roll(OurRollPer200(iRisk));
+				ForecastRollScope roll(OurRollPer200(iRisk));
 				TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, pPlot, bOutOfRange ? NULL : pAttacker->plot(), iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true);
 			}
 
@@ -7093,7 +7068,7 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 		if (iExtraAttackerDamage >= pCity->GetMaxHitPoints() - pCity->getDamage())
 			continue;
 
-		OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+		ForecastRollScope roll(EnemyRollPer200(iRisk));
 		int iCityDamage = pCity->rangeCombatDamage(pUnit, false, pPlot, true);
 		//if we cannot see a potential garrison, assume there is one ...
 		if (!pCity->isVisible(pUnit->getTeam(), false))
@@ -7159,10 +7134,10 @@ int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kCont
 				if (pInterceptor)
 				{
 					// Always assume interception succeeds, using our roll for our interceptor's hit.
-					OperationalDamageRollScope roll(OurRollPer200(iRisk));
+					ForecastRollScope roll(OurRollPer200(iRisk));
 					iInterceptDamage = pInterceptor->GetInterceptionDamage(pUnit, false, kContents.m_pPlot);
 				}
-				OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+				ForecastRollScope roll(EnemyRollPer200(iRisk));
 				int iDamage = pUnit->GetAirCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iInterceptDamage + iExtraAttackerDamage, iExtraSelfDamage, kContents.m_pPlot);
 				iPlotDamage += iDamage;
 				if (pThreats)
@@ -7175,7 +7150,7 @@ int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kCont
 			}
 			else
 			{
-				OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+				ForecastRollScope roll(EnemyRollPer200(iRisk));
 				int iDamage = pUnit->GetRangeCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iExtraAttackerDamage, iExtraSelfDamage, kContents.m_pPlot);
 				iPlotDamage += iDamage;
 				if (pThreats)
@@ -7193,7 +7168,7 @@ int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kCont
 			{
 				pAttackerPlot = pUnit->plot();
 			}
-			OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
+			ForecastRollScope roll(EnemyRollPer200(iRisk));
 			int iSelfDamageAttacker = 0;
 			// check if the garrison is dead
 			int iDamage = pUnit->getMeleeCombatDamageCity(pUnit->GetMaxAttackStrength(pAttackerPlot, pCityPlot, NULL, !pUnit->isNoCapture(), !pUnit->isNoCapture()),

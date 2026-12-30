@@ -271,7 +271,7 @@ static int GetInterceptionDamageInSearch(const CvUnit* pInterceptor, const CvUni
 	key.iPlotIndex = pTargetPlot->GetPlotIndex();
 	key.iInterceptorDamage = iInterceptorDamage;
 	key.iAttackerDamage = iAttackerDamage;
-	key.iRollPer200 = operationalExpectedRollPer200;
+	key.iRollPer200 = gForecastRolls.iPer200;
 
 	tr1::unordered_map<SInterceptionKey, int, SInterceptionKeyHash>::const_iterator it = gInterceptionDamage.find(key);
 	if (it != gInterceptionDamage.end())
@@ -737,10 +737,8 @@ void TacticalAIHelpers::GetSimulatedAirSweepDamage(const CvUnit* pAttacker, cons
 
 		if (piMaxDamageToAttacker)
 		{
-			const int iPreviousRoll = operationalExpectedRollPer200;
-			operationalExpectedRollPer200 = 200;
+			ForecastRollScope highestRoll(200);
 			int iMaxDamage = GetInterceptionDamageInSearch(pInterceptor, pAttacker, pTargetPlot, iInterceptorExtraDamage, iAttackerExtraDamage);
-			operationalExpectedRollPer200 = iPreviousRoll;
 			iMaxDamage = iMaxDamage * (100 + GD_INT_GET(AIR_SWEEP_INTERCEPTION_DAMAGE_MOD)) / 100;
 			*piMaxDamageToAttacker = min(max(0, iMaxDamage), iAttackerHP);
 		}
@@ -767,12 +765,14 @@ void TacticalAIHelpers::GetSimulatedAirSweepDamage(const CvUnit* pAttacker, cons
 		// Each side's damage taken, before the correction for a kill
 		int iMaxDamage = 0;
 		int iMinDamageToInterceptor = 0;
-		const int iPreviousRoll = operationalExpectedRollPer200;
-		operationalExpectedRollPer200 = 200;
-		pAttacker->getMeleeCombatDamage(iAttackerStrength, iDefenderStrength, iMaxDamage, false, NULL);
-		operationalExpectedRollPer200 = 0;
-		pInterceptor->getMeleeCombatDamage(iDefenderStrength, iAttackerStrength, iMinDamageToInterceptor, false, NULL);
-		operationalExpectedRollPer200 = iPreviousRoll;
+		{
+			ForecastRollScope highestRoll(200);
+			pAttacker->getMeleeCombatDamage(iAttackerStrength, iDefenderStrength, iMaxDamage, false, NULL);
+		}
+		{
+			ForecastRollScope lowestRoll(0);
+			pInterceptor->getMeleeCombatDamage(iDefenderStrength, iAttackerStrength, iMinDamageToInterceptor, false, NULL);
+		}
 
 		// The correction from getMeleeCombatDamage, when every roll kills the interceptor and none kills the sweeper
 		if (iMaxDamage < iAttackerHP && iMinDamageToInterceptor > 0 && iMinDamageToInterceptor >= iInterceptorHP)
@@ -1757,10 +1757,7 @@ void CvTacticalPosition::getPreferredAssignmentsForAirUnit(const SUnitStats& uni
 	{
 		// Importance also needs rejected ranks. Only reuse ordinary expansion scores.
 		SAirOptionCache::Slot* slot = NULL;
-		bool bReuseScores = !piBestStrikeRank && gAirExpansion == this && operationalExpectedRollPer200 == 100;
-		// Vox Deorum: a forecast must see every roll even for previously scored options.
-		if (gVoxDamageRolls)
-			bReuseScores = false;
+		bool bReuseScores = !piBestStrikeRank && gAirExpansion == this && gForecastRolls.IsAverage();
 		if (bReuseScores)
 		{
 			if (gAirOptionCache.current == -1)

@@ -9,6 +9,8 @@
 // Vox Deorum: retain military gold rewards generated during combat resolution.
 #include "VoxDeorumRL/VoxRlCapture.h"
 #include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
+// Vox Deorum: listed rolls for combat forecasts.
+#include "VoxDeorumRL/inference/damage_probe.h"
 #include "CvUnit.h"
 #include "CvUnitCombat.h"
 #include "CvUnitMission.h"
@@ -3126,22 +3128,32 @@ bool CvUnitCombat::ParadropIntercept(CvUnit& paraUnit, CvPlot& dropPlot)
 	return paraUnit.IsDead();
 }
 
-// Vox Deorum: scoped expected roll per 200 for operational estimates; 100 is the native average.
-int operationalExpectedRollPer200 = 100;
+// Vox Deorum: forecasts use the average roll unless a scope changes it.
+SForecastRolls gForecastRolls = { 100, NULL };
 
-// Vox Deorum: ordinary combat uses no forecast provider.
-SVoxDamageRolls* gVoxDamageRolls = NULL;
-
-// Vox Deorum: save the enclosing provider before installing this forecast.
-DamageRollScope::DamageRollScope(SVoxDamageRolls* rolls) : previous_(gVoxDamageRolls)
+// Vox Deorum: the random draw excludes the range itself, so the highest roll is one below it. At 100 this is the native
+// integer division by 2. Damage ranges stay far below INT_MAX / 200, where the product would overflow.
+int SForecastRolls::GetRoll(int iRange) const
 {
-	gVoxDamageRolls = rolls;
+	return min(iRange * iPer200 / 200, max(0, iRange - 1));
 }
 
-// Vox Deorum: resume the enclosing forecast or ordinary combat.
-DamageRollScope::~DamageRollScope()
+// Vox Deorum: saves the enclosing rolls and assumes this one.
+ForecastRollScope::ForecastRollScope(int iPer200) : m_previous(gForecastRolls)
 {
-	gVoxDamageRolls = previous_;
+	gForecastRolls.iPer200 = iPer200;
+}
+
+// Vox Deorum: saves the enclosing rolls and lists these.
+ForecastRollScope::ForecastRollScope(DamageProbe* pProbe) : m_previous(gForecastRolls)
+{
+	gForecastRolls.pProbe = pProbe;
+}
+
+// Vox Deorum: resumes the enclosing rolls.
+ForecastRollScope::~ForecastRollScope()
+{
+	gForecastRolls = m_previous;
 }
 
 //result is times 100
@@ -3157,13 +3169,10 @@ int CvUnitCombat::DoDamageMath(int iAttackerStrength100, int iDefenderStrength10
 	}
 	else
 	{
-		// Vox Deorum: rolls are 0..200; iMaxRandomDamage100 <= INT_MAX / 200 (10,737,418) keeps the product in int.
-		// Vox Deorum: native random damage ranges are far below that bound; 100 preserves native integer division by 2.
-		// Vox Deorum: the random draw above excludes its upper bound, so the highest roll is one below it.
-		int iRoll = min(iMaxRandomDamage100 * operationalExpectedRollPer200 / 200, max(0, iMaxRandomDamage100 - 1));
-		// Vox Deorum: a forecast can supply separate attack and retaliation rolls.
-		if (gVoxDamageRolls)
-			iRoll = gVoxDamageRolls->Next(iAttackerStrength100, iDefenderStrength100, iDefaultDamage100, iMaxRandomDamage100, iModifierPercent, randomSeed.value);
+		// Vox Deorum: forecasts assume a roll, and a probe can list one for each call.
+		int iRoll = gForecastRolls.GetRoll(iMaxRandomDamage100);
+		if (gForecastRolls.pProbe)
+			iRoll = gForecastRolls.pProbe->Next(iAttackerStrength100, iDefenderStrength100, iDefaultDamage100, iMaxRandomDamage100, iModifierPercent, randomSeed.value, iRoll);
 		iDamage += iRoll;
 	}
 

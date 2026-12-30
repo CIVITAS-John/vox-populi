@@ -13,31 +13,38 @@
 #include "CvUnit.h"
 #include "CvPlot.h"
 
-// Vox Deorum: expected roll per 200 for operational projections, restored to the native average after each scope.
-extern int operationalExpectedRollPer200;
+// Vox Deorum: listed rolls for each damage call of one forecast, from VoxDeorumRL/inference/damage_probe.h.
+struct DamageProbe;
 
-// Vox Deorum: optional provider for combat forecasts. The caller owns it.
-struct SVoxDamageRolls
+// Vox Deorum: the rolls that combat forecasts assume for random damage. Real combat draws its own.
+struct SForecastRolls
 {
-	// Observe the next call and return its listed roll capped at range - 1, or the scoped expected roll if unlisted.
-	virtual int Next(int iAttackerStrength100, int iDefenderStrength100, int iDefaultDamage100,
-		int iMaxRandomDamage100, int iModifierPercent, unsigned int uSeed) = 0;
+	int iPer200; // 0 is the lowest roll, 100 the average, 200 the highest
+	DamageProbe* pProbe; // Replaces the assumed roll of each damage call it lists, or NULL. The caller owns it.
+
+	// Whether forecasts are ordinary average ones, so caches may keep them.
+	bool IsAverage() const { return iPer200 == 100 && !pProbe; }
+	// Returns the assumed roll for a random damage range.
+	int GetRoll(int iRange) const;
 };
 
-extern SVoxDamageRolls* gVoxDamageRolls;
+extern SForecastRolls gForecastRolls;
 
-// Vox Deorum: bind a provider for one forecast, including nested estimates.
-struct DamageRollScope
+// Vox Deorum: changes the assumed rolls until the scope ends. Each constructor leaves the other setting in place.
+class ForecastRollScope
 {
-	// Install the provider.
-	explicit DamageRollScope(SVoxDamageRolls* rolls);
-	// Restore the enclosing provider.
-	~DamageRollScope();
+public:
+	// Assumes one roll per 200 for every damage call.
+	explicit ForecastRollScope(int iPer200);
+	// Lists the rolls of single damage calls.
+	explicit ForecastRollScope(DamageProbe* pProbe);
+	// Restores the enclosing rolls.
+	~ForecastRollScope();
 private:
-	// Only the original scope may restore the binding.
-	DamageRollScope(const DamageRollScope&);
-	DamageRollScope& operator=(const DamageRollScope&);
-	SVoxDamageRolls* previous_;
+	// Only the original scope may restore the rolls.
+	ForecastRollScope(const ForecastRollScope&);
+	ForecastRollScope& operator=(const ForecastRollScope&);
+	SForecastRolls m_previous;
 };
 
 // Combat controller for CvUnits

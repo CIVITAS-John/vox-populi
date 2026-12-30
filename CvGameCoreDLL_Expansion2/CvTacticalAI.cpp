@@ -8436,10 +8436,8 @@ static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iS
 	CDangerCache& cache = gTactPosStorage.getDangerCache();
 	if (!bCache || !cache.findDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), assumedPosition.getPlannedEnemies(), iDanger))
 	{
-		bool bCacheAttacks = operationalExpectedRollPer200 == 100;
-		// Vox Deorum: a cached pair would hide damage calls from the forecast.
-		if (gVoxDamageRolls)
-			bCacheAttacks = false;
+		// Vox Deorum: a cached pair holds average rolls, and would hide damage calls from a probe.
+		const bool bCacheAttacks = gForecastRolls.IsAverage();
 		//predicted retreats change where the threats come from, and can vacate the plot a civilian would stand on
 		iDanger = assumedPosition.getPlannedEnemies().empty() && !(assumedPosition.hasEscape() && pUnit->IsCivilianUnit())
 			? pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, bCacheAttacks ? &cache : NULL)
