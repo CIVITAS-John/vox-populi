@@ -669,6 +669,19 @@ static bool LoadTestTable(const wchar_t* path, char* why, size_t whyN)
 	return ok;
 }
 
+// Use direct model maps on macOS. Linux with DXVK needs the cache to avoid slow driver reads.
+static bool WineOnMacOS()
+{
+	HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+	typedef void (__cdecl *HostVersionFn)(const char**, const char**);
+	HostVersionFn hostVersion = nt ? reinterpret_cast<HostVersionFn>(GetProcAddress(nt, "wine_get_host_version")) : nullptr;
+	if (!hostVersion) return false;
+	const char* sysname = nullptr;
+	const char* release = nullptr;
+	hostVersion(&sysname, &release);
+	return sysname && !strcmp(sysname, "Darwin");
+}
+
 static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*)
 {
 	LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_freq = f.QuadPart;
@@ -734,10 +747,14 @@ static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*)
 	if (!GetEnvironmentVariableW(L"C5_SHELL_MODEL_HOLD", v, 64)) v[0] = 0;
 	g_mHold = wcscmp(v, L"0") != 0;
 	ReadKey(L"model_map_cache", v, 64);   // ticket 0719 (see g_mapCache)
-	if (!v[0] || !wcscmp(v, L"1")) g_mapCache = 1;
+	if (!wcscmp(v, L"1")) g_mapCache = 1;
 	else if (!wcscmp(v, L"0")) g_mapCache = 0;
 	else if (!_wcsicmp(v, L"verify")) g_mapCache = 2;
-	else { g_mapCache = 1; _snprintf_s(g_mapCacheNote, _TRUNCATE, "CONFIG ERROR model_map_cache='%ls' (0, 1 or verify): 1", v); }
+	else
+	{
+		g_mapCache = WineOnMacOS() ? 0 : 1;
+		if (v[0]) _snprintf_s(g_mapCacheNote, _TRUNCATE, "CONFIG ERROR model_map_cache='%ls' (0, 1 or verify): %d", v, g_mapCache);
+	}
 	ReadKey(L"model_publish_async", v, 64);   // ticket 0876 (see g_pubAsync)
 	if (!v[0] || !wcscmp(v, L"1")) g_pubAsync = 1;
 	else if (!wcscmp(v, L"0")) g_pubAsync = 0;
@@ -1413,7 +1430,7 @@ static volatile LONG g_immCi = -1;          // the immediate context's slot
 // ---- ticket 0719: the cached map ----
 // The EXE's dynamic vertex and instance buffers come back from Map as uncached (write-combined) memory: the copy above read
 // them at 118-249 MB/s on an RTX 4080 and about 500 MB/s on an RTX 2080 (research/05-graphics-composition/
-// frame-cost-exe-side.md 1.6). With model_map_cache=1 (the default) a WRITE_DISCARD Map of a buffer the copy wants that is
+// frame-cost-exe-side.md 1.6). With model_map_cache=1 a WRITE_DISCARD Map of a buffer the copy wants that is
 // DYNAMIC and not a constant buffer (constant buffers come back cached) hands the EXE a staging of ordinary memory instead,
 // one per (buffer, context), allocated with MEM_WRITE_WATCH. Its Unmap forwards every page the EXE wrote since the Map
 // (GetWriteWatch, reset at each read) to the driver's pointer, whole pages: after WRITE_DISCARD the rest of the buffer is

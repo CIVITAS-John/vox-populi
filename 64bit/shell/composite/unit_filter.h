@@ -135,8 +135,9 @@ struct UnitFilterEnv
 };
 
 // ---- the model tap (ticket 4874): resource identity at creation, the Unmap copy, the command lists' records ----
-// Ticket 0719, optional key model_map_cache (not in shell_composite.ini; [composite] or VPSHELL_MODEL_MAP_CACHE): 1 (the
-// default) = a WRITE_DISCARD Map of a DYNAMIC non-constant buffer the copy wants hands the EXE a staging of ordinary memory,
+// Ticket 0719, optional key model_map_cache ([composite] or VPSHELL_MODEL_MAP_CACHE).
+// Defaults to 0 on Wine on macOS and 1 elsewhere.
+// 1 = a WRITE_DISCARD Map of a DYNAMIC non-constant buffer the copy wants hands the EXE a staging of ordinary memory,
 // and its Unmap forwards the written pages to the driver's memory before the copy reads the staging (unit_filter.cpp,
 // g_mapCache); 0 = every Map hands the EXE the driver's memory and the copy reads it there (the path before 0719);
 // verify = 1 plus a read-back comparison of every forwarded page (TEST ONLY). Counters: the "modelfilter" lines' map_*,

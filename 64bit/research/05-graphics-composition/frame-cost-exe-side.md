@@ -348,8 +348,8 @@ commands `shell/evidence/0719/README.md`.
 ### 5.1 What changed `[C: shell/composite/unit_filter.cpp at ff9c8413d]`
 
 The composite's own `Map`/`Unmap` hooks (import-slot hooks, a data path; D228 confirmed by the MC, #12293). With the
-optional key `model_map_cache=1` (the default; `[composite]` of `shell_composite.ini` or `VPSHELL_MODEL_MAP_CACHE`, not
-in the shipped ini):
+optional key `model_map_cache=1` (`[composite]` of `shell_composite.ini` or `VPSHELL_MODEL_MAP_CACHE`; originally the
+default everywhere, since 2026-12-30 the default except under Wine on macOS, where it is 0):
 
 - A `Map(WRITE_DISCARD)` of a buffer the copy wants (the interest table: 1.3) that is `D3D11_USAGE_DYNAMIC` and not a
   constant buffer hands the EXE a staging of ordinary memory instead of the driver's pointer: one per (buffer, context),

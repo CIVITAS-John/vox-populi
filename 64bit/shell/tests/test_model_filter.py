@@ -916,7 +916,8 @@ def test_map_cache_keeps_buffers_and_records(mf, cache, mode):
 
 def test_map_cache_constant_buffers_stay_direct(mf):
     """cb0 (mapped per single draw on both contexts) and cb1 are constant buffers: never cached (the driver gives them
-    cached memory already), so with the default key the direct maps outnumber the cached ones here."""
+    cached memory already), so with caching on and constant-buffer staging off the direct maps outnumber the cached ones."""
+    mf.run.set_ini(model_map_cache="1", model_capture_staging="0")
     mf.go("--frames", "6", "--word", "0:6", "--map-check")
     t = mf.mtotals()
     assert t["map_cache"] == 1 and t["map_cached"] > 0 and t["map_direct"] > t["map_cached"], t
@@ -1028,7 +1029,7 @@ def test_capture_staging_needs_map_cache(mf):
 def test_capture_staging_bad_value(mf):
     """A value that is not 0 or 1: a CONFIG ERROR line and the default, 1 since ticket 0980 (D340): under the Wine stub
     every constant-buffer map staged."""
-    mf.run.set_ini(model_capture_staging="yes", model_direct_wine="1")
+    mf.run.set_ini(model_map_cache="1", model_capture_staging="yes", model_direct_wine="1")
     mf.go("--frames", "6", "--word", "0:6", "--map-check")
     assert all(x["cb1"] == "ok" for x in map_lines(mf))
     t = mf.mtotals()
@@ -1532,6 +1533,7 @@ def test_stream_growth_keeps_the_blended_pixels(mf, order):
     from the EXE's first through the hand-over and the growths, and the pixels are the same in all of them. list-first: in
     frame 1 the deferred draws come before any copy of a buffer seen for the first time, so they have no record, while the
     immediate ones of the same keys have theirs (before 5774 the next frame dropped all of them: a hole in frame 2)."""
+    mf.run.set_ini(model_map_cache="1")
     mf.go("--frames", "18", "--word", "0:6", "--server-draw", *LEADS, *(["--defer-early"] if order == "list-first" else []), hold=True)
     check_drops(mf.mframes(), 6, 4)
     x = xframes(mf)
