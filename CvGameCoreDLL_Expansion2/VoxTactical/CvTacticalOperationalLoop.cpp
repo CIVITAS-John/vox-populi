@@ -4103,8 +4103,9 @@ bool CvTacticalOperationalLoop::CanStrikeCity(CvTacticalAI& kTactical, CvUnit& k
 	return kTactical.IsExpectedToDamageWithRangedAttack(&kUnit, pPlot, std::min(iTargetHitpoints / 20, 3));
 }
 
-// Copy of the city heal in CvCity::doTurn. Changes: returns the heal without applying it; leaves out the tripling for a
-// city that took no damage last turn, since our damage would land this turn; ignores whether the city is damaged now.
+// Copy of the city heal in CvCity::doTurn for an enemy city. Changes: returns the heal without applying it; leaves out the
+// tripling for a city that took no damage last turn, since our damage would land this turn; ignores whether the city is
+// damaged now; leaves out the heal from a defense process, since what an enemy city produces is normally hidden.
 int CvTacticalOperationalLoop::ExpectedCityHeal(const CvCity& kCity)
 {
 	if (kCity.IsBlockadedWaterAndLand())
@@ -4120,19 +4121,6 @@ int CvTacticalOperationalLoop::ExpectedCityHeal(const CvCity& kCity)
 	if (MOD_BALANCE_VP)
 		iHitsHealed += kCity.getPopulation();
 
-	if (kCity.getProductionProcess() != NO_PROCESS)
-	{
-		CvProcessInfo* pkProcessInfo = GC.getProcessInfo(kCity.getProductionProcess());
-		if (pkProcessInfo && (pkProcessInfo->getDefenseValue() != 0 || pkProcessInfo->getDefenseValuePerTurn() != 0))
-		{
-			int iDefenseValue = pkProcessInfo->getDefenseValue() + kCity.GetDefenseProcessTurns() * pkProcessInfo->getDefenseValuePerTurn();
-			if (pkProcessInfo->getDefenseValueCap() > 0)
-				iDefenseValue = std::min(iDefenseValue, pkProcessInfo->getDefenseValueCap());
-
-			int iPile = kCity.getYieldRateTimes100(YIELD_PRODUCTION) * iDefenseValue;
-			iHitsHealed += iPile / 10000;
-		}
-	}
 	return iHitsHealed;
 }
 

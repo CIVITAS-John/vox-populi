@@ -1151,7 +1151,8 @@ public:
 	// Whether native recruitment would take this unit against the city: no capture prohibition, and for a ranged unit an
 	// attack from its plot that meets native's minimum expected damage.
 	static bool CanStrikeCity(CvTacticalAI& kTactical, CvUnit& kUnit, const CvCity& kCity);
-	// Copy of the city heal in CvCity::doTurn, as the heal the city would get on its owner's next turn if our damage lands.
+	// Copy of the city heal in CvCity::doTurn, as the heal an enemy city would get on its owner's next turn if our damage lands,
+	// apart from a defense process, which is normally hidden.
 	static int ExpectedCityHeal(const CvCity& kCity);
 	// Starts a damage simulation against the city: its garrison and health, remaining HP and expected heal.
 	static void StartCityDamage(const CvCity& kCity, SOperationalCityDamage& damage);

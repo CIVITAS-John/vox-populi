@@ -9357,7 +9357,10 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		if (bAir)
 			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage, &result->bUnsafeAirAttack, pEnemyCity);
 
-		iBonusScore += pUnit->GetRangeCombatSplashDamage(pTestPlot) + (pUnit->GetCityAttackPlunderModifier() / 50);
+		// Vox Deorum: aircraft do not splash, and an intercepted strike plunders nothing
+		if (!bAir)
+			iBonusScore += pUnit->GetRangeCombatSplashDamage(pTestPlot);
+		iBonusScore += ((pUnit->GetCityAttackPlunderModifier() / 50) * iStrikeChance) / 10000;
 		iPrevCityHitPoints = pEnemyCity->GetMaxHitPoints() - pEnemyCity->getDamage() - iPrevCityDamage;
 
 		bool bBlockaded = pEnemyCity->IsBlockadedWaterAndLand() || tactPlot->getNumAdjacentFriendlies(CvTacticalPlot::TD_BOTH, -1) == pTestPlot->countPassableNeighbors(NO_DOMAIN);
@@ -9478,7 +9481,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		iUnitDamageDealt = max(0, iUnitDamageDealt - iForecastTileDamage);
 
 		if (!supportOnly || result->escape)
-			iBonusScore += pUnit->EstimatePlagueDamage(pEnemyUnit);
+			iBonusScore += (pUnit->EstimatePlagueDamage(pEnemyUnit) * iStrikeChance) / 10000; // Vox Deorum: weighted by the landing chance
 
 		//repeat attacks may give extra bonus
 		if (!supportOnly && iPrevUnitDamage > 0)
