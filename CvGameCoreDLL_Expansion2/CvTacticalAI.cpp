@@ -1822,6 +1822,10 @@ void CvTacticalAI::PlotGarrisonMoves(int iNumTurnsAway)
 				continue;
 		}
 
+		// Vox Deorum: leave potential recruits available for the operational command loop.
+		if (MOD_VOX_TACTICAL_OPERATIONAL_LOOP && !m_pPlayer->isBarbarian())
+			continue;
+
 		//prefer ranged land units as garrisons ...
 		bool bWantGarrison = (pGarrison == NULL || !pGarrison->isNativeDomain(pPlot) || !pGarrison->IsCanAttackRanged() || pGarrison->GetRange() < 2);
 		if ( bWantGarrison && pCity->NeedsGarrison() )
