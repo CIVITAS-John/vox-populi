@@ -2255,10 +2255,8 @@ public:
 		root.pRootTactPlotSlots = &rootTactPlotSlots;
 	}
 
-	// frees the state only an open position needs, once its children exist. Later
-	// steps read just the assignments and freed plots of a non-root ancestor, so its plots, units,
-	// plot scores and, without the air search, damage go. Most of the pool is expanded positions, so this cuts search
-	// memory, and the plot and unit buffers return to the spare lists for new children.
+	// Vox Deorum: Return plot and unit buffers to the spare lists after expansion. Keep fields
+	// that children still borrow or that later duplicate checks need.
 	void releaseScratch(CvTacticalPosition* pPos)
 	{
 		pPos->pRootTactPlotSlots = NULL;
@@ -2270,8 +2268,8 @@ public:
 			pPos->tactPlotLookup.wipe();
 		if (!isBorrowed(pPos, &CvTacticalPosition::enemyPlots))
 			pPos->enemyPlots.wipe();
-		// With the air search, duplicate detection compares the damage and interceptor records, so they stay
-		if (!MOD_VOX_TACTICAL_AIR_SEARCH && !isBorrowed(pPos, &CvTacticalPosition::unitDamageDealt))
+		// Vox Deorum: Duplicate checks compare damage for air search and for plans with a withdrawal.
+		if (!MOD_VOX_TACTICAL_AIR_SEARCH && !pPos->hasEscape() && !isBorrowed(pPos, &CvTacticalPosition::unitDamageDealt))
 			pPos->unitDamageDealt.wipe();
 		if (!isBorrowed(pPos, &CvTacticalPosition::plotScores))
 			pPos->plotScores.wipe();
