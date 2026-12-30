@@ -1293,11 +1293,13 @@ public:
 	// The ground side bit of another player as the grade's sides read it: ours or friendly, hostile, neutral, or 0 for no
 	// player.
 	static unsigned int GroundSide(PlayerTypes eUs, PlayerTypes eOther);
-	// The side bits standing on a plot and blockading from it, as the grade marks them, leaving out pSkip.
-	static void PlotPresence(const CvPlot& kPlot, PlayerTypes eUs, const CvUnit* pSkip, unsigned int& iStand,
-		unsigned int& iBlock);
-	// The ground score of the owned plots among a target plot and its neighbors on its landmass, leaving out pSkip, in plot weight.
-	static double GroundAround(PlayerTypes eUs, const CvPlot& kTarget, const CvUnit* pSkip);
+	// The side bits standing on a plot and blockading from it, as the grade marks them but only for units we can see. The
+	// target counts whenever bCountTarget is set, seen or not.
+	static void PlotPresence(const CvPlot& kPlot, PlayerTypes eUs, const CvUnit* pTarget, bool bCountTarget,
+		unsigned int& iStand, unsigned int& iBlock);
+	// The ground score of the owned plots among a target plot and its neighbors on its landmass, with or without the target
+	// unit, in plot weight.
+	static double GroundAround(PlayerTypes eUs, const CvPlot& kTarget, const CvUnit* pTarget, bool bCountTarget);
 	// A unit target's ground term: the ground score with the target less the score without it, in plot weight.
 	static double TargetGround(PlayerTypes eUs, const CvPlot& kTarget, const CvUnit* pTarget);
 	// The player's danger contents for one plot, after rebuilding a dirty cache as CvPlayer::GetPlotDanger does.

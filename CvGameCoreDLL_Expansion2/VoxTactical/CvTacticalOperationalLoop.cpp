@@ -5879,20 +5879,30 @@ unsigned int CvTacticalOperationalLoop::GroundSide(PlayerTypes eUs, PlayerTypes 
 
 // Mirrors the grade's MarkPresence for one plot: a city marks its owner's side; a living military unit that is neither
 // embarked nor an aircraft marks its side, and blockades when it is of our side or the hostile side, stands off a city
-// plot and is in its native domain.
-void CvTacticalOperationalLoop::PlotPresence(const CvPlot& kPlot, PlayerTypes eUs, const CvUnit* pSkip, unsigned int& iStand,
-	unsigned int& iBlock)
+// plot and is in its native domain. The grade reads every unit; here another team's unit counts only while we see it,
+// so a hidden one cannot change the target's ground value. The target needs no sight, since it may be a remembered unit.
+void CvTacticalOperationalLoop::PlotPresence(const CvPlot& kPlot, PlayerTypes eUs, const CvUnit* pTarget, bool bCountTarget,
+	unsigned int& iStand, unsigned int& iBlock)
 {
 	iStand = 0;
 	iBlock = 0;
+	const TeamTypes eTeam = GET_PLAYER(eUs).getTeam();
+	const bool bVisible = kPlot.isVisible(eTeam);
 	const bool bCity = kPlot.isCity();
 	if (bCity && kPlot.getPlotCity())
 		iStand |= GroundSide(eUs, kPlot.getPlotCity()->getOwner());
 	for (int i = 0; i < kPlot.getNumUnits(); i++)
 	{
 		const CvUnit* pUnit = kPlot.getUnitByIndex(i);
-		if (!pUnit || pUnit == pSkip || pUnit->isDelayedDeath() || pUnit->isEmbarked() || pUnit->getDomainType() == DOMAIN_AIR ||
+		if (!pUnit || pUnit->isDelayedDeath() || pUnit->isEmbarked() || pUnit->getDomainType() == DOMAIN_AIR ||
 			!(pUnit->IsCombatUnit() || pUnit->IsCanAttackRanged()))
+			continue;
+		if (pUnit == pTarget)
+		{
+			if (!bCountTarget)
+				continue;
+		}
+		else if (pUnit->getTeam() != eTeam && (!bVisible || pUnit->isInvisible(eTeam, false)))
 			continue;
 		const unsigned int iSide = GroundSide(eUs, pUnit->getOwner());
 		iStand |= iSide;
@@ -5902,8 +5912,8 @@ void CvTacticalOperationalLoop::PlotPresence(const CvPlot& kPlot, PlayerTypes eU
 }
 
 // Scores the owned plots among the target plot and its neighbors on its landmass, as the grade's GroundScore does,
-// in plot weight.
-double CvTacticalOperationalLoop::GroundAround(PlayerTypes eUs, const CvPlot& kTarget, const CvUnit* pSkip)
+// in plot weight, with or without the target unit.
+double CvTacticalOperationalLoop::GroundAround(PlayerTypes eUs, const CvPlot& kTarget, const CvUnit* pTarget, bool bCountTarget)
 {
 	double fLost = 0.0;
 	double fCredit = 0.0;
@@ -5914,7 +5924,7 @@ double CvTacticalOperationalLoop::GroundAround(PlayerTypes eUs, const CvPlot& kT
 			continue;
 		unsigned int iStand = 0;
 		unsigned int iBlock = 0;
-		PlotPresence(*pPlot, eUs, pSkip, iStand, iBlock);
+		PlotPresence(*pPlot, eUs, pTarget, bCountTarget, iStand, iBlock);
 		unsigned int iNearby = 0;
 		for (int j = 1; j < RING1_PLOTS; j++)
 		{
@@ -5923,7 +5933,7 @@ double CvTacticalOperationalLoop::GroundAround(PlayerTypes eUs, const CvPlot& kT
 				continue;
 			unsigned int iNeighborStand = 0;
 			unsigned int iNeighborBlock = 0;
-			PlotPresence(*pNeighbor, eUs, pSkip, iNeighborStand, iNeighborBlock);
+			PlotPresence(*pNeighbor, eUs, pTarget, bCountTarget, iNeighborStand, iNeighborBlock);
 			iNearby |= iNeighborBlock;
 		}
 		const bool bOurs = pPlot->getOwner() == eUs;
@@ -5936,7 +5946,7 @@ double CvTacticalOperationalLoop::GroundAround(PlayerTypes eUs, const CvPlot& kT
 // The ground the target holds, in plot weight: the score with it less the score without it.
 double CvTacticalOperationalLoop::TargetGround(PlayerTypes eUs, const CvPlot& kTarget, const CvUnit* pTarget)
 {
-	return GroundAround(eUs, kTarget, NULL) - GroundAround(eUs, kTarget, pTarget);
+	return GroundAround(eUs, kTarget, pTarget, true) - GroundAround(eUs, kTarget, pTarget, false);
 }
 
 // Rebuilds a dirty cache first, then hands out the plot's contents.
