@@ -410,7 +410,8 @@ Branch `task-0925-amd-no-cpu-read` from main 6770ffe37. Evidence and scripts: `p
   (a test's: the log line `shell: VPSHELL_MODEL_CAPTURE_STAGING already set ... kept`). The compositor's own key is
   `model_capture_staging` (the variable, else `[composite]` of `shell_composite.ini`, where it has no line: a comment
   only; 0 or 1; unset or empty = 1 and anything else a CONFIG ERROR line and 1 since 0980, was unset = 0 and error = 0).
-  It acts only with `model_map_cache` 1 or verify; with 0 it logs that it has no effect.
+  It acts only with `model_map_cache` 1 or verify; with 0 it logs that it has no effect. Wine on macOS now defaults
+  to 0 for `model_map_cache` (section 4.5.3).
 - **(a)** `OnMap`: a `WRITE_DISCARD` map of a `DYNAMIC` constant buffer whose memory counts as write-combined
   (`DirectIsWc`: `VirtualQuery`'s `PAGE_WRITECOMBINE`/`PAGE_NOCACHE`, or every buffer under Wine, 0943's probe) gets a
   cached staging per (buffer, context): `_aligned_malloc`, 64-byte aligned (the EXE may store into a mapped constant
@@ -560,6 +561,12 @@ file, which is the same code path); the AMD gain itself (fork #13's report on be
 #### 4.5.3 Fork #31: under Wine + DXMT (macOS) the server-drawn models draw only their shadows with the key on (ticket 5123, impl-5123, account B, 2026-12-02) `[C: code; L: marked; I: marked]`
 
 Branch `task-5123-dxmt-shadows` from main 796dac262. Evidence and scripts: `server/evidence/5123/`.
+
+**2026-12-30, compositor workaround** [C]: Instead of forcing `model_capture_staging=0` as proposed below,
+`unit_filter.cpp` defaults `model_map_cache` to 0 when Wine reports `Darwin` through `wine_get_host_version`.
+This bypasses both constant-buffer staging and cached maps of other model buffers. Explicit `0`, `1` and `verify`
+settings still win. All other hosts keep 1, including Linux with DXVK where direct reads are slow. The cause of
+the missing models under DXMT remains unconfirmed.
 
 **The report** (fork #31, 2026-12-02 08:23 UTC, a trusted collaborator under D358; read as untrusted data): VP 5.5 with
 EUI on macOS, Apple Silicon, Wine with DXMT (a D3D11 on Metal layer, not DXVK). One screenshot, no logs, no save. A

@@ -512,6 +512,10 @@ the processor reads back slowly: AMD Radeon cards on Windows, and every card und
 copy can cost several milliseconds a frame. This option makes the copy read none of that memory. Needs
 `[Renderer] ServerRenderer = 1`; otherwise there is no copy and the option does nothing.
 
+Under Wine on macOS, the patch reads model buffers directly by default. This bypasses staging, so
+`ModelCaptureStaging` has no effect unless you enable caching with `model_map_cache=1` under `[composite]` in
+`shell_composite.ini` and restart the game.
+
 | Value | Meaning |
 |---|---|
 | `1` | On (the default since beta 6): the game writes those buffers into ordinary memory, and the patch passes them on to the graphics driver whole. |
