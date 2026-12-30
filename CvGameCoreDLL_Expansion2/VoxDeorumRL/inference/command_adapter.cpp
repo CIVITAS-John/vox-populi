@@ -444,7 +444,7 @@ DecisionStatus VoxTacticalCommandAdapter::BuildMove(const PolicyCommand& command
     }
     // The cache includes fog. RunCommand has added the destination if this move may enter it.
     const ReachablePlots& reach = position_->getReachablePlotsForUnit(*stats);
-    const ReachablePlots::const_iterator entry = reach.find(command.destinationPlot);
+    const ReachablePlots::const_iterator entry = std::find(reach.begin(), reach.end(), SMovePlot(command.destinationPlot));
     const CvTacticalPlot* destination = position_->getTactPlotForMove(command.destinationPlot, stats->pUnit);
     if (entry == reach.end() || !destination || !STacticalStopScope::Allows(stats->iUnitID, command.destinationPlot))
     {
@@ -541,7 +541,7 @@ DecisionStatus VoxTacticalCommandAdapter::BuildSwap(const PolicyCommand& command
         return DECISION_ILLEGAL_COMMAND;
     }
     const ReachablePlots& partnerReach = position_->getReachablePlotsForUnit(*partnerStats);
-    const ReachablePlots::const_iterator partnerEntry = partnerReach.find(command.swapPartnerDestination);
+    const ReachablePlots::const_iterator partnerEntry = std::find(partnerReach.begin(), partnerReach.end(), SMovePlot(command.swapPartnerDestination));
     const CvTacticalPlot* partnerDestination = position_->getTactPlotForMove(command.swapPartnerDestination, partnerUnit);
     if (partnerEntry == partnerReach.end() || partnerDestination == 0 ||
         !STacticalStopScope::Allows(partnerStats->iUnitID, command.swapPartnerDestination))
@@ -551,7 +551,7 @@ DecisionStatus VoxTacticalCommandAdapter::BuildSwap(const PolicyCommand& command
     }
     const CvTacticalPlot* actorDestination = position_->getTactPlotForMove(command.destinationPlot, actorUnit);
     const ReachablePlots& actorReach = position_->getReachablePlotsForUnit(*actorStats);
-    const ReachablePlots::const_iterator actorEntry = actorReach.find(command.destinationPlot);
+    const ReachablePlots::const_iterator actorEntry = std::find(actorReach.begin(), actorReach.end(), SMovePlot(command.destinationPlot));
     if (actorEntry == actorReach.end() || !actorDestination || !STacticalStopScope::Allows(actorStats->iUnitID, command.destinationPlot))
     {
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonUnreachableDestination, failure);
@@ -614,7 +614,7 @@ DecisionStatus VoxTacticalCommandAdapter::BuildMeleeAttack(const PolicyCommand& 
     }
     // Score the attack with the moves the unit would have left on arrival.
     const ReachablePlots& reach = position_->getReachablePlotsForUnit(*stats);
-    const ReachablePlots::const_iterator entry = reach.find(command.targetPlot);
+    const ReachablePlots::const_iterator entry = std::find(reach.begin(), reach.end(), SMovePlot(command.targetPlot));
     if (entry == reach.end() || !STacticalStopScope::Allows(stats->iUnitID, command.targetPlot))
     {
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonTargetUnreachable, failure);
