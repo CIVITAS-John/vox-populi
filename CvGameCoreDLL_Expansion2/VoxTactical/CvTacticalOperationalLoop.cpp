@@ -4760,6 +4760,7 @@ bool CvTacticalOperationalLoop::HasExpectedFightDamage(CvTacticalAI& kTactical, 
 	}
 	const PlayerTypes ePlayer = kPlayer.GetID();
 	const int iVisibleInterceptors = CountVisibleAirInterceptors(ePlayer, kPlot, air);
+	// Without a sweep, every strike still meets the interceptor that already stopped it.
 	if (iVisibleInterceptors == 0 || air.vSweepers.empty())
 		return false;
 	std::sort(air.vDamage.begin(), air.vDamage.end(), PrOperationalUnitID());

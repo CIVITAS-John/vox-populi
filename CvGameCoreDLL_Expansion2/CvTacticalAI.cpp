@@ -9273,6 +9273,17 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	CvCity* pEnemyCity = NULL;
 	CvUnit* pEnemyUnit = NULL;
 
+	// a ranged attacker that has not moved also damages every enemy on the target's tile, a city's garrison
+	// included. The unit forecast adds this from the live unit, so it misses an earlier move or attack in the plan.
+	const int iForecastTileDamage = bAir || !bRanged || pUnit->hasMoved() || pUnit->plot() != pUnitPlot ? 0 : pUnit->GetTileDamageIfNotMoved();
+	int iTileDamage = iForecastTileDamage;
+	if (iTileDamage > 0)
+	{
+		const STacticalAssignment* pLatest = assumedPosition.getLatestAssignment(pUnit->GetID());
+		if (pLatest && pLatest->eAssignmentType != A_INITIAL)
+			iTileDamage = 0;
+	}
+
 	bool bScoreReduction = false;
 
 	//AL_NONE, AL_LOW, AL_MEDIUM, AL_HIGH, AL_BRAVEHEART
@@ -9442,6 +9453,9 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		if (bAir)
 			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage, &result->bUnsafeInterception);
 
+		// Vox Deorum: keep only the hit here. The tile damage is added below for every unit on the tile.
+		iUnitDamageDealt = max(0, iUnitDamageDealt - iForecastTileDamage);
+
 		if (!supportOnly || result->escape)
 			iBonusScore += pUnit->EstimatePlagueDamage(pEnemyUnit);
 
@@ -9477,14 +9491,29 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	// only shoots a unit that can defend. A phantom hit would take a living enemy off the board.
 	const bool bShot = !bAir && (bRanged || (pUnit->isRangedSupportFire() && !pEnemyCity && pEnemyUnit && pEnemyUnit->IsCanDefend()));
 	int iSplashDamage = supportOnly || !bShot ? 0 : pUnit->getSplashDamage();
-	if (iSplashDamage > 0)
+	if (iSplashDamage > 0 || iTileDamage > 0)
 	{
 		// The landed hit stops at the HP the target has left, and a city keeps 1
 		const int iTargetID = pEnemyUnit ? pEnemyUnit->GetID() : -1;
-		iSplashDamage = min(iSplashDamage, max(0, pEnemyCity ? iPrevCityHitPoints - 1 : prevUnitHitPoints.GetValue(iTargetID)));
+		int iLandedHit = max(0, pEnemyCity ? iPrevCityHitPoints - 1 : prevUnitHitPoints.GetValue(iTargetID));
 		// The damage of a melee attack includes the blow, so only a ranged attack's damage limits the splash
 		if (bRanged)
-			iSplashDamage = min(iSplashDamage, pEnemyCity ? iCityDamageDealt : unitDamageDealt.GetValue(iTargetID));
+			iLandedHit = min(iLandedHit, pEnemyCity ? iCityDamageDealt : unitDamageDealt.GetValue(iTargetID));
+		iSplashDamage = min(iSplashDamage, iLandedHit);
+		iTileDamage = min(iTileDamage, iLandedHit);
+	}
+	if (iTileDamage > 0)
+	{
+		CvUnit* apTileUnits[2] = { tactPlot->getEnemyUnit(), tactPlot->getStackedEnemyUnit() };
+		for (int i = 0; i < 2; i++)
+		{
+			CvUnit* pTileUnit = apTileUnits[i];
+			if (!pTileUnit)
+				continue;
+
+			prevUnitHitPoints.SetValue(pTileUnit->GetID(), pTileUnit->GetCurrHitPoints() - assumedPosition.GetUnitDamage(pTileUnit->GetID()));
+			unitDamageDealt.ChangeValue(pTileUnit->GetID(), iTileDamage);
+		}
 	}
 	if (iSplashDamage > 0)
 	{
@@ -9499,16 +9528,20 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 			if (!adjacentTactPlot)
 				continue;
 
-			CvUnit* pAdjacentUnit = adjacentTactPlot->getEnemyUnit();
-			if (!pAdjacentUnit)
+			// Vox Deorum: splash hits every enemy on the tile
+			CvUnit* apAdjacentUnits[2] = { adjacentTactPlot->getEnemyUnit(), adjacentTactPlot->getStackedEnemyUnit() };
+			if (!apAdjacentUnits[0] || !pUnit->canEverRangeStrikeAt(pAdjacentPlot->getX(), pAdjacentPlot->getY(), pUnitPlot, false))
 				continue;
 
-			if (pAdjacentPlot->isFortification(pAdjacentUnit->getTeam()) ||
-				!pUnit->canEverRangeStrikeAt(pAdjacentPlot->getX(), pAdjacentPlot->getY(), pUnitPlot, false))
-				continue;
+			for (int j = 0; j < 2; j++)
+			{
+				CvUnit* pAdjacentUnit = apAdjacentUnits[j];
+				if (!pAdjacentUnit || pAdjacentPlot->isFortification(pAdjacentUnit->getTeam()))
+					continue;
 
-			prevUnitHitPoints.SetValue(pAdjacentUnit->GetID(), pAdjacentUnit->GetCurrHitPoints() - assumedPosition.GetUnitDamage(pAdjacentUnit->GetID()));
-			unitDamageDealt.ChangeValue(pAdjacentUnit->GetID(), iSplashDamage);
+				prevUnitHitPoints.SetValue(pAdjacentUnit->GetID(), pAdjacentUnit->GetCurrHitPoints() - assumedPosition.GetUnitDamage(pAdjacentUnit->GetID()));
+				unitDamageDealt.ChangeValue(pAdjacentUnit->GetID(), iSplashDamage);
+			}
 		}
 	}
 
@@ -9959,19 +9992,23 @@ static int HealAdjacentUnits(SUnitIDValueContainer& unitHealing, int& iDamageDel
 	return iHealing;
 }
 
+// Vox Deorum: area damage hits every enemy combat unit on the plot, each up to its remaining HP
 static int DamageUnitInPlot(SUnitIDValueContainer& unitDamage, int& iDamageDelta, const CvPlot* pPlot, const CvTacticalPlot* tactPlot, int iDamageAmount, const CvTacticalPosition& assumedPosition)
 {
-	CvUnit* pUnit = tactPlot->getEnemyUnit();
-	if (!pUnit)
-		return 0;
+	CvUnit* apUnits[2] = { tactPlot->getEnemyUnit(), tactPlot->getStackedEnemyUnit() };
+	int iDamage = 0;
+	for (int i = 0; i < 2; i++)
+	{
+		CvUnit* pUnit = apUnits[i];
+		if (!pUnit || pPlot->isFortification(pUnit->getTeam()))
+			continue;
 
-	if (pPlot->isFortification(pUnit->getTeam()))
-		return 0;
-
-	int iActualDamageAmount = min(iDamageAmount, pUnit->GetCurrHitPoints() - assumedPosition.GetUnitDamage(pUnit->GetID()));
-	unitDamage.ChangeValue(pUnit->GetID(), iActualDamageAmount);
-	iDamageDelta += iActualDamageAmount;
-	return iDamageDelta;
+		int iActualDamageAmount = min(iDamageAmount, pUnit->GetCurrHitPoints() - assumedPosition.GetUnitDamage(pUnit->GetID()));
+		unitDamage.ChangeValue(pUnit->GetID(), iActualDamageAmount);
+		iDamage += iActualDamageAmount;
+	}
+	iDamageDelta += iDamage;
+	return iDamage;
 }
 
 static int DamageAdjacentUnits(SUnitIDValueContainer& unitDamage, int& iDamageDelta, const CvPlot* pPlot, int iDamageAmount, const CvTacticalPosition& assumedPosition)
@@ -13632,8 +13669,9 @@ pair<int,int> CvTacticalPosition::doVisibilityUpdate(const STacticalAssignment& 
 
 // Take the enemies this row's splash, area damage or support fire killed off the board, around its target
 // and, with bIncludeTarget, on it. They no longer block a move or serve as targets, and each counts once. The direct
-// target of a kill row is the caller's. Reads the live plots and the moved defenders, as an advance has cleared the
-// target already. Returns whether there were any; call refreshVolatilePlotProperties then.
+// target of a kill row is the caller's, and so is freeing the target tile of an escape row. Reads the live plots and the
+// moved defenders, as an advance has cleared the target already. Returns whether there were any; call
+// refreshVolatilePlotProperties then.
 bool CvTacticalPosition::removeCasualties(const STacticalAssignment& row, bool bIncludeTarget)
 {
 	// An uncertain strike cannot kill
@@ -13673,6 +13711,9 @@ bool CvTacticalPosition::removeCasualties(const STacticalAssignment& row, bool b
 			const int iLeft = unit->GetCurrHitPoints() - GetUnitDamage(unit->GetID());
 			if (iHit <= 0 || iLeft > 0 || iLeft + iHit <= 0)
 				continue;
+			// Vox Deorum: a kill row has already taken its direct target off the tile and counted it
+			if (pPlot == center && !row.escape && getTactPlot(plotIndex)->getEnemyUnit() != unit && getTactPlot(plotIndex)->getStackedEnemyUnit() != unit)
+				continue;
 			if (MOD_VOX_TACTICAL_AIR_SEARCH && unit->getDomainType() == DOMAIN_SEA)
 				markAircraftBasesLost(NULL, unit);
 			getTactPlotMutable(plotIndex)->removeEnemyUnit(unit);
@@ -13680,8 +13721,8 @@ bool CvTacticalPosition::removeCasualties(const STacticalAssignment& row, bool b
 			bCleared = true;
 		}
 		bAny |= bCleared;
-		// The row's target is the caller's to free
-		if (bCleared && pPlot != center && !getTactPlot(plotIndex)->isEnemyCity() && !getTactPlot(plotIndex)->getEnemyUnit())
+		// The target of an escape row is the caller's to free
+		if (bCleared && (pPlot != center || !row.escape) && !getTactPlot(plotIndex)->isEnemyCity() && !getTactPlot(plotIndex)->getEnemyUnit())
 		{
 			freedPlots.write().push_back(plotIndex);
 			PlotIndexContainer& enemies = enemyPlots.write();
@@ -14060,7 +14101,9 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 	}
 
 	//splash and area damage can kill enemies around the target. applyEscape has done this for its rows.
-	const bool bCasualties = !newAssignment.escape && removeCasualties(newAssignment, false);
+	// Vox Deorum: a shot can also kill enemies sharing the target's tile
+	const bool bShot = newAssignment.eAssignmentType == A_RANGEATTACK || newAssignment.eAssignmentType == A_RANGEKILL;
+	const bool bCasualties = !newAssignment.escape && removeCasualties(newAssignment, bShot);
 
 	//a later kill takes a moved defender off the board
 	if (hasEscape())
