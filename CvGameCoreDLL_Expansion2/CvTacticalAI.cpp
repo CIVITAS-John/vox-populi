@@ -307,6 +307,7 @@ void CvTacticalAI::RecruitUnits()
 	int iLoop = 0;
 	m_CurrentTurnUnits.clear();
 	m_DeferredGarrisons.clear();
+	m_UpgradedUnits.clear();
 
 	// Loop through our units
 	for(CvUnit* pLoopUnit = m_pPlayer->firstUnit(&iLoop); pLoopUnit; pLoopUnit = m_pPlayer->nextUnit(&iLoop))
@@ -5901,9 +5902,20 @@ void CvTacticalAI::UnitProcessed(int iID)
 		{
 			CvUnit* pNewUnit = pUnit->DoUpgrade();
 			if (pNewUnit)
+			{
 				pNewUnit->SetTurnProcessed(true);
+				m_UpgradedUnits[iID] = pNewUnit->GetID();
+			}
 		}
 	}
+}
+
+// Vox Deorum: follows a unit through the upgrades UnitProcessed made this turn, since each one gives it a new ID
+int CvTacticalAI::GetUpgradedUnitID(int iID) const
+{
+	for (std::map<int, int>::const_iterator it = m_UpgradedUnits.find(iID); it != m_UpgradedUnits.end(); it = m_UpgradedUnits.find(iID))
+		iID = it->second;
+	return iID;
 }
 
 /// Is this civilian target of high priority?

@@ -5311,7 +5311,8 @@ SOperationalReinforceReach CvTacticalOperationalLoop::ReinforceReach(CvTacticalA
 }
 
 // Compares each unit's state with its starting plot and fills the command's moved list. A unit counts as
-// moved when it is gone, is dying, has no plot, or left the plot it started on.
+// moved when it is gone, is dying, has no plot, or left the plot it started on. An upgrade replaces the unit under a new
+// ID, so the replacement's plot is the one compared; the list keeps the admitted ID.
 static void RecordMovedUnits(const CvPlayer& kPlayer, const vector<int>& vUnitIDs, const map<int, int>& startPlots,
 	SOperationalCommandRecord& record)
 {
@@ -5319,7 +5320,7 @@ static void RecordMovedUnits(const CvPlayer& kPlayer, const vector<int>& vUnitID
 	for (size_t i = 0; i < vUnitIDs.size(); i++)
 	{
 		const int iUnitID = vUnitIDs[i];
-		const CvUnit* pUnit = kPlayer.getUnit(iUnitID);
+		const CvUnit* pUnit = kPlayer.getUnit(kPlayer.GetTacticalAI()->GetUpgradedUnitID(iUnitID));
 		map<int, int>::const_iterator start = startPlots.find(iUnitID);
 		if (!pUnit || pUnit->isDelayedDeath() || !pUnit->plot() ||
 			(start != startPlots.end() && pUnit->plot()->GetPlotIndex() != start->second))

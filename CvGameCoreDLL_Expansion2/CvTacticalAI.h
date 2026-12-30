@@ -405,6 +405,8 @@ public:
 	void AddCurrentTurnUnit(CvUnit* pUnit);
 
 	void UnitProcessed(int iID);
+	// Vox Deorum: the ID the unit has now: its replacement's when UnitProcessed upgraded it this turn, otherwise iID itself
+	int GetUpgradedUnitID(int iID) const;
 	// Records that a finished plan told a deferred garrison to hold, so it gets no opportunity attack later
 	void MarkDeferredGarrisonHeld(int iID);
 private:
@@ -541,6 +543,8 @@ private:
 	std::list<int> m_CurrentTurnUnits;
 	// Garrisons PlotGarrisonMoves left to the zone searches this turn, and whether a finished plan told them to hold
 	std::map<int, bool> m_DeferredGarrisons;
+	// Vox Deorum: units UnitProcessed upgraded this turn, from the old unit's ID to its replacement's
+	std::map<int, int> m_UpgradedUnits;
 	std::vector<CvTacticalUnit> m_CurrentAirSweepUnits;
 	CTacticalUnitArray m_CurrentMoveUnits;
 	std::vector<CvTacticalCity> m_CurrentMoveCities;
@@ -2398,10 +2402,12 @@ struct STradeStepRoute
 	int iTradeUnitID; //the owner's trade unit on the route
 	vector<int> vCutPlots; //the plot index of each city whose capture cancels the route: its origin and destination, and for a sea route every city on its path
 	vector<int> vStepPlots; //the plot index of each step the route's trade unit takes, in step order
+	int iCurrentPlot; //the plot index where the trade unit stands until that movement
 };
 
 // The next steps of every route no corporation protects, filled by TacticalAIHelpers::UpdateTradeSteps. Each
-// plot maps to (route slot, step slot) pairs, with only the first step of a route that lands on the plot. The steps do not
+// plot maps to (route slot, step slot) pairs, with only the first step of a route that lands on the plot. The trade unit's
+// current plot has step slot -1. The steps do not
 // depend on the searching player, so they are rebuilt only when the trade connections change (vSignature).
 struct STradeSteps
 {

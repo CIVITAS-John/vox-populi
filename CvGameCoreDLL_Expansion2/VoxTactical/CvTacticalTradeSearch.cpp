@@ -28,10 +28,11 @@ STradeSteps gTradeSteps;
 vector<int> gSearchTradeRoutes;
 int gTradeScoreWeight = 1000;
 // Vox Deorum: the IDs, sorted, of other players' units whose death can change this search's trade score: those that can move
-// onto a step of our routes, and those standing on a step of an enemy route
+// onto a step of our routes or plunder a trade unit of ours where it stands, and those standing on a step of an enemy route
 vector<int> gTradeScoreUnits;
 // Vox Deorum: for each next step of our routes in this search, the known enemy units that can move onto it
-// (CvDangerPlots::GetPossibleCapturers) and would plunder there (CanPlunderTradeStep), read once at the root
+// (CvDangerPlots::GetPossibleCapturers) and would plunder there (CanPlunderTradeStep), and for each current plot of our trade
+// units those that can plunder there at once (CanPlunderWhereItStands), read once at the root. The key is GetTradeThreatKey's.
 tr1::unordered_map<int, vector<const CvUnit*> > gTradeStepThreats;
 
 // Vox Deorum: whether the unit would be invisible to the team on the plot. CvUnit::isInvisible judges the unit's current plot;
@@ -52,12 +53,17 @@ static bool IsPlunderForbiddenAt(const CvPlot* pPlot)
 	return MOD_GLOBAL_NO_OCEAN_PLUNDERING && pPlot->isWater() && !pPlot->isShallowWater();
 }
 
-// Vox Deorum: whether the unit, ending its turn on the plot, plunders a trade route of the given team when the route's trade unit
-// steps there. CvGameTrade::StepUnit plunders through getVisibleEnemyDefender and canPlunderTradeRoute; the latter also needs the
-// trade unit on the plot already, so only its rules for the plunderer apply here.
-bool CanPlunderTradeStep(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam)
+// Vox Deorum: the key of a plot's threats in gTradeStepThreats. One route's current plot can be another route's step, and each
+// has its own threats.
+static int GetTradeThreatKey(int iPlotIndex, bool bCurrentPlot)
 {
-	if (!pUnit->IsCombatUnit() || !pUnit->IsCanDefend() || IsInvisibleAtPlot(pUnit, pPlot, eRouteTeam))
+	return iPlotIndex * 2 + (bCurrentPlot ? 1 : 0);
+}
+
+// Vox Deorum: the rules canPlunderTradeRoute sets for the plunderer, judged on the given plot
+static bool MeetsPlunderRules(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam)
+{
+	if (!pUnit->IsCombatUnit())
 		return false;
 
 	bool bEmbarked = (pPlot == pUnit->plot()) ? pUnit->isEmbarked() : pPlot->needsEmbarkation(pUnit);
@@ -68,6 +74,31 @@ bool CanPlunderTradeStep(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRo
 		return false;
 
 	return GET_TEAM(pUnit->getTeam()).isAtWar(eRouteTeam);
+}
+
+// Vox Deorum: whether the unit, ending its turn on the plot, plunders a trade route of the given team when the route's trade unit
+// steps there. CvGameTrade::StepUnit plunders through getVisibleEnemyDefender and canPlunderTradeRoute; the latter also needs the
+// trade unit on the plot already, so only its rules for the plunderer apply here.
+bool CanPlunderTradeStep(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam)
+{
+	return pUnit->IsCanDefend() && !IsInvisibleAtPlot(pUnit, pPlot, eRouteTeam) && MeetsPlunderRules(pUnit, pPlot, eRouteTeam);
+}
+
+// Vox Deorum: whether the unit can plunder a route of the given team in its next turn on the plot where the route's trade unit
+// stands. That is a mission (CvUnit::plunderTradeRoute), so the unit must arrive with movement left, and it needs no one to see
+// it. The movement left is that of the pathfinder's cheapest path, which can miss a longer one that saves movement. The check
+// ignores our zones of control, since the plan can move the units that cause them, but the danger map that supplies the
+// candidates applies some with COMBATAI_TWO_PASS_DANGER on.
+static bool CanPlunderWhereItStands(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam)
+{
+	if (!MeetsPlunderRules(pUnit, pPlot, eRouteTeam))
+		return false;
+
+	const int iFlags = CvUnit::MOVEFLAG_IGNORE_STACKING_SELF | CvUnit::MOVEFLAG_IGNORE_STACKING_NEUTRAL | CvUnit::MOVEFLAG_IGNORE_ENEMIES |
+		CvUnit::MOVEFLAG_IGNORE_DANGER | CvUnit::MOVEFLAG_IGNORE_ZOC;
+	ReachablePlots reachablePlots = TacticalAIHelpers::GetAllPlotsInReachThisTurn(pUnit, pUnit->plot(), iFlags, 0, pUnit->maxMoves());
+	ReachablePlots::const_iterator itPlot = reachablePlots.find(pPlot->GetPlotIndex());
+	return itPlot != reachablePlots.end() && itPlot->iMovesLeft > 0;
 }
 
 // Vox Deorum: whether trade movement can meet the unit on the plot as the route's defender (CvPlot::getVisibleEnemyDefender):
@@ -136,11 +167,12 @@ static const CvUnit* GetTradeStepTaker(int iPlotIndex, TeamTypes eRouteTeam, con
 }
 
 // Vox Deorum: whether a known enemy combat unit, melee or ranged, could end its turn on the plot of our route's step and plunder
-// it there, and the position does not kill it. The units that can move onto each step come from the danger map at the root
+// it there, or with bCurrentPlot plunder our trade unit where it stands, and the position does not kill it. The units that can
+// move onto each plot come from the danger map at the root
 // (gTradeStepThreats, see TacticalAIHelpers::SetSearchTradeRoutes).
-static bool IsTradeStepThreatened(const CvPlot* pPlot, const CvTacticalPosition& assumedPosition)
+static bool IsTradeStepThreatened(const CvPlot* pPlot, bool bCurrentPlot, const CvTacticalPosition& assumedPosition)
 {
-	tr1::unordered_map<int, vector<const CvUnit*> >::const_iterator itThreats = gTradeStepThreats.find(pPlot->GetPlotIndex());
+	tr1::unordered_map<int, vector<const CvUnit*> >::const_iterator itThreats = gTradeStepThreats.find(GetTradeThreatKey(pPlot->GetPlotIndex(), bCurrentPlot));
 	if (itThreats == gTradeStepThreats.end())
 		return false;
 	const vector<const CvUnit*>& vThreats = itThreats->second;
@@ -179,15 +211,15 @@ static int GetTradeHealthPermille(const CvUnit* pUnit, const CvTacticalPosition&
 // move onto the plot (IsTradeStepThreatened) and plunder is allowed there. Moves that would capture a city are left out
 // (SetSearchTradeRoutes), since the capture ends the route anyway, so a city step is endangered only by units that can enter
 // it without a fight.
-static bool IsOwnTradeStepEndangered(const CvPlot* pPlot, const CvTacticalPosition& assumedPosition)
+static bool IsOwnTradeStepEndangered(const CvPlot* pPlot, bool bCurrentPlot, const CvTacticalPosition& assumedPosition)
 {
-	return !IsPlunderForbiddenAt(pPlot) && IsTradeStepThreatened(pPlot, assumedPosition);
+	return !IsPlunderForbiddenAt(pPlot) && IsTradeStepThreatened(pPlot, bCurrentPlot, assumedPosition);
 }
 
 // Vox Deorum: whether the unit holds the step against the threats there: a combat unit that is not embarked on the plot, which
 // every threat the position leaves alive sees there. A threat that cannot see it may share its plot
 // (CvUnit::canCoexistWithEnemyUnit) and plunder the route anyway, and an embarked unit cannot defend.
-static bool IsTradeStepGuard(const CvUnit* pGuard, const CvPlot* pPlot, const CvTacticalPosition& assumedPosition)
+static bool IsTradeStepGuard(const CvUnit* pGuard, const CvPlot* pPlot, bool bCurrentPlot, const CvTacticalPosition& assumedPosition)
 {
 	if (!pGuard->IsCombatUnit() || pGuard->getDomainType() == DOMAIN_AIR)
 		return false;
@@ -195,7 +227,7 @@ static bool IsTradeStepGuard(const CvUnit* pGuard, const CvPlot* pPlot, const Cv
 	if (bEmbarked)
 		return false;
 
-	tr1::unordered_map<int, vector<const CvUnit*> >::const_iterator itThreats = gTradeStepThreats.find(pPlot->GetPlotIndex());
+	tr1::unordered_map<int, vector<const CvUnit*> >::const_iterator itThreats = gTradeStepThreats.find(GetTradeThreatKey(pPlot->GetPlotIndex(), bCurrentPlot));
 	if (itThreats == gTradeStepThreats.end())
 		return true;
 	const vector<const CvUnit*>& vThreats = itThreats->second;
@@ -208,7 +240,7 @@ static bool IsTradeStepGuard(const CvUnit* pGuard, const CvPlot* pPlot, const Cv
 
 // Vox Deorum: how well our units hold a step against an enemy that would end its turn there, in thousandths: the health share
 // (GetTradeHealthPermille) of our healthiest unit on the plot that holds it (IsTradeStepGuard), or 0 without one. Units of the search stand where the position puts them; our other units stay where they are.
-static int GetTradeStepGuardPermille(int iPlotIndex, const CvTacticalPosition& assumedPosition)
+static int GetTradeStepGuardPermille(int iPlotIndex, bool bCurrentPlot, const CvTacticalPosition& assumedPosition)
 {
 	const CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(iPlotIndex);
 	PlayerTypes ePlayer = assumedPosition.getPlayer();
@@ -221,7 +253,7 @@ static int GetTradeStepGuardPermille(int iPlotIndex, const CvTacticalPosition& a
 		if (vUnits[i].iPlotIndex != iPlotIndex)
 			continue;
 		const CvUnit* pUnit = kPlayer.getUnit(vUnits[i].iUnitID);
-		if (pUnit && vUnits[i].eMoveType != MS_AIR && IsTradeStepGuard(pUnit, pPlot, assumedPosition))
+		if (pUnit && vUnits[i].eMoveType != MS_AIR && IsTradeStepGuard(pUnit, pPlot, bCurrentPlot, assumedPosition))
 			iBest = max(iBest, GetTradeHealthPermille(pUnit, assumedPosition));
 	}
 
@@ -229,7 +261,7 @@ static int GetTradeStepGuardPermille(int iPlotIndex, const CvTacticalPosition& a
 	{
 		const CvUnit* pOtherUnit = pPlot->getUnitByIndex(i);
 		if (pOtherUnit && pOtherUnit->getOwner() == ePlayer && !assumedPosition.GetUnitStats(pOtherUnit->GetID()) &&
-			!IsListedOnTactPlot(assumedPosition, iPlotIndex, pOtherUnit->GetID()) && IsTradeStepGuard(pOtherUnit, pPlot, assumedPosition))
+			!IsListedOnTactPlot(assumedPosition, iPlotIndex, pOtherUnit->GetID()) && IsTradeStepGuard(pOtherUnit, pPlot, bCurrentPlot, assumedPosition))
 			iBest = max(iBest, GetTradeHealthPermille(pOtherUnit, assumedPosition));
 	}
 	return iBest;
@@ -237,7 +269,8 @@ static int GetTradeStepGuardPermille(int iPlotIndex, const CvTacticalPosition& a
 
 // Vox Deorum: one route's trade score for a position, before the gold flavor weight (see CvTacticalPosition::computeTradeScore).
 // A route the position cuts by a capture scores nothing.
-// - Our own route: an enemy that ends its turn on any endangered step plunders it, so the route is as safe as its least held
+// - Our own route: an enemy that ends its turn on any endangered step plunders it. The trade unit's current plot counts as a step
+//   too, with its own threats: the trade unit stands there until our next turn. The route is as safe as its least held
 //   endangered step (GetTradeStepGuardPermille). It scores minus the guard bonus when that step is not held at all, and nothing
 //   when every endangered step is held at full health or none is endangered, for example after the threat is killed. A step
 //   outside the search keeps its root state in every plan, so a route that an unheld step there dooms stays doomed, and the
@@ -252,9 +285,13 @@ static int GetTradeRouteScore(const STradeStepRoute& route, const CvTacticalPosi
 	if (route.eOwner == assumedPosition.getPlayer())
 	{
 		int iHeld = 1000;
-		for (size_t i = 0; i < route.vStepPlots.size() && iHeld > 0; i++)
-			if (IsOwnTradeStepEndangered(GC.getMap().plotByIndexUnchecked(route.vStepPlots[i]), assumedPosition))
-				iHeld = min(iHeld, GetTradeStepGuardPermille(route.vStepPlots[i], assumedPosition));
+		//slot -1 is the trade unit's current plot
+		for (int i = -1; i < (int)route.vStepPlots.size() && iHeld > 0; i++)
+		{
+			const int iPlotIndex = i < 0 ? route.iCurrentPlot : route.vStepPlots[i];
+			if (IsOwnTradeStepEndangered(GC.getMap().plotByIndexUnchecked(iPlotIndex), i < 0, assumedPosition))
+				iHeld = min(iHeld, GetTradeStepGuardPermille(iPlotIndex, i < 0, assumedPosition));
+		}
 		return -(TACTICAL_TRADE_GUARD_BONUS * (1000 - iHeld)) / 1000;
 	}
 
@@ -270,7 +307,7 @@ static int GetTradeRouteScore(const STradeStepRoute& route, const CvTacticalPosi
 // Vox Deorum: the trade score one unit earns alone on the plot, for ordering its moves; plans keep the position's trade score
 // (CvTacticalPosition::computeTradeScore). It counts the intercept bonus for each route of the search whose trade unit steps here
 // and that this unit takes, unless a unit takes it on an earlier step, and the guard bonus once when the plot is an endangered
-// step of our own route that this unit would hold (IsTradeStepGuard), all scaled by the unit's health. It leaves out what the unit takes from others and whether a route's
+// step or current plot of our own route that this unit would hold (IsTradeStepGuard), all scaled by the unit's health. It leaves out what the unit takes from others and whether a route's
 // other endangered steps are held.
 int GetTradeStepScore(const CvUnit* pUnit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition)
 {
@@ -295,7 +332,7 @@ int GetTradeStepScore(const CvUnit* pUnit, const CvTacticalPlot* testPlot, const
 
 		if (route.eOwner == assumedPosition.getPlayer())
 		{
-			if (!bGuard && IsOwnTradeStepEndangered(pTestPlot, assumedPosition) && IsTradeStepGuard(pUnit, pTestPlot, assumedPosition))
+			if (!bGuard && IsOwnTradeStepEndangered(pTestPlot, iStep < 0, assumedPosition) && IsTradeStepGuard(pUnit, pTestPlot, iStep < 0, assumedPosition))
 			{
 				bGuard = true;
 				iScore += TACTICAL_TRADE_GUARD_BONUS;
@@ -303,7 +340,9 @@ int GetTradeStepScore(const CvUnit* pUnit, const CvTacticalPlot* testPlot, const
 			continue;
 		}
 
-		if (!CanPlunderTradeStep(pUnit, pTestPlot, route.eTeam))
+		//an enemy trade unit leaves its current plot before trade movement can meet our unit there. Plundering it where it stands is
+		//PlotPlunderTradeUnitMoves' job.
+		if (iStep < 0 || !CanPlunderTradeStep(pUnit, pTestPlot, route.eTeam))
 			continue;
 		bool bTaken = false;
 		for (int iEarlierStep = 0; iEarlierStep < iStep && !bTaken; iEarlierStep++)
@@ -431,6 +470,7 @@ void TacticalAIHelpers::UpdateTradeSteps()
 		}
 
 		int iLocationIndex = kConnection.m_iTradeUnitLocationIndex;
+		route.iCurrentPlot = GC.getMap().plotNum(kConnection.m_aPlotList[iLocationIndex].m_iX, kConnection.m_aPlotList[iLocationIndex].m_iY);
 		bool bMovingForward = kConnection.m_bTradeUnitMovingForward;
 		int iCircuitsCompleted = kConnection.m_iCircuitsCompleted;
 		int iMoves = kConnection.GetMovementSpeed();
@@ -444,12 +484,12 @@ void TacticalAIHelpers::UpdateTradeSteps()
 				break;
 			route.vStepPlots.push_back(pStepPlot->GetPlotIndex());
 		}
-		if (route.vStepPlots.empty())
-			continue;
 
+		//a route that ended early has no steps, but its trade unit can still be plundered where it stands
 		int iRouteSlot = (int)gTradeSteps.vRoutes.size();
 		gTradeSteps.vRoutes.push_back(STradeStepRoute());
 		std::swap(gTradeSteps.vRoutes.back(), route);
+		gTradeSteps.stepsByPlot[gTradeSteps.vRoutes.back().iCurrentPlot].push_back(make_pair(iRouteSlot, -1));
 		const vector<int>& vStepPlots = gTradeSteps.vRoutes.back().vStepPlots;
 		for (size_t iStep = 0; iStep < vStepPlots.size(); iStep++)
 		{
@@ -462,8 +502,8 @@ void TacticalAIHelpers::UpdateTradeSteps()
 }
 
 // Vox Deorum: sets the routes the search's trade score covers (gSearchTradeRoutes): our own routes, and the routes of teams at
-// war with ours whose trade unit we see, that have a next step on one of the root's tactical plots, the enemy units that can move
-// onto our steps (gTradeStepThreats), and the other players' units whose death can change the score (gTradeScoreUnits). The
+// war with ours whose trade unit we see, that have a next step on one of the root's tactical plots (for our own, the trade unit's
+// current plot counts too), the enemy units that can plunder our routes (gTradeStepThreats), and the other players' units whose death can change the score (gTradeScoreUnits). The
 // danger map must be current. With any route, it also sets the
 // weight the player's FLAVOR_GOLD gives the trade score (gTradeScoreWeight): half at 0, neutral at 50, double at 100. Then it
 // sets the root's trade score.
@@ -483,6 +523,11 @@ void TacticalAIHelpers::SetSearchTradeRoutes(CvTacticalPosition* pRoot, PlayerTy
 			if (!pTradeUnit || !pTradeUnit->plot() || !pTradeUnit->plot()->isVisible(eTeam) || pTradeUnit->isInvisible(eTeam, false))
 				continue;
 		}
+		if (route.eOwner == ePlayer && pRoot->getTactPlot(route.iCurrentPlot))
+		{
+			gSearchTradeRoutes.push_back((int)iRoute);
+			continue;
+		}
 		for (size_t iStep = 0; iStep < route.vStepPlots.size(); iStep++)
 		{
 			if (pRoot->getTactPlot(route.vStepPlots[iStep]))
@@ -500,19 +545,22 @@ void TacticalAIHelpers::SetSearchTradeRoutes(CvTacticalPosition* pRoot, PlayerTy
 	for (size_t i = 0; i < gSearchTradeRoutes.size(); i++)
 	{
 		const STradeStepRoute& route = gTradeSteps.vRoutes[gSearchTradeRoutes[i]];
-		for (size_t iStep = 0; iStep < route.vStepPlots.size(); iStep++)
+		//slot -1 is the current plot, which only our own routes need
+		for (int iStep = route.eOwner == ePlayer ? -1 : 0; iStep < (int)route.vStepPlots.size(); iStep++)
 		{
-			const CvPlot* pStepPlot = GC.getMap().plotByIndexUnchecked(route.vStepPlots[iStep]);
+			const bool bCurrentPlot = iStep < 0;
+			const CvPlot* pStepPlot = GC.getMap().plotByIndexUnchecked(bCurrentPlot ? route.iCurrentPlot : route.vStepPlots[iStep]);
 			if (route.eOwner == ePlayer)
 			{
-				if (!pDangerPlots || gTradeStepThreats.count(pStepPlot->GetPlotIndex()))
+				const int iThreatKey = GetTradeThreatKey(pStepPlot->GetPlotIndex(), bCurrentPlot);
+				if (!pDangerPlots || gTradeStepThreats.count(iThreatKey))
 					continue;
-				vector<const CvUnit*>& vThreats = gTradeStepThreats[pStepPlot->GetPlotIndex()];
+				vector<const CvUnit*>& vThreats = gTradeStepThreats[iThreatKey];
 				vector<CvUnit*> vMovers = pDangerPlots->GetPossibleCapturers(*pStepPlot);
 				for (size_t j = 0; j < vMovers.size(); j++)
 				{
 					//entering a city the unit is at war with captures it, which ends the route anyway
-					if (pStepPlot->isEnemyCity(*vMovers[j]) || !CanPlunderTradeStep(vMovers[j], pStepPlot, eTeam))
+					if (pStepPlot->isEnemyCity(*vMovers[j]) || !(bCurrentPlot ? CanPlunderWhereItStands(vMovers[j], pStepPlot, eTeam) : CanPlunderTradeStep(vMovers[j], pStepPlot, eTeam)))
 						continue;
 					vThreats.push_back(vMovers[j]);
 					gTradeScoreUnits.push_back(vMovers[j]->GetID());

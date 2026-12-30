@@ -976,7 +976,7 @@ struct SOperationalCommandRecord
 	vector<pair<int, bool> > vEndangered;  // endangered recruits by unit ID, and whether the search placed them
 	vector<int> vSelected;      // Reinforce: the checked selection; Withdraw: the admitted recruits, by unit ID
 	bool bMoved;                // Reinforce or Withdraw: an admitted unit changed plot or died
-	vector<int> vMoved;         // Admitted Reinforce or Withdraw units whose plot changed or who died
+	vector<int> vMoved;         // Admitted Reinforce or Withdraw units whose plot changed or who died; an upgrade in place is neither
 	vector<int> vRetiredReinforce;  // battlefields whose Reinforce this command retired
 	vector<int> vRetiredWithdraw;  // battlefields whose Withdraw this command retired
 	// The removable exposure and the strength share a Withdraw ran at, after its check; 0 for other commands.
