@@ -16,9 +16,7 @@ extern CvTactPosStorage gTactPosStorage;
 extern CvTactAssignmentStorage gAssignmentStorage;
 extern vector<OptionWithScore<STacticalAssignment*> > gPossibleMoves;
 
-// the state the operational loop's copies of the search setup reset or read: the support pool, the reach and attack
-// caches, the flooded distances to the search target, the safe plot counts, open-plot danger, the units the search could
-// not use, the RISK thresholds and the player the pools were last sized for
+// Search state the operational loop resets or reads.
 extern CvSupportPosStorage gSupportPosStorage;
 extern TCachedMovePlots gReachablePlotsLookup;
 extern TCachedMovePlots gSupportReachLookup;
@@ -26,7 +24,6 @@ extern TCachedRangeAttackPlots gRangeAttackPlotsLookup;
 extern TCachedDistanceToTargetPlots gDistanceToTargetPlots;
 extern CvPlot* gTargetPlot;
 extern TUnitFlagLookup gSafePlotCount;
-extern tr1::unordered_map<int, int> gOpenPlotDanger;
 extern map<int, int> gBadUnitsCount;
 extern int gDefaultUnitLossThreshold;
 extern int gMinHpForTactsim;

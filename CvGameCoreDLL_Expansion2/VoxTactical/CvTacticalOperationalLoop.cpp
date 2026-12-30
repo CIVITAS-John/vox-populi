@@ -6501,7 +6501,6 @@ void CvTacticalOperationalLoop::GatherSearchPlotZones(const vector<CvUnit*>& vUn
 	gSupportReachLookup.clear();
 	gRangeAttackPlotsLookup.clear();
 	gSafePlotCount.clear();
-	gOpenPlotDanger.clear();
 	TacticalAIHelpers::ResetAirSearchCaches();
 	gBadUnitsCount.clear();
 

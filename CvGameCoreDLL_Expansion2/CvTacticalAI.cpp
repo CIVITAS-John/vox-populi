@@ -149,9 +149,6 @@ int gVoxSkipSweepRankBonus = 0;
 int gDefaultUnitLossThreshold;
 int gMedianUnitXP;
 int gMinHpForTactsim;
-// Unit ID -> lowest danger on a plot outside a city where the unit can end the turn, or -1 without one. Only for
-// land units that can reach one of their own cities, filled once per search at the root position.
-tr1::unordered_map<int, int> gOpenPlotDanger;
 // Enemy ID -> city-threat credit for this search. Empty turns the HOLD_CITY attack bonus off.
 map<int, SCityThreatCredit> gCityThreatCredits;
 PlayerTypes eLastTactSimPlayer = NO_PLAYER;
@@ -10224,8 +10221,6 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 {
 	int iResult = 0;
 	const CvPlot* pTestPlot = testPlot->getPlot();
-	// The danger before cover, for the danger a city spares the unit
-	const int iPlotDanger = iDanger;
 
 	//the danger value reflects any defensive terrain bonuses
 	//but unfortunately danger is not very useful here
@@ -10362,15 +10357,9 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 		if (pUnit->GetRange() <= 1 && testPlot->getNumAdjacentFriendlies(CvTacticalPlot::TD_LAND, -1, pNeighbors) > 0 && testPlot->getNumAdjacentEnemies(CvTacticalPlot::TD_LAND) == 0)
 			iHoldBonus = TACTICAL_COMBAT_CITADEL_BONUS/2;
 
-		// In our own city the bonus also counts what the unit adds to the city's strength,
-		// and the danger the city spares it compared with its safest plot outside a city
+		// Vox Deorum: the danger penalty already accounts for the city protecting the unit.
 		if (bOwnCity)
-		{
 			iHoldBonus += TacticalAIHelpers::GetGarrisonStrengthScore(pUnit, pTestPlot->getPlotCity());
-			tr1::unordered_map<int, int>::const_iterator itOpenDanger = gOpenPlotDanger.find(pUnit->GetID());
-			if (itOpenDanger != gOpenPlotDanger.end() && itOpenDanger->second >= 0)
-				iHoldBonus += max(0, ScaleTurnEndDanger(itOpenDanger->second, iCurrHitPoints) - ScaleTurnEndDanger(iPlotDanger, iCurrHitPoints));
-		}
 		iResult += CvTacticalPosition::scaleByWeight(iHoldWeight, iHoldBonus);
 	}
 
@@ -13442,36 +13431,6 @@ size_t CvTacticalPosition::addChild(CvTacticalPosition* pChild)
 	}
 	return childPositions.size();
 }
-// Records in gOpenPlotDanger, once per search, the lowest danger a land unit can end its turn with outside a city,
-// when it can also reach one of its own cities. The hold bonus credits that city with the danger it spares the unit.
-static void UpdateOpenPlotDanger(const CvUnit* pUnit, const ReachablePlots& reachablePlots, const SUnitIDValueContainer& unitDamageDealt)
-{
-	if (pUnit->getDomainType() != DOMAIN_LAND || gOpenPlotDanger.find(pUnit->GetID()) != gOpenPlotDanger.end())
-		return;
-
-	bool bReachesOwnCity = false;
-	for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end() && !bReachesOwnCity; ++it)
-	{
-		CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
-		bReachesOwnCity = pPlot->isCity() && pPlot->getTeam() == pUnit->getTeam();
-	}
-	if (!bReachesOwnCity)
-		return;
-
-	int iLowestDanger = -1;
-	for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
-	{
-		CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
-		if (pPlot->isCity() || pPlot->needsEmbarkation(pUnit) || !pUnit->canEndTurnAtPlot(pPlot))
-			continue;
-
-		//same clamp as GetUnitDangerForPlot
-		int iDanger = min(GET_PLAYER(pUnit->getOwner()).GetPlotDanger(*pPlot, pUnit, unitDamageDealt, 0), 10 * pUnit->GetMaxHitPoints());
-		if (iLowestDanger < 0 || iDanger < iLowestDanger)
-			iLowestDanger = iDanger;
-	}
-	gOpenPlotDanger[pUnit->GetID()] = iLowestDanger;
-}
 
 void CvTacticalPosition::getPlotsWithChangedVisibility(const STacticalAssignment& assignment, vector<int>& madeVisible) const
 {
@@ -13548,10 +13507,6 @@ void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 		//need to know this if we're doing defensive positioning
 		bool bTargetIsEnemy = pTargetPlot->isEnemyUnit(ePlayer, true, true) || pTargetPlot->isEnemyCity(*pUnit);
 		CvPlayer& kPlayer = GET_PLAYER(ePlayer);
-
-		// The danger outside a city, for the hold bonus
-		if (!parentPosition)
-			UpdateOpenPlotDanger(pUnit, reachablePlots, GetUnitDamageDealt());
 
 		//try to save some memory here
 		ReachablePlots reachablePlotsPruned;
@@ -16316,7 +16271,6 @@ void ResetEngagementState(PlayerTypes ePlayer)
 	gSafePlotTestBound.clear();
 	gBadUnitsCount.clear();
 
-	gOpenPlotDanger.clear();
 	// Rebuilds the trade steps only when a route changed since the last search. The search's own routes are set
 	// once the root is built.
 	TacticalAIHelpers::UpdateTradeSteps();
