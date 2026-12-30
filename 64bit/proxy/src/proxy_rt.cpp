@@ -24,6 +24,7 @@
 #include "proxy_bgsave.h"   // ticket 5641: the background autosave (its uninstall and unload)
 #include "proxy_pack.h"
 #include "proxy_setup_fp.h"  // ticket 5436
+#include "proxy_vd_portal.h"  // Vox Deorum: the menus' way to the portal
 #include "proxy_purity.h"
 #include "proxy_session.h"  // issue 3521 (D119, D124): the masks for the report, the popup helper
 #include "proxy_report.h"   // issue 3521 (D119, D120, D122): the local error report
@@ -3008,6 +3009,7 @@ void Shutdown()
 		// Ticket 0812 (proxy_thread_stop.h, proxy-design 39): the worker threads that serve a running game end here,
 		// before the loader lock, joined on their handles; DllMain's detach then has nothing of theirs left to stop.
 		std::string fp;  // ticket 5436: the walk of the setup fingerprint
+		ProxyVdPortal::Finish();  // Vox Deorum: a click on the menus' portal row
 		ProxySetupFp::StopOrderly(&fp);
 		if (!fp.empty()) Log("shutdown: %s", fp.c_str());
 		const std::string title = ProxyPack::StopTitleKeeperOrderly();

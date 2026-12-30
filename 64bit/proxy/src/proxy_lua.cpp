@@ -32,6 +32,7 @@
 #include "vp64_options.h"  // ticket 5242: [Performance] PlotYieldsOneCrossing
 #include "proxy_live_apply.h"  // ticket 5670: ProxyLiveEntry::LuaSweep
 #include "proxy_name_trim.h"  // ticket 5860
+#include "proxy_vd_portal.h"  // Vox Deorum: the menus' way to the portal
 // Issue 3518: the Lua 5.1 C API is included here, not taken from the DLL's precompiled header. Lua/CvLuaSupport.h
 // included <lua.h>, <lualib.h> and <lauxlib.h> up to Release-5.4.8; on upstream master it no longer does.
 extern "C" {
@@ -2686,6 +2687,7 @@ void ProxyHook_ICvScriptSystemUtility1_RegisterScriptLibraries(Proxy_ICvScriptSy
 			InterlockedExchange(&g_exeUiThread, (LONG)GetCurrentThreadId());
 		ReplaceExeTable(L);
 		AddSetupTable(L);  // ticket 5436
+		ProxyVdPortal::AddTable(L);  // Vox Deorum: the global table VoxDeorumPortal
 	}
 	// Issue 0178: the Lua bridge reads its switches here and learns the main thread (vpproxy.ini ui_bridge=1; nothing
 	// otherwise); it installs later, from FuncThunk, into the in-game context (proxy_ui_bridge.h).
