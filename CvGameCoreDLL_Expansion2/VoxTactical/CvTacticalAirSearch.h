@@ -55,11 +55,14 @@ namespace TacticalAIHelpers
 	vector<pair<int, const CvUnit*> > GetAirSweepPlots(const CvUnit* pUnit, const CvPlot* pBasePlot, const CvTacticalPosition& position);
 	// the chance in 1/10000 that an air strike lands past the interceptors the position has left. It also caps and
 	// weights the attacker's losses; the damage the strike deals is left for the caller to cap and weight.
+	// Given the city or unit that shoots back, iAttackerDamage comes in as its lowest roll. The losses then use its average
+	// roll, and its highest roll also decides whether the strike is unsafe.
 	int GetAirStrikeChanceInPosition(const CvUnit* pAttacker, const CvPlot* pTargetPlot, const CvTacticalPosition& position,
-		int& iAttackerDamage, int iExtraSelfDamage, bool* pbUnsafeInterception = NULL);
-	// the damage an air sweep from the assumed launch plot trades with the interceptor, without randomness
+		int& iAttackerDamage, int iExtraSelfDamage, bool* pbUnsafeAttack = NULL, const CvCity* pCity = NULL, const CvUnit* pDefender = NULL);
+	// the damage an air sweep from the assumed launch plot trades with the interceptor, without randomness, and on request
+	// the most the attacker can take
 	void GetSimulatedAirSweepDamage(const CvUnit* pAttacker, const CvUnit* pInterceptor, const CvPlot* pAttackerPlot, const CvPlot* pTargetPlot,
-		int iAttackerExtraDamage, int iInterceptorExtraDamage, int& iDamageToInterceptor, int& iDamageToAttacker);
+		int iAttackerExtraDamage, int iInterceptorExtraDamage, int& iDamageToInterceptor, int& iDamageToAttacker, int* piMaxDamageToAttacker = NULL);
 	// the chance in 1/10000 that an air strike lands past the given interceptor (or none), capping and weighting the attacker's losses
 	int GetAirStrikeChance(const CvUnit* pAttacker, const CvUnit* pInterceptor, const CvPlot* pTargetPlot, int iInterceptorExtraDamage,
 		int iExtraSelfDamage, int& iAttackerDamage, bool* pbUnsafeInterception = NULL);

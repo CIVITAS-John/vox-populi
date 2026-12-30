@@ -3159,7 +3159,8 @@ int CvUnitCombat::DoDamageMath(int iAttackerStrength100, int iDefenderStrength10
 	{
 		// Vox Deorum: rolls are 0..200; iMaxRandomDamage100 <= INT_MAX / 200 (10,737,418) keeps the product in int.
 		// Vox Deorum: native random damage ranges are far below that bound; 100 preserves native integer division by 2.
-		int iRoll = iMaxRandomDamage100 * operationalExpectedRollPer200 / 200;
+		// Vox Deorum: the random draw above excludes its upper bound, so the highest roll is one below it.
+		int iRoll = min(iMaxRandomDamage100 * operationalExpectedRollPer200 / 200, max(0, iMaxRandomDamage100 - 1));
 		// Vox Deorum: a forecast can supply separate attack and retaliation rolls.
 		if (gVoxDamageRolls)
 			iRoll = gVoxDamageRolls->Next(iAttackerStrength100, iDefenderStrength100, iDefaultDamage100, iMaxRandomDamage100, iModifierPercent, randomSeed.value);

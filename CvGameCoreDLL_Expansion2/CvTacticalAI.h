@@ -596,9 +596,10 @@ public:
 	// An air strike an interceptor may stop. Its damage goes into the position's uncertain record,
 	// so no kill, air or ground, relies on it.
 	bool bUncertain;
-	// Only the air planner uses the extra margin for lethal interceptions.
+	// Only the air planner reads this: the aircraft may be left with less than the margin, because the target or the swept
+	// interceptor can roll high or because an interception could kill it.
 	enum { MIN_AIR_SURVIVAL_HP = 3 };
-	bool bUnsafeInterception;
+	bool bUnsafeAirAttack;
 	//a melee attack on a defender that will certainly withdraw: where the attacker ends up.
 	//a possible capture roll leaves either tile valid
 	enum Escape { NONE, STAY, ADVANCE, EITHER };
@@ -624,7 +625,7 @@ public:
 
 	STacticalAssignment() : eAssignmentType(A_BLOCKED), iUnitID(-1), iTotalScore(0), iFromPlotIndex(0), iToPlotIndex(0),
 		iRemainingMoves(0), eMoveType(MS_NONE), unitDamage(SUnitIDValueContainer()), unitHealing(SUnitIDValueContainer()),
-		iCityDamage(0), iSelfDamage(0), iDamagedCityId(0), bUncertain(false), bUnsafeInterception(false), escape(NONE), escapeOwner(NO_PLAYER), escapeID(-1), iEscapePlotIndex(-1), revealed(false), eSupportTiming(SCombatNeighborhood::SUPPORT_STANDING), iWithdrawChance(0), iWithdrawSupport(0), iWithdrawAdvance(0), iUncertainKillChance(0), iPlotScore(0), iBonusScore(0), iDamageDelta(0), iOldPlotScore(0), iRankBonus(0) {}
+		iCityDamage(0), iSelfDamage(0), iDamagedCityId(0), bUncertain(false), bUnsafeAirAttack(false), escape(NONE), escapeOwner(NO_PLAYER), escapeID(-1), iEscapePlotIndex(-1), revealed(false), eSupportTiming(SCombatNeighborhood::SUPPORT_STANDING), iWithdrawChance(0), iWithdrawSupport(0), iWithdrawAdvance(0), iUncertainKillChance(0), iPlotScore(0), iBonusScore(0), iDamageDelta(0), iOldPlotScore(0), iRankBonus(0) {}
 
 	STacticalAssignment(int iFromPlot, int iToPlot, int iUnitID_, int iRemainingMoves_, eUnitMovementStrategy eMoveType_, eUnitAssignmentType eType_, int iOldPlotScore_)
 	{
@@ -640,7 +641,7 @@ public:
 		iSelfDamage = 0;
 		iDamagedCityId = -1;
 		bUncertain = false;
-		bUnsafeInterception = false;
+		bUnsafeAirAttack = false;
 		escape = NONE;
 		escapeOwner = NO_PLAYER;
 		escapeID = -1;
@@ -674,7 +675,7 @@ public:
 		iSelfDamage = 0;
 		iDamagedCityId = -1;
 		bUncertain = false;
-		bUnsafeInterception = false;
+		bUnsafeAirAttack = false;
 		escape = NONE;
 		escapeOwner = NO_PLAYER;
 		escapeID = -1;

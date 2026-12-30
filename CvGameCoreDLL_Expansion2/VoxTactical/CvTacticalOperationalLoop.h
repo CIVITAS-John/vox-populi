@@ -1192,7 +1192,7 @@ public:
 	static double CityStrength(const CvCity& kCity);
 	// Our local strength L: the strength filter of the local set. Spent and army units count; aircraft do not.
 	static double LocalStrength(const SOperationalLocalSet& local);
-	// Our local strength L around our city: the city's strength plus LocalStrength.
+	// Our local strength L around our city: the city's strength, which counts its garrison, plus the other local units.
 	static double LocalCityStrength(const CvCity& kCity, const SOperationalLocalSet& local);
 	// The enemy strength T against our city: its approach list together with the visible units native danger says can
 	// attack it next turn, each once. pCounted, when given, receives the counted units.

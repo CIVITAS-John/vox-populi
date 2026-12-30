@@ -3990,10 +3990,16 @@ double CvTacticalOperationalLoop::LocalStrength(const SOperationalLocalSet& loca
 	return fStrength;
 }
 
-// The city's own strength plus the units around it.
+// The city's own strength plus the units around it. The city's strength already counts its garrison, so the garrison is
+// left out of the units, as EnemyCenterStrength does for enemy cities.
 double CvTacticalOperationalLoop::LocalCityStrength(const CvCity& kCity, const SOperationalLocalSet& local)
 {
-	return CityStrength(kCity) + LocalStrength(local);
+	const CvUnit* pGarrison = kCity.GetGarrisonedUnit();
+	double fStrength = CityStrength(kCity);
+	for (size_t i = 0; i < local.vStrength.size(); i++)
+		if (local.vStrength[i] != pGarrison)
+			fStrength += UnitStrength(*local.vStrength[i]);
+	return fStrength;
 }
 
 // A ranged unit can fire from its range beyond where it moves.

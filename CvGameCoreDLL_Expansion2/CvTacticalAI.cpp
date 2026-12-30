@@ -2300,16 +2300,25 @@ void CvTacticalAI::PlotReinforcementMoves(CvTacticalDominanceZone* pTargetZone)
 	eTacticalDominanceFlags eRangedDominance = pTargetZone->IsWater() ? pTargetZone->GetNavalRangedDominanceFlag(100) : pTargetZone->GetRangedDominanceFlag(100);
 	if (pTargetZone->GetOverallDominanceFlag() == TACTICAL_DOMINANCE_FRIENDLY && eRangedDominance == TACTICAL_DOMINANCE_FRIENDLY)
 	{
-		// Vox Deorum: the zone strength figures also count ranged units, so look for a unit in the zone that can attack by moving
-		DomainTypes eZoneDomain = pTargetZone->IsWater() ? DOMAIN_SEA : DOMAIN_LAND;
-		int iUnitLoop = 0;
-		for (CvUnit* pUnit = m_pPlayer->firstUnit(&iUnitLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iUnitLoop))
+		if (pZoneCity->getTeam() == m_pPlayer->getTeam())
 		{
-			if (pUnit->isDelayedDeath() || !pUnit->plot())
-				continue;
-			if (pUnit->getDomainType() == eZoneDomain && pUnit->IsCanAttackWithMove() &&
-				GetTacticalAnalysisMap()->GetZoneByPlot(pUnit->plot()) == pTargetZone)
+			// Our own cities need no capturer, so any friendly strength there is enough, as in Vox Populi.
+			if ((pTargetZone->IsWater() ? pTargetZone->GetFriendlyNavalStrength() : pTargetZone->GetFriendlyMeleeStrength()) > 0)
 				return;
+		}
+		else
+		{
+			// Vox Deorum: the zone strength figures also count ranged units, so look for a unit in the zone that can attack by moving
+			DomainTypes eZoneDomain = pTargetZone->IsWater() ? DOMAIN_SEA : DOMAIN_LAND;
+			int iUnitLoop = 0;
+			for (CvUnit* pUnit = m_pPlayer->firstUnit(&iUnitLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iUnitLoop))
+			{
+				if (pUnit->isDelayedDeath() || !pUnit->plot())
+					continue;
+				if (pUnit->getDomainType() == eZoneDomain && pUnit->IsCanAttackWithMove() &&
+					GetTacticalAnalysisMap()->GetZoneByPlot(pUnit->plot()) == pTargetZone)
+					return;
+			}
 		}
 		bNeedMeleeOnly = true; //get in melee units to capture a city!
 	}
@@ -9334,7 +9343,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		// An air strike's damage is cached like any attack's, as it never looks at interceptors. The landing chance
 		// against the interceptors the position has left is worked out on every call, after the damage.
 		if (bAir)
-			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage, &result->bUnsafeInterception);
+			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage, &result->bUnsafeAirAttack, pEnemyCity);
 
 		iBonusScore += pUnit->GetRangeCombatSplashDamage(pTestPlot) + (pUnit->GetCityAttackPlunderModifier() / 50);
 		iPrevCityHitPoints = pEnemyCity->GetMaxHitPoints() - pEnemyCity->getDamage() - iPrevCityDamage;
@@ -9451,7 +9460,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		// against the interceptors the position has left is worked out on every call, after the damage, and applied once in
 		// the scoring below.
 		if (bAir)
-			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage, &result->bUnsafeInterception);
+			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage, &result->bUnsafeAirAttack, NULL, pEnemyUnit);
 
 		// Vox Deorum: keep only the hit here. The tile damage is added below for every unit on the tile.
 		iUnitDamageDealt = max(0, iUnitDamageDealt - iForecastTileDamage);
@@ -17100,14 +17109,13 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			bPrecondition = (pUnit->plot() == pFromPlot) && (bCityBefore || bUnitBefore); //enemy present
 			pEnemy = pToPlot->getBestDefender(NO_PLAYER, ePlayer, pUnit);
 			const IDInfo kEnemy = pEnemy ? IDInfo(pEnemy->getOwner(), pEnemy->GetID()) : IDInfo();
-			const bool bSurfaceAttack = pUnit->getDomainType() != DOMAIN_AIR;
 			if (bPrecondition)
 				pUnit->PushMission(CvTypes::getMISSION_RANGE_ATTACK(), pToPlot->getX(), pToPlot->getY());
 			const bool bCitySurvived = !bCityBefore || pToPlot->isEnemyCity(*pUnit);
 			const CvUnit* pEnemyAfter = bUnitBefore && !kEnemy.isInvalid() ? ::GetPlayerUnit(kEnemy) : NULL;
 			bPostcondition = bCitySurvived && (!bUnitBefore || (pEnemyAfter && !pEnemyAfter->IsDead())); //enemy should survive
-			// Air strikes share this row type and keep their strict outcome check.
-			bUnexpectedRangedKill = bPrecondition && bSurfaceAttack && bCitySurvived && bUnitBefore && !kEnemy.isInvalid() && !bPostcondition;
+			// Air strikes share this row type. An interceptor makes their kills uncertain, so they surprise more often.
+			bUnexpectedRangedKill = bPrecondition && bCitySurvived && bUnitBefore && !kEnemy.isInvalid() && !bPostcondition;
 			break;
 		}
 		case A_RANGEKILL:

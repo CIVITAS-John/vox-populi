@@ -43,11 +43,12 @@ struct SInterceptionKey
 	int iPlotIndex;
 	int iInterceptorDamage;
 	int iAttackerDamage;
+	int iRollPer200;
 
 	bool operator==(const SInterceptionKey& rhs) const
 	{
 		return iInterceptorID == rhs.iInterceptorID && iAttackerID == rhs.iAttackerID && iPlotIndex == rhs.iPlotIndex &&
-			iInterceptorDamage == rhs.iInterceptorDamage && iAttackerDamage == rhs.iAttackerDamage;
+			iInterceptorDamage == rhs.iInterceptorDamage && iAttackerDamage == rhs.iAttackerDamage && iRollPer200 == rhs.iRollPer200;
 	}
 };
 
@@ -61,6 +62,7 @@ struct SInterceptionKeyHash
 		h ^= (size_t)k.iPlotIndex + 0x9e3779b9 + (h << 6) + (h >> 2);
 		h ^= (size_t)k.iInterceptorDamage + 0x9e3779b9 + (h << 6) + (h >> 2);
 		h ^= (size_t)k.iAttackerDamage + 0x9e3779b9 + (h << 6) + (h >> 2);
+		h ^= (size_t)k.iRollPer200 + 0x9e3779b9 + (h << 6) + (h >> 2);
 		return h;
 	}
 };
@@ -269,6 +271,7 @@ static int GetInterceptionDamageInSearch(const CvUnit* pInterceptor, const CvUni
 	key.iPlotIndex = pTargetPlot->GetPlotIndex();
 	key.iInterceptorDamage = iInterceptorDamage;
 	key.iAttackerDamage = iAttackerDamage;
+	key.iRollPer200 = operationalExpectedRollPer200;
 
 	tr1::unordered_map<SInterceptionKey, int, SInterceptionKeyHash>::const_iterator it = gInterceptionDamage.find(key);
 	if (it != gInterceptionDamage.end())
@@ -309,6 +312,12 @@ static int GetAirInterceptionChance(const CvUnit* pInterceptor, const CvUnit* pA
 	int iHitPoints = max(0, pInterceptor->GetCurrHitPoints() - iInterceptorExtraDamage);
 	int iProbability = (pInterceptor->getInterceptChance() * iHitPoints) / max(1, pInterceptor->GetMaxHitPoints());
 	return range(iProbability, 0, 100) * (100 - range(pAttacker->evasionProbability(), 0, 100));
+}
+
+// Vox Deorum: true if damage would leave an aircraft below the survival margin after what earlier sorties cost it
+static bool IsAirDamageUnsafe(const CvUnit* pAircraft, int iExtraSelfDamage, int iDamage)
+{
+	return iDamage > 0 && pAircraft->GetCurrHitPoints() - iExtraSelfDamage - iDamage < STacticalAssignment::MIN_AIR_SURVIVAL_HP;
 }
 
 // Vox Deorum: the chance in 1/10000 that an air strike lands past the given interceptor (or none), with the attacker's
@@ -672,22 +681,43 @@ vector<pair<int, const CvUnit*> > TacticalAIHelpers::GetAirSweepPlots(const CvUn
 // Vox Deorum: the chance in 1/10000 that an air strike lands, against the interceptor state of the position, using the same
 // rule as AdjustAirAttackDamageForInterception (GetAirStrikeChance). The strike is uncertain when the chance is below 10000.
 // ScoreAttackDamage weights the strike's damage by it after capping that damage at the HP the target has left.
+// The city or unit that shoots back rolls its damage. The expected losses use the average roll, and the survival check also
+// uses the highest one: a city dealing 29 to 38 costs 33 HP on average, but a 32 HP bomber would usually die.
 int TacticalAIHelpers::GetAirStrikeChanceInPosition(const CvUnit* pAttacker, const CvPlot* pTargetPlot, const CvTacticalPosition& position,
-	int& iAttackerDamage, int iExtraSelfDamage, bool* pbUnsafeInterception)
+	int& iAttackerDamage, int iExtraSelfDamage, bool* pbUnsafeAttack, const CvCity* pCity, const CvUnit* pDefender)
 {
+	// A missile is spent either way.
+	int iMaxAttackerDamage = 0;
+	if ((pCity || pDefender) && !pAttacker->isSuicide())
+	{
+		const int iCityRolls = 10; // the random part in CvCity::GetAirStrikeDefenseDamage
+		iMaxAttackerDamage = pCity ? pCity->GetAirStrikeDefenseDamage(pAttacker, false, iCityRolls - 1) :
+			pDefender->GetAirStrikeDefenseDamage(pAttacker, false, NULL, pDefender->GetAirStrikeDefenseRolls(pAttacker) - 1);
+		// A strike always costs at least 1 HP when it is resolved.
+		iMaxAttackerDamage = max(1, iMaxAttackerDamage);
+		iAttackerDamage = max(1, (iAttackerDamage + iMaxAttackerDamage) / 2);
+	}
+
 	CvUnit* pInterceptor = GetBestInterceptorInPosition(pTargetPlot, pAttacker, position);
 	int iInterceptorDamage = pInterceptor ? position.GetUnitDamage(pInterceptor->GetID()) : 0;
-	return GetAirStrikeChance(pAttacker, pInterceptor, pTargetPlot, iInterceptorDamage, iExtraSelfDamage, iAttackerDamage, pbUnsafeInterception);
+	const int iStrikeChance = GetAirStrikeChance(pAttacker, pInterceptor, pTargetPlot, iInterceptorDamage, iExtraSelfDamage, iAttackerDamage, pbUnsafeAttack);
+	if (pbUnsafeAttack && IsAirDamageUnsafe(pAttacker, iExtraSelfDamage, iMaxAttackerDamage))
+		*pbUnsafeAttack = true;
+	return iStrikeChance;
 }
 
 // Vox Deorum: the damage an air sweep trades with the interceptor it engages, without randomness. Ground AA takes no damage
 // and hits the sweeper with reduced interception damage; an air interceptor trades melee-style damage. The sweeper fights
-// from the assumed launch plot, which differs from its real plot when a carrier is planned to move.
+// from the assumed launch plot, which differs from its real plot when a carrier is planned to move. On request it also gives
+// the most the sweeper can take: the highest roll against it, with the lowest roll for its own damage, because killing the
+// interceptor cuts the damage taken.
 void TacticalAIHelpers::GetSimulatedAirSweepDamage(const CvUnit* pAttacker, const CvUnit* pInterceptor, const CvPlot* pAttackerPlot, const CvPlot* pTargetPlot,
-	int iAttackerExtraDamage, int iInterceptorExtraDamage, int& iDamageToInterceptor, int& iDamageToAttacker)
+	int iAttackerExtraDamage, int iInterceptorExtraDamage, int& iDamageToInterceptor, int& iDamageToAttacker, int* piMaxDamageToAttacker)
 {
 	iDamageToInterceptor = 0;
 	iDamageToAttacker = 0;
+	if (piMaxDamageToAttacker)
+		*piMaxDamageToAttacker = 0;
 	if (!pAttacker || !pInterceptor)
 		return;
 
@@ -704,6 +734,16 @@ void TacticalAIHelpers::GetSimulatedAirSweepDamage(const CvUnit* pAttacker, cons
 		iInterceptionDamage /= 100;
 
 		iDamageToAttacker = min(max(0, iInterceptionDamage), iAttackerHP);
+
+		if (piMaxDamageToAttacker)
+		{
+			const int iPreviousRoll = operationalExpectedRollPer200;
+			operationalExpectedRollPer200 = 200;
+			int iMaxDamage = GetInterceptionDamageInSearch(pInterceptor, pAttacker, pTargetPlot, iInterceptorExtraDamage, iAttackerExtraDamage);
+			operationalExpectedRollPer200 = iPreviousRoll;
+			iMaxDamage = iMaxDamage * (100 + GD_INT_GET(AIR_SWEEP_INTERCEPTION_DAMAGE_MOD)) / 100;
+			*piMaxDamageToAttacker = min(max(0, iMaxDamage), iAttackerHP);
+		}
 		return;
 	}
 
@@ -721,6 +761,24 @@ void TacticalAIHelpers::GetSimulatedAirSweepDamage(const CvUnit* pAttacker, cons
 
 	iDamageToInterceptor = min(max(0, iAttackerDamageInflicted), iInterceptorHP);
 	iDamageToAttacker = min(max(0, iDefenderDamageInflicted), iAttackerHP);
+
+	if (piMaxDamageToAttacker)
+	{
+		// Each side's damage taken, before the correction for a kill
+		int iMaxDamage = 0;
+		int iMinDamageToInterceptor = 0;
+		const int iPreviousRoll = operationalExpectedRollPer200;
+		operationalExpectedRollPer200 = 200;
+		pAttacker->getMeleeCombatDamage(iAttackerStrength, iDefenderStrength, iMaxDamage, false, NULL);
+		operationalExpectedRollPer200 = 0;
+		pInterceptor->getMeleeCombatDamage(iDefenderStrength, iAttackerStrength, iMinDamageToInterceptor, false, NULL);
+		operationalExpectedRollPer200 = iPreviousRoll;
+
+		// The correction from getMeleeCombatDamage, when every roll kills the interceptor and none kills the sweeper
+		if (iMaxDamage < iAttackerHP && iMinDamageToInterceptor > 0 && iMinDamageToInterceptor >= iInterceptorHP)
+			iMaxDamage = iMaxDamage * iInterceptorHP / iMinDamageToInterceptor;
+		*piMaxDamageToAttacker = min(max(0, iMaxDamage), iAttackerHP);
+	}
 }
 
 // Vox Deorum: aircraft and missiles carried by a ship that the player can see, for the bonus when sinking it
@@ -1090,15 +1148,15 @@ void ScorePlotForAirStrike(const SUnitStats& unit, const CvTacticalPlot* assumed
 		result.AddScore(0, TACTSIM_ENDANGERED_MISSILE_BONUS, 0);
 }
 
-// Vox Deorum: apply the melee survival margin to planned air attacks, including damage from earlier
-// sorties. This guides the search and sweep bonus without changing which commands the game allows.
+// Vox Deorum: apply the melee survival margin to planned strikes and sweeps, including damage from earlier
+// sorties. The scorers set bUnsafeAirAttack from the highest damage roll, so a wounded aircraft needs no HP limit of its
+// own. This guides the search and sweep bonus without changing which commands the game allows.
 static bool CanRiskAirAttack(const SUnitStats& unit, const STacticalAssignment& attack, const CvTacticalPosition& position)
 {
 	if (position.getAggressionLevel() == AL_BRAVEHEART || unit.pUnit->isSuicide())
 		return true;
 
-	const int iRemainingHP = unit.pUnit->GetCurrHitPoints() - unit.iSelfDamage - attack.iSelfDamage;
-	return !attack.bUnsafeInterception && (attack.iSelfDamage <= 0 || iRemainingHP >= STacticalAssignment::MIN_AIR_SURVIVAL_HP);
+	return !attack.bUnsafeAirAttack && !IsAirDamageUnsafe(unit.pUnit, unit.iSelfDamage, attack.iSelfDamage);
 }
 
 // Vox Deorum: the score of an air strike from the assumed plot in the given position, or 0 if it is impossible or a loss.
@@ -1342,9 +1400,13 @@ void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedU
 
 	int iDamageToInterceptor = 0;
 	int iDamageToAttacker = 0;
-	TacticalAIHelpers::GetSimulatedAirSweepDamage(pUnit, pInterceptor, assumedUnitPlot->getPlot(), pTarget, unit.iSelfDamage, assumedPosition.GetUnitDamage(pInterceptor->GetID()), iDamageToInterceptor, iDamageToAttacker);
+	int iMaxDamageToAttacker = 0;
+	TacticalAIHelpers::GetSimulatedAirSweepDamage(pUnit, pInterceptor, assumedUnitPlot->getPlot(), pTarget, unit.iSelfDamage, assumedPosition.GetUnitDamage(pInterceptor->GetID()), iDamageToInterceptor, iDamageToAttacker,
+		&iMaxDamageToAttacker);
 
+	// Scores use the average roll. The survival check uses the most the sweeper can take, as for strikes.
 	result.iSelfDamage = iDamageToAttacker;
+	result.bUnsafeAirAttack = IsAirDamageUnsafe(pUnit, unit.iSelfDamage, iMaxDamageToAttacker);
 	if (iDamageToInterceptor > 0)
 		result.unitDamage.ChangeValue(pInterceptor->GetID(), iDamageToInterceptor);
 
@@ -1354,6 +1416,7 @@ void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedU
 	// Vox Deorum: a legal-command trial reads only the score, so it skips the ranking bonus
 	if (gVoxSkipSweepRankBonus)
 		return;
+
 	int iRankBonus = GetAirSweepRankBonus(unit, pInterceptor, &result, assumedPosition);
 	if (iRankBonus > 0)
 		result.SetRankBonus(iRankBonus);
