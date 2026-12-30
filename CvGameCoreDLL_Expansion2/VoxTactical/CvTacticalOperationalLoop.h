@@ -1221,6 +1221,10 @@ public:
 		vector<CvUnit*>& vDefenders, const SOperationalTurn& turn, const SOperationalBattlefield& field);
 	// Fills a native target with the battlefield's type, plot and zone, for native recruitment and damage estimates.
 	static CvTacticalTarget FightTarget(const SOperationalBattlefield& field, const CvPlot& kPlot);
+	// The damage test shared by readiness and execution: whether the current recruits can damage the target or its
+	// garrison, either alone or after the sweeps and interceptions the forecast plans. Sets the garrison damage.
+	static bool HasExpectedFightDamage(CvTacticalAI& kTactical, const SOperationalTurn& turn, const SOperationalBattlefield& field,
+		const CvPlot& kPlot, int& iGarrisonDamage);
 	// The fight's readiness check: native city strike and striking-distance recruitment with the damage test, or for our
 	// city its defenders, endangered recruits and nearby enemies, with no orders issued. Returns a pass or the first
 	// condition that failed.

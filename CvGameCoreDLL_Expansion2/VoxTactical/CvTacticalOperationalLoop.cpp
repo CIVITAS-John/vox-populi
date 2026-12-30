@@ -4735,6 +4735,62 @@ CvTacticalTarget CvTacticalOperationalLoop::FightTarget(const SOperationalBattle
 	return target;
 }
 
+// Native tests each aircraft alone, so one interceptor can stop every strike. When no recruit gets through that way,
+// the forecast's exchange plan decides whether sweeps let a strike land. City fire is left to the caller.
+bool CvTacticalOperationalLoop::HasExpectedFightDamage(CvTacticalAI& kTactical, const SOperationalTurn& turn,
+	const SOperationalBattlefield& field, const CvPlot& kPlot, int& iGarrisonDamage)
+{
+	if (kTactical.ComputeTotalExpectedDamage(FightTarget(field, kPlot), &iGarrisonDamage) > 0 || iGarrisonDamage > 0)
+		return true;
+
+	// Other recruits already failed without interception, so only aircraft can change the result.
+	CvPlayer& kPlayer = *kTactical.m_pPlayer;
+	SOperationalLocalSet air;
+	for (size_t i = 0; i < kTactical.m_CurrentMoveUnits.size(); i++)
+	{
+		CvUnit* pUnit = kPlayer.getUnit(kTactical.m_CurrentMoveUnits[i].GetID());
+		if (pUnit && pUnit->getDomainType() == DOMAIN_AIR)
+			air.vDamage.push_back(pUnit);
+	}
+	for (size_t i = 0; i < kTactical.m_CurrentAirSweepUnits.size(); i++)
+	{
+		CvUnit* pUnit = kPlayer.getUnit(kTactical.m_CurrentAirSweepUnits[i].GetID());
+		if (pUnit)
+			air.vSweepers.push_back(pUnit);
+	}
+	const PlayerTypes ePlayer = kPlayer.GetID();
+	const int iVisibleInterceptors = CountVisibleAirInterceptors(ePlayer, kPlot, air);
+	if (iVisibleInterceptors == 0 || air.vSweepers.empty())
+		return false;
+	std::sort(air.vDamage.begin(), air.vDamage.end(), PrOperationalUnitID());
+	std::sort(air.vSweepers.begin(), air.vSweepers.end(), PrOperationalUnitID());
+
+	const int iRisk = turn.aiMapped[STacticalFlavors::RISK];
+	const CvCity* pCity = field.eCenter == OPERATIONAL_CENTER_ENEMY_CITY ? kPlot.getPlotCity() : NULL;
+	const CvUnit* pTarget = pCity ? NULL : kPlot.getVisibleEnemyDefender(ePlayer);
+	if (!pCity && !pTarget)
+		return false;
+	SOperationalCityDamage cityDamage;
+	if (pCity)
+		StartCityDamage(*pCity, cityDamage);
+	vector<SOperationalAttackDamage> vAirHits;
+	for (size_t i = 0; i < air.vDamage.size(); i++)
+		vAirHits.push_back(pCity ? ProjectCityAttackDamage(*pCity, *air.vDamage[i], cityDamage, iRisk)
+			: RawUnitAttackDamage(*pTarget, *air.vDamage[i], iRisk));
+
+	const vector<SOperationalAirExchange> vExchanges = PlanAirExchanges(ePlayer, kPlot, air, iVisibleInterceptors, vAirHits, iRisk, pCity != NULL);
+	bool bDamage = false;
+	for (size_t i = 0; i < air.vDamage.size(); i++)
+	{
+		if (vExchanges[i].bSweeps ||
+			!ApplyInterceptionAndTest(kPlot, *air.vDamage[i], vExchanges[i].pInterceptor, iRisk, pCity != NULL, vAirHits[i]))
+			continue;
+		bDamage = true;
+		iGarrisonDamage += vAirHits[i].iGarrisonDamage;
+	}
+	return bDamage;
+}
+
 // A unit fight passes when a city can strike its target, and any enemy fight passes when native recruitment finds units
 // with positive expected damage, which for a city fight is damage to the city or to its garrison; a city at 1 HP or
 // less also needs a recruit that can capture it or positive garrison damage. Our city's fight passes with an
@@ -4767,7 +4823,6 @@ eOperationalCheckResult CvTacticalOperationalLoop::CheckFight(CvTacticalAI& kTac
 		}
 		return OPERATIONAL_CHECK_NO_NEARBY_ENEMY;
 	}
-	const CvTacticalTarget target = FightTarget(field, *pPlot);
 	if (field.eCenter == OPERATIONAL_CENTER_ENEMY_UNIT)
 	{
 		CvUnit* pDefender = pPlot->getBestDefender(NO_PLAYER, ePlayer, NULL, true, true);
@@ -4780,7 +4835,7 @@ eOperationalCheckResult CvTacticalOperationalLoop::CheckFight(CvTacticalAI& kTac
 	if (!FindFightRecruits(kTactical, turn, field, pPlot, armyRecruits))
 		return OPERATIONAL_CHECK_NO_RECRUITS;
 	int iGarrisonDamage = 0;
-	if (kTactical.ComputeTotalExpectedDamage(target, &iGarrisonDamage) <= 0 && iGarrisonDamage <= 0)
+	if (!HasExpectedFightDamage(kTactical, turn, field, *pPlot, iGarrisonDamage))
 		return OPERATIONAL_CHECK_NO_DAMAGE;
 	CvCity* pCity = field.eCenter == OPERATIONAL_CENTER_ENEMY_CITY ? pPlot->getPlotCity() : NULL;
 	if (!pCity || pCity->GetMaxHitPoints() - pCity->getDamage() > 1 || iGarrisonDamage > 0)
@@ -4808,7 +4863,6 @@ void CvTacticalOperationalLoop::ExecuteFight(CvTacticalAI& kTactical, const SOpe
 	CvPlot* pPlot = GC.getMap().plotByIndex(field.iPlotIndex);
 	if (!pPlot)
 		return;
-	const CvTacticalTarget target = FightTarget(field, *pPlot);
 	const bool bCity = field.eCenter == OPERATIONAL_CENTER_ENEMY_CITY;
 
 	//UnitProcessed labels the units this fight finishes with the current move, which the garrison pass before the loop
@@ -4848,7 +4902,7 @@ void CvTacticalOperationalLoop::ExecuteFight(CvTacticalAI& kTactical, const SOpe
 	if (!FindFightRecruits(kTactical, turn, field, pPlot, armyRecruits))
 		return;
 	int iGarrisonDamage = 0;
-	if (kTactical.ComputeTotalExpectedDamage(target, &iGarrisonDamage) <= 0 && iGarrisonDamage <= 0)
+	if (!HasExpectedFightDamage(kTactical, turn, field, *pPlot, iGarrisonDamage))
 		return;
 
 	vector<CvUnit*> vUnits;
