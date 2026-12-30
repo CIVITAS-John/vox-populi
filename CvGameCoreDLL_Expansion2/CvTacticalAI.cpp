@@ -13930,12 +13930,11 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 			ChangeUnitDamage((*it).first, (*it).second);
 		if (newAssignment.iDamagedCityId != -1)
 			ChangeCityDamage(newAssignment.iDamagedCityId, newAssignment.iCityDamage);
-		// A kept city still exerts its zone of control, so pathfinding must not ignore its plot
-		if (!bKeepCity)
-			freedPlots.write().push_back(newAssignment.iToPlotIndex);
 		nKilledEnemies++;
+		// A kept city or a surviving defender still holds the plot, so pathfinding must not ignore it
 		if (!bKeepCity && !getTactPlot(newAssignment.iToPlotIndex)->getEnemyUnit())
 		{
+			freedPlots.write().push_back(newAssignment.iToPlotIndex);
 			PlotIndexContainer& enemyPlots_w = enemyPlots.write();
 			enemyPlots_w.erase(std::remove(enemyPlots_w.begin(), enemyPlots_w.end(), newAssignment.iToPlotIndex), enemyPlots_w.end());
 		}
