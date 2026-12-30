@@ -1838,8 +1838,12 @@ void CvTacticalAI::PlotGarrisonMoves(int iNumTurnsAway)
 				{
 					CvPlot* pFreePlot = pCity->GetPlotForNewUnit(pGarrison->getUnitType(), false);
 					if (pFreePlot)
-						//do not set it processed, it should be considered for other tactical moves later
+					{
+						// Vox Deorum: release the old garrison for other assignments only if it left the city.
 						ExecuteMoveToPlot(pGarrison, pFreePlot, false);
+						if (pGarrison->plot() != pPlot)
+							m_DeferredGarrisons.erase(pGarrison->GetID());
+					}
 				}
 
 				//if the old garrison did not move out this will fail (possibly also for other reasons)
