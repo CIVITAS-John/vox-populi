@@ -486,7 +486,6 @@ VALUES
 	('IDEOLOGY_PREREQ_ERA', -1),
 	('JUGGERNAUT_PROMOTION', -1),
 	('MARCH_SKIRMISHER_PROMOTION', -1),
-	('UNITCOMBAT_MOUNTED', -1),
 	('PRISONERS_OF_WAR_PROMOTION', -1);
 
 ---------------------------------------
