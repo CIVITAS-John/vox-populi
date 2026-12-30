@@ -7,6 +7,7 @@
 	------------------------------------------------------------------------------------------------------- */
 
 #include "CvGameCoreDLLPCH.h"
+#include "CvAIOperation.h"
 #include "CvGlobals.h"
 #include "CvPlayerAI.h"
 #include "CvTeam.h"
@@ -367,6 +368,7 @@ size_t CvArmyAI::GetNumSlotsFilled() const
 /// Recalculate when each unit will arrive at the current army position, whatever that is
 void CvArmyAI::UpdateCheckpointTurnsAndRemoveBadUnits()
 {
+	CvCurrentOperationScope operationScope(GetOwner(), GetOperationID());
 	CvAIOperation* pOperation = GET_PLAYER(GetOwner()).getAIOperation(GetOperationID());
 	if (!pOperation)
 		return;

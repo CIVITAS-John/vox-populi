@@ -38,7 +38,8 @@ public:
 	int GetWeight(UnitTypes eUnit);
 
 	// Recommend highest-weighted unit
-	int CheckUnitBuildSanity(UnitTypes eUnit, bool bForOperation, int iFlavorWeight, bool bForPurchase = false, bool bFree = false);
+	// ePurchaseYield is the yield that pays when bForPurchase is set.
+	int CheckUnitBuildSanity(UnitTypes eUnit, bool bForOperation, int iFlavorWeight, bool bForPurchase = false, bool bFree = false, YieldTypes ePurchaseYield = YIELD_GOLD);
 	UnitTypes RecommendUnit(UnitAITypes eUnitAIType, bool bAllowStrategicResource);
 
 	// Logging

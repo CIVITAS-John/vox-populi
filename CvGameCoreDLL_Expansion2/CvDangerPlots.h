@@ -169,6 +169,8 @@ struct CvDangerPlotContents
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 class CvDangerPlots
 {
+	// the operational loop splits a unit's danger by threat from the plot contents.
+	friend class CvTacticalOperationalLoop;
 public:
 	CvDangerPlots(void);
 	~CvDangerPlots(void);
@@ -186,6 +188,8 @@ public:
 	int GetPlannedDanger(const CvPlot& plot, const CvUnit* unit, const CvTacticalPosition& plan, int damage, CDangerCache& cache, CDangerCache* attacks);
 
 	std::vector<CvUnit*> GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const;
+	// the known enemy units that can move onto the plot this turn, melee or ranged (the capture list)
+	std::vector<CvUnit*> GetPossibleCapturers(const CvPlot& Plot) const;
 	bool IsKnownAttacker(const CvUnit* pUnit) const;
 	bool AddKnownAttacker(const CvUnit* pUnit);
 	const UnitSet& GetVanishedUnits() const { return m_vanishedUnits; }

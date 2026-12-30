@@ -4143,7 +4143,7 @@ void CvPlayerPolicies::Serialize(PlayerPolicies& playerPolicies, Visitor& visito
 	visitor(playerPolicies.m_eBranchPicked2);
 	visitor(playerPolicies.m_eBranchPicked3);
 
-	visitor(playerPolicies.m_piLatestFlavorValues);
+	CvFlavorManager::SerializeFlavors(visitor, playerPolicies.m_piLatestFlavorValues);
 
 	// Now for AI
 	visitor(*playerPolicies.m_pPolicyAI);
@@ -4240,6 +4240,7 @@ void CvPlayerPolicies::SetPolicy(PolicyTypes eIndex, bool bNewValue, bool bFree)
 	if (HasPolicy(eIndex) != bNewValue)
 	{
 		m_pabHasPolicy[eIndex] = bNewValue;
+		CvDangerReachCache::PlayerChangeScope kDangerScope(GetPlayer()->GetID());
 		m_pabFreePolicy[eIndex] = bFree;
 		int iChange = bNewValue ? 1 : -1;
 		if (bFree) 

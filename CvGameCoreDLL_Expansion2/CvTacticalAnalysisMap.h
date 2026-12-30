@@ -325,6 +325,24 @@ public:
 	int GetNumZones();
 	int GetMaxZoneRadius() const { return 5; }
 
+	// Read the last zone map without triggering a rebuild during a search.
+	int GetDominanceZoneIDWithoutRefresh(int iPlotIndex) const
+	{
+		if (iPlotIndex < 0 || static_cast<size_t>(iPlotIndex) >= m_vPlotZoneID.size()) return -1;
+		return m_vPlotZoneID[iPlotIndex];
+	}
+	const CvTacticalDominanceZone* GetZoneByIndexWithoutRefresh(int iIndex) const
+	{
+		if (iIndex < 0 || static_cast<size_t>(iIndex) >= m_vDominanceZones.size()) return NULL;
+		return &m_vDominanceZones[iIndex];
+	}
+	// finds a zone by ID without triggering a refresh.
+	const CvTacticalDominanceZone* GetZoneByIDWithoutRefresh(int iID) const
+	{
+		std::map<int, int>::const_iterator it = m_IdLookup.find(iID);
+		return it != m_IdLookup.end() ? GetZoneByIndexWithoutRefresh(it->second) : NULL;
+	}
+
 protected:
 	void CreateDominanceZones();
 	void CalculateMilitaryStrengths();

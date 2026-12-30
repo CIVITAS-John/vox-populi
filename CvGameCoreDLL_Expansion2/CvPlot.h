@@ -185,14 +185,19 @@ public:
 	int getBuildTurnsLeft(BuildTypes eBuild, PlayerTypes ePlayer, int iNowExtra = 0, int iThenExtra = 0) const;
 	int getFeatureProduction(BuildTypes eBuild, PlayerTypes ePlayer, CvCity** ppCity) const;
 
-	CvUnit* getBestDefender(PlayerTypes eOwner, PlayerTypes eAttackingPlayer = NO_PLAYER, const CvUnit* pAttacker = NULL, bool bTestAtWar = false, bool bIgnoreVisibility = false, bool bTestCanMove = false, bool bNoncombatAllowed = false, const CvUnit* pIgnoreUnit = NULL) const;
+	// projected occupants can use the same selection as the live plot.
+	CvUnit* getBestDefender(PlayerTypes eOwner, PlayerTypes eAttackingPlayer = NO_PLAYER, const CvUnit* pAttacker = NULL, bool bTestAtWar = false, bool bIgnoreVisibility = false, bool bTestCanMove = false, bool bNoncombatAllowed = false, const CvUnit* pIgnoreUnit = NULL, const std::vector<struct SPlacedUnit>* pPlacedUnits = NULL) const;
 	CvUnit* getBestGarrison(PlayerTypes eOwner) const;
 	CvUnit* getSelectedUnit() const;
 	int getUnitPower(PlayerTypes eOwner = NO_PLAYER) const;
 
 	bool HasAirCover(PlayerTypes eDefendingPlayer) const;
 	int GetInterceptorCount(PlayerTypes eAttackingPlayer, CvUnit* pAttackingUnit = NULL, bool bLandInterceptorsOnly = false, bool bVisibleInterceptorsOnly = false) const;
-	CvUnit* GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* pAttackingUnit = NULL, bool bLandInterceptorsOnly = false, bool bVisibleInterceptorsOnly = false, int* piNumPossibleInterceptors = NULL) const;
+	// finds the best interceptor, optionally accounting for interceptions already planned.
+	CvUnit* GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* pAttackingUnit = NULL, bool bLandInterceptorsOnly = false,
+		bool bVisibleInterceptorsOnly = false, int* piNumPossibleInterceptors = NULL, const std::map<int, int>* pInterceptionsUsed = NULL) const;
+	// interceptor eligibility and ranking over this plot, shared with the tactical simulation. -1 means it cannot intercept.
+	int GetInterceptorValue(const CvUnit* pInterceptorUnit, int iDistance, bool bLandInterceptorsOnly, int iExtraDamage, int iExtraInterceptionsUsed) const;
 
 	CvCity* GetNukeInterceptor(PlayerTypes eAttackingPlayer) const;
 
@@ -288,6 +293,8 @@ public:
 	bool isCity() const;
 	bool isEnemyCity(const CvUnit& kUnit) const;
 	bool isFriendlyCity(const CvUnit& kUnit) const;
+	// tests city sanctuary for a team before a particular unit is chosen.
+	bool isFriendlyCityForTeam(TeamTypes eTeam) const;
 	bool isCoastalCityOrPassableImprovement(PlayerTypes ePlayer, bool bCityMustBeFriendly, bool bImprovementMustBeFriendly) const;
 	bool IsFriendlyTerritory(PlayerTypes ePlayer) const;
 

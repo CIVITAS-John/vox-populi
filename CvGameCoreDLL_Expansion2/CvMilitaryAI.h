@@ -12,6 +12,8 @@
 
 #include "CvEnumMap.h"
 
+class CvTacticalDominanceZone;
+
 enum DefenseState
 {
     NO_DEFENSE_STATE = -1,
@@ -210,6 +212,18 @@ public:
 		return m_iRecLandUnits + m_iRecNavalUnits + m_iRecExplorerUnits;
 	};
 
+	// the five modifiers against one player, or NULL when they are all zero
+	const short* GetTacticalFlavorModifiers(PlayerTypes eOther) const;
+	// whether any player has a nonzero tactical flavor modifier
+	bool HasTacticalFlavorModifiers() const { return m_iNumTacticalFlavorModifierCivs > 0; }
+
+	// city orders survive zone rebuilds, but expire on capture, destruction or load.
+	void ClearCityTacticalFlavorModifiers(PlayerTypes owner, int cityID);
+	// read the current zone's city and domain without refreshing the map.
+	const short* GetZoneTacticalFlavorModifiers(const CvTacticalDominanceZone* zone) const;
+	// skip zone lookups when this player has no city orders.
+	bool HasCityTacticalFlavorModifiers() const { return !m_cityTacticalFlavors.empty(); }
+
 	int GetPowerOfStrongestBuildableUnit(DomainTypes eDomain);
 	bool HasAirforce() const
 	{
@@ -320,6 +334,14 @@ private:
 	CvEnumMap<FlavorTypes, int> m_aiTempFlavors;
 	int m_aiWarFocus[MAX_MAJOR_CIVS];
 	short m_aiTacticalFlavorModifier[MAX_PLAYERS * NUM_TACTICAL_FLAVOR_SLOTS];
+	// how many players have any tactical flavor modifier
+	int m_iNumTacticalFlavorModifierCivs;
+	void UpdateTacticalFlavorModifierCount();
+
+	// issuing player owns these unsaved rows, keyed by target owner, city and domain.
+	typedef std::pair<std::pair<PlayerTypes, int>, DomainTypes> CityFlavorKey;
+	typedef std::map<CityFlavorKey, std::vector<short> > CityFlavorRows;
+	CityFlavorRows m_cityTacticalFlavors;
 
 	// Internal calculated values - must be serialized
 	int m_iNumberOfTimesOpsBuildSkippedOver;

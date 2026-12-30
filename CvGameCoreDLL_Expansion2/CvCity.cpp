@@ -21926,7 +21926,10 @@ void CvCity::ChangeBorderObstacleCity(int iChange)
 void CvCity::SetBorderObstacleCity(int iValue)
 {
 	VALIDATE_OBJECT();
+	const bool bChanged = (m_iBorderObstacleCity != iValue);
 	m_iBorderObstacleCity = iValue;
+	if (bChanged)
+		CvDangerReachCache::OnPlayerTerritoryChanged(getOwner());
 }
 
 //	--------------------------------------------------------------------------------
@@ -21951,7 +21954,10 @@ void CvCity::ChangeBorderObstacleWater(int iChange)
 void CvCity::SetBorderObstacleWater(int iValue)
 {
 	VALIDATE_OBJECT();
+	const bool bChanged = (m_iBorderObstacleWater != iValue);
 	m_iBorderObstacleWater = iValue;
+	if (bChanged)
+		CvDangerReachCache::OnPlayerTerritoryChanged(getOwner());
 }
 
 //	--------------------------------------------------------------------------------
@@ -27960,6 +27966,9 @@ void CvCity::setDamage(int iValue, bool noMessage)
 			SHOW_PLOT_POPUP(plot(), NO_PLAYER, text);
 		}
 		m_iDamage = iValue;
+		// a melee unit can enter an enemy city only while the city is at full damage (CvUnit::canMoveInto), so its cached reach may change here.
+		if ((iOldValue >= GetMaxHitPoints()) != (iValue >= GetMaxHitPoints()))
+			CvDangerReachCache::OnPlotChanged(plot());
 	}
 }
 
@@ -33426,7 +33435,8 @@ int CvCity::rangeCombatDamage(const CvUnit* pDefender, bool bIncludeRand, const 
 }
 
 //	--------------------------------------------------------------------------------
-int CvCity::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand) const
+// a non-negative iRoll takes that value of the random part, 0 to 9, so a forecast can count the lethal rolls
+int CvCity::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand, int iRoll) const
 {
 	if (pAttacker && pAttacker->getForcedDamageValue() != 0)
 		return pAttacker->getForcedDamageValue();
@@ -33444,6 +33454,9 @@ int CvCity::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand
 			iBaseValue /= 100;
 		}
 	}
+
+	if (iRoll >= 0)
+		return iBaseValue + iRoll;
 
 	if (bIncludeRand)
 	{

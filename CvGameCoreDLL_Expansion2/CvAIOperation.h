@@ -18,6 +18,26 @@
 
 class CvArmyAI;
 struct CvAttackTarget;
+struct SPath;
+
+// Marks the operation a player is running, so a tactical search started inside it can use its flavor modifiers.
+// Scopes nest, and leaving one restores the enclosing operation. Game thread only.
+class CvCurrentOperationScope
+{
+public:
+	CvCurrentOperationScope(PlayerTypes eOwner, int iOperationID);
+	~CvCurrentOperationScope();
+	// The innermost operation this player is running, or -1
+	static int GetOperationID(PlayerTypes eOwner);
+
+private:
+	const CvCurrentOperationScope* m_pEnclosing;
+	PlayerTypes m_eOwner;
+	int m_iOperationID;
+
+	CvCurrentOperationScope(const CvCurrentOperationScope&);
+	CvCurrentOperationScope& operator=(const CvCurrentOperationScope&);
+};
 
 FDataStream& operator<<(FDataStream&, const ArmyType&);
 FDataStream& operator>>(FDataStream&, ArmyType&);
@@ -127,6 +147,14 @@ struct OperationSlot
 FDataStream& operator<<(FDataStream&, const OperationSlot&);
 FDataStream& operator>>(FDataStream&, OperationSlot&);
 
+// The army's center and spread before it moves, to log its progress afterwards
+struct SAIOperationMoveStart
+{
+	CvPlot* pCenter;
+	float fVarX;
+	float fVarY;
+};
+
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 //  CLASS:      CvAIOperation
 //!  \brief		Operational maneuvers performed by the AI
@@ -169,6 +197,9 @@ public:
 	const char* GetOperationName() const;
 	CvArmyAI* GetArmy(size_t iIndex) const;
 
+	// the five modifiers, or NULL when they are all zero
+	const short* GetTacticalFlavorModifiers() const;
+
 	bool HasTargetPlot() const { return (m_iTargetX != INVALID_PLOT_COORD && m_iTargetY != INVALID_PLOT_COORD); }
 	bool HasMusterPlot() const { return (m_iMusterX != INVALID_PLOT_COORD && m_iMusterY != INVALID_PLOT_COORD); }
 
@@ -194,6 +225,16 @@ public:
 	virtual bool DoTurn();
 	virtual bool Move();
 
+	// Move() runs these in order. The operational loop calls them itself so the army can move together with other units.
+	// prepare the army's move and note its starting formation
+	CvArmyAI* PrepareMove(SAIOperationMoveStart& start);
+	// check whether to abort after the move, and record the turn if not
+	bool FinishMove(CvArmyAI* pArmy, const SAIOperationMoveStart& start);
+	// move to the next stage if it is due
+	void FinishTurn();
+	// true when the waypoint is close to the city of an enemy other than the operation's target
+	bool IsWaypointTooDangerous(const CvPlot* pWaypoint) const;
+
 	virtual int  PercentFromMusterPointToTarget() const;
 
 	virtual OperationSlot PeekAtNextUnitToBuild();
@@ -207,6 +248,8 @@ public:
 	virtual int GrabUnitsFromTheReserves(CvPlot* pMusterPlot, CvPlot* pTargetPlot, CvArmyAI* pArmy = NULL);
 	virtual void UnitWasRemoved(int iArmyID, int iSlotID);
 	virtual CvPlot* ComputeTargetPlotForThisTurn(CvArmyAI* pArmy) const;
+	// also returns the path that leads to the waypoint
+	CvPlot* ComputeTargetPlotForThisTurn(CvArmyAI* pArmy, std::vector<CvPlot*>* pCorridor) const;
 
 	template<typename AIOperation, typename Visitor>
 	static void Serialize(AIOperation& aiOperation, Visitor& visitor);
@@ -223,8 +266,12 @@ public:
 protected:
 	static CvString GetLogFileName(CvString& playerName);
 
-	CvPlot* GetPlotXInStepPath(CvPlot* pCurrentPosition, CvPlot* pTarget, int iStep, bool bForward) const;
+	// finds a route over land or sea, depending on the operation
+	SPath GetStepPath(CvPlot* pCurrentPosition, CvPlot* pTarget) const;
 	int GetStepDistanceBetweenPlots(CvPlot* pCurrentPosition, CvPlot* pTarget) const;
+	// also returns the path when pCorridor is given
+	CvPlot* GetPlotXInStepPath(CvPlot* pCurrentPosition, CvPlot* pTarget, int iStep, bool bForward,
+		std::vector<CvPlot*>* pCorridor = NULL) const;
 
 	virtual CvArmyAI* AddArmy(MultiunitFormationTypes eFormation);
 	virtual bool SetUpArmy(CvArmyAI* pArmyAI, CvPlot* pMusterPlot, CvPlot* pTargetPlot, CvPlot* pDeployPlot = NULL);

@@ -2111,6 +2111,8 @@ void CvUnit::kill(bool bDelay, PlayerTypes ePlayer /*= NO_PLAYER*/)
 	//nothing to do
 	if (bDelay && isDelayedDeath())
 		return;
+	// the unit's plot at the start and at every exit (the guard keeps the plot index, never this: kill can delete it)
+	CvDangerReachCache::PlotChangeScope kDangerScope(plot());
 
 	VALIDATE_OBJECT();
 	CvUnit* pTransportUnit = NULL;
@@ -4333,7 +4335,8 @@ void CvUnit::DoLocationPromotions(bool bSpawn, CvPlot* pOldPlot, CvPlot* pNewPlo
 	}
 }
 //	--------------------------------------------------------------------------------
-bool CvUnit::isBetterDefenderThan(const CvUnit* pDefender, const CvUnit* pAttacker) const
+bool CvUnit::isBetterDefenderThan(const CvUnit* pDefender, const CvUnit* pAttacker,
+	const SPlacedUnit* pPlaced, const SPlacedUnit* pPlacedDefender) const
 {
 	VALIDATE_OBJECT();
 	if(pDefender == NULL)
@@ -4363,12 +4366,16 @@ bool CvUnit::isBetterDefenderThan(const CvUnit* pDefender, const CvUnit* pAttack
 	}
 
 	// Don't let embarked units be best
-	if(isEmbarked() && !pDefender->isEmbarked())
+	// use the supplied tile and embarkation when comparing projected defenders.
+	const CvPlot* pAtPlot = pPlaced ? pPlaced->pPlot : plot();
+	const CvPlot* pAttackerPlot = pAttacker ? pAttacker->plot() : NULL;
+	if((pPlaced ? pPlaced->bEmbarked : isEmbarked()) &&
+		!(pPlacedDefender ? pPlacedDefender->bEmbarked : pDefender->isEmbarked()))
 	{
 		return false;
 	}
 
-	int iOurDefense = GetMaxDefenseStrength(plot(), pAttacker, pAttacker ? pAttacker->plot() : NULL, false, true);
+	int iOurDefense = GetMaxDefenseStrength(pAtPlot, pAttacker, pAttackerPlot, false, true, pPlaced ? pPlaced->iExtraDamage : 0);
 	if(::isWorldUnitClass(getUnitClassType()))
 	{
 		iOurDefense /= 2;
@@ -4385,14 +4392,15 @@ bool CvUnit::isBetterDefenderThan(const CvUnit* pDefender, const CvUnit* pAttack
 
 	iOurDefense /= (getCargo() + 1);
 
-	int iTheirDefense = pDefender->GetMaxDefenseStrength(plot(), pAttacker, pAttacker ? pAttacker->plot() : NULL, false, true);
+	int iTheirDefense = pDefender->GetMaxDefenseStrength(pAtPlot, pAttacker, pAttackerPlot, false, true,
+		pPlacedDefender ? pPlacedDefender->iExtraDamage : 0);
 	if(::isWorldUnitClass(pDefender->getUnitClassType()))
 	{
 		iTheirDefense /= 2;
 	}
 
 	//special check for naval garrison in city
-	if (pDefender->getDomainType()==DOMAIN_SEA && !pDefender->plot()->isWater())
+	if (pDefender->getDomainType()==DOMAIN_SEA && !(pPlacedDefender ? pPlacedDefender->pPlot : pDefender->plot())->isWater())
 	{
 		iTheirDefense /= 2;
 	}
@@ -5438,9 +5446,11 @@ int CvUnit::getMeleeCombatDamage(int iStrength, int iOpponentStrength, int& iSel
 			iSelfDamageInflicted = (iSelfDamageInflicted * (pkOtherUnit->GetCurrHitPoints() - iExtraDefenderDamage)) / iDamage;
 		}
 		// will only the attacker be killed? reduce damage taken by the defender
-		else if (iSelfDamageInflicted >= GetCurrHitPoints())
+		// a forecast may already have planned damage on the attacker
+		else if (iSelfDamageInflicted >= max(0, GetCurrHitPoints() - iExtraSelfDamage))
 		{
-			iDamage = (iDamage * (GetCurrHitPoints() - iExtraSelfDamage)) / iSelfDamageInflicted;
+			int iAttackerHP = max(0, GetCurrHitPoints() - iExtraSelfDamage);
+			iDamage = iSelfDamageInflicted > 0 ? (iDamage * iAttackerHP) / iSelfDamageInflicted : 0;
 		}
 	}
 	return iDamage;
@@ -7152,6 +7162,7 @@ void CvUnit::setEmbarked(bool bValue)
 		m_bEmbarked = bValue;
 		UpdateAreaEffect(false); // the domain may have changed
 	}
+	CvDangerReachCache::OnUnitChanged(this);
 }
 
 //	--------------------------------------------------------------------------------
@@ -16204,7 +16215,11 @@ int CvUnit::GetUnhappinessCombatPenalty() const
 void CvUnit::SetBaseCombatStrength(int iCombat)
 {
 	VALIDATE_OBJECT();
-	m_iBaseCombat = iCombat;
+	if (m_iBaseCombat != iCombat)
+	{
+		m_iBaseCombat = iCombat;
+		CvDangerReachCache::OnUnitChanged(this);
+	}
 }
 
 //	--------------------------------------------------------------------------------
@@ -16220,10 +16235,11 @@ int CvUnit::GetBaseCombatStrength() const
 	return m_iBaseCombat;
 }
 
-int CvUnit::GetBestAttackStrength() const
+int CvUnit::GetBestAttackStrength(int iAssumeExtraDamage) const
 {
-	int iRangedStrength = GetMaxRangedCombatStrength(NULL,NULL,true,NULL,NULL,true,true);
-	int iMeleeStrength = GetMaxAttackStrength(NULL,NULL,NULL,true,true);
+	// the tactical simulation ranks interceptors after damage it has planned but not dealt yet
+	int iRangedStrength = GetMaxRangedCombatStrength(NULL,NULL,true,NULL,NULL,true,true,iAssumeExtraDamage);
+	int iMeleeStrength = GetMaxAttackStrength(NULL,NULL,NULL,true,true,iAssumeExtraDamage);
 
 	return max(iRangedStrength,iMeleeStrength);
 }
@@ -17097,7 +17113,11 @@ void CvUnit::SetBaseRangedCombatStrength(int iStrength)
 {
 	VALIDATE_OBJECT();
 
-	m_iBaseRangedCombat = iStrength;
+	if (m_iBaseRangedCombat != iStrength)
+	{
+		m_iBaseRangedCombat = iStrength;
+		CvDangerReachCache::OnUnitChanged(this);
+	}
 }
 
 
@@ -17955,7 +17975,22 @@ int CvUnit::EstimatePlagueDamage(const CvUnit* pEnemy) const
 
 
 //	--------------------------------------------------------------------------------
-int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand, const CvPlot* /*pTargetPlot*/) const
+// how many values the random part of GetAirStrikeDefenseDamage takes, each equally likely
+int CvUnit::GetAirStrikeDefenseRolls(const CvUnit* pAttacker) const
+{
+	if (pAttacker && pAttacker->getForcedDamageValue() != 0)
+		return 1;
+	if (MOD_BALANCE_AIR_UNIT_CHANGES)
+		return 5;
+
+	int iVal = 10;
+	if (pAttacker != NULL && pAttacker->GetInterceptionDefenseDamageModifier() != 0)
+		iVal = iVal * (100 + pAttacker->GetInterceptionDefenseDamageModifier()) / 100;
+	return max(1, iVal / 2);
+}
+
+// a non-negative iRoll takes that value of the random part, so a forecast can count the lethal rolls
+int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand, const CvPlot* /*pTargetPlot*/, int iRoll) const
 {
 	//base value
 
@@ -17982,7 +18017,9 @@ int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand
 			iBaseValue /= 100;
 		}
 
-		if (bIncludeRand)
+		if (iRoll >= 0)
+			iBaseValue += iRoll;
+		else if (bIncludeRand)
 			iBaseValue += GC.getGame().randRangeExclusive(0, iMaxRandom, CvSeeder(plot()->GetPseudoRandomSeed()));
 		
 		iBaseValue *= 100 + pAttacker->GetDamageTakenMod();
@@ -17998,7 +18035,9 @@ int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand
 			iVal /= 100;
 		}
 
-		if (bIncludeRand)
+		if (iRoll >= 0)
+			iVal += iRoll;
+		else if (bIncludeRand)
 			iVal += GC.getGame().randRangeExclusive(0, iVal / 2, CvSeeder(plot()->GetPseudoRandomSeed()));
 		
 		iVal *= 100 + pAttacker->GetDamageTakenMod();
@@ -18009,7 +18048,10 @@ int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand
 
 //	--------------------------------------------------------------------------------
 /// Amount of damage done by this unit when intercepting pAttacker
-int CvUnit::GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncludeRand, const CvPlot* pTargetPlot) const
+// iAssumeSelfDamage and iAssumeAttackerDamage are damage the tactical simulation expects the interceptor and
+// the attacker to have taken; with both at 0 this is the live calculation
+int CvUnit::GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncludeRand, const CvPlot* pTargetPlot,
+	int iAssumeSelfDamage, int iAssumeAttackerDamage) const
 {
 	if (pTargetPlot == NULL)
 		pTargetPlot = plot();
@@ -18020,14 +18062,15 @@ int CvUnit::GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncl
 	{
 		case DOMAIN_AIR:
 			//interception happens at the target plot
-			iInterceptedAttackerStrength = pInterceptedAttacker->GetMaxRangedCombatStrength(this, /*pCity*/ NULL, false, pTargetPlot, pTargetPlot);
+			iInterceptedAttackerStrength = pInterceptedAttacker->GetMaxRangedCombatStrength(this, /*pCity*/ NULL, false, pTargetPlot, pTargetPlot,
+				false, false, iAssumeAttackerDamage, iAssumeSelfDamage);
 			break;
 
 		case DOMAIN_SEA:
 		case DOMAIN_LAND:
 		case DOMAIN_IMMOBILE:
 		case DOMAIN_HOVER:
-			iInterceptedAttackerStrength = pInterceptedAttacker->GetMaxDefenseStrength(pTargetPlot, this, pTargetPlot, false);
+			iInterceptedAttackerStrength = pInterceptedAttacker->GetMaxDefenseStrength(pTargetPlot, this, pTargetPlot, false, false, iAssumeAttackerDamage);
 			break;
 
 		default:
@@ -18040,14 +18083,15 @@ int CvUnit::GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncl
 	{
 		case DOMAIN_AIR:
 			//interception happens at the target plot
-			iInterceptorStrength = GetMaxRangedCombatStrength(pInterceptedAttacker, /*pCity*/ NULL, true, pTargetPlot, pTargetPlot);
+			iInterceptorStrength = GetMaxRangedCombatStrength(pInterceptedAttacker, /*pCity*/ NULL, true, pTargetPlot, pTargetPlot,
+				false, false, iAssumeSelfDamage, iAssumeAttackerDamage);
 			break;
 
 		case DOMAIN_SEA:
 		case DOMAIN_LAND:
 		case DOMAIN_IMMOBILE:
 		case DOMAIN_HOVER:
-			iInterceptorStrength = GetMaxAttackStrength(NULL, NULL, pInterceptedAttacker);
+			iInterceptorStrength = GetMaxAttackStrength(NULL, NULL, pInterceptedAttacker, false, false, iAssumeSelfDamage, iAssumeAttackerDamage);
 			break;
 
 		default:
@@ -20753,6 +20797,7 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 	}
 
 	ASSERT(plot() == pNewPlot, "plot is expected to equal pNewPlot");
+	CvDangerReachCache::OnUnitMoved(pOldPlot, pNewPlot);
 
 	if(pNewPlot != NULL)
 	{
@@ -21767,8 +21812,8 @@ int CvUnit::setDamage(int iNewValue, PlayerTypes ePlayer, float fAdditionalTextD
 			}
 		}
 
-		// Intercept value changes according to HP% for air units
-		if (GetAreaEffectCacheIndex() >= 0 && getDomainType() == DOMAIN_AIR)
+		// Interceptors are ranked by current health
+		if (GetAreaEffectCacheIndex() >= 0 && canIntercept())
 		{
 			UpdateAreaEffect();
 		}
@@ -21973,6 +22018,8 @@ void CvUnit::updateConditionalPromotions()
 		bool bNowActive = arePromotionConditionsFulfilled(ePromotion);
 		if (isPromotionActive(ePromotion) != bNowActive)
 		{
+			// Conditional promotions bypass setHasPromotion and can change movement without changing maxMoves.
+			CvDangerReachCache::PlotChangeScope kDangerScope(plot());
 			setPromotionActive(ePromotion, bNowActive);
 			// for promotions that give additional movement
 			restoreFullMoves();
@@ -22013,6 +22060,7 @@ void CvUnit::SetImmobile(bool bValue)
 	if(IsImmobile() != bValue)
 	{
 		m_bImmobile = bValue;
+		CvDangerReachCache::OnUnitChanged(this);
 	}
 }
 
@@ -22392,6 +22440,7 @@ void CvUnit::setAttackPlot(const CvPlot* pNewValue, bool bAirCombat)
 			m_iAttackPlotX = INVALID_PLOT_COORD;
 			m_iAttackPlotY = INVALID_PLOT_COORD;
 		}
+		CvDangerReachCache::OnUnitChanged(this);
 	}
 
 	m_bAirCombat = bAirCombat;
@@ -25221,9 +25270,9 @@ void CvUnit::setMaxHitPointsBase(int iMaxHitPoints)
 	// Do NOT allow changing base max HP to kill the unit
 	setDamage(min(getDamage(), GetMaxHitPoints() - 1));
 
-	// Intercept value changes according to HP% for air units
+	// Interceptors are ranked by current health
 	// Only update if the above function call didn't change the damage value, which would have triggered an UpdateAreaEffect() call already
-	if (GetAreaEffectCacheIndex() >= 0 && getDomainType() == DOMAIN_AIR && getDamage() < GetMaxHitPoints() - 1)
+	if (GetAreaEffectCacheIndex() >= 0 && canIntercept() && getDamage() < GetMaxHitPoints() - 1)
 	{
 		UpdateAreaEffect();
 	}
@@ -25249,8 +25298,8 @@ void CvUnit::changeMaxHitPointsChange(int iChange)
 	{
 		m_iMaxHitPointsChange += iChange;
 
-		// Intercept value changes according to HP% for air units
-		if (GetAreaEffectCacheIndex() >= 0 && getDomainType() == DOMAIN_AIR)
+		// Interceptors are ranked by current health
+		if (GetAreaEffectCacheIndex() >= 0 && canIntercept())
 		{
 			UpdateAreaEffect();
 		}
@@ -25272,8 +25321,8 @@ void CvUnit::changeMaxHitPointsModifier(int iChange)
 	{
 		m_iMaxHitPointsModifier += iChange;
 
-		// Intercept value changes according to HP% for air units
-		if (GetAreaEffectCacheIndex() >= 0 && getDomainType() == DOMAIN_AIR)
+		// Interceptors are ranked by current health
+		if (GetAreaEffectCacheIndex() >= 0 && canIntercept())
 		{
 			UpdateAreaEffect();
 		}
@@ -26243,6 +26292,7 @@ void CvUnit::setCombatUnit(CvUnit* pCombatUnit, bool bAttacking)
 			)
 		);
 		m_combatUnit = pCombatUnit->GetIDInfo();
+		CvDangerReachCache::OnUnitChanged(this);
 	}
 	else
 	{
@@ -26286,6 +26336,7 @@ void CvUnit::setCombatCity(CvCity* pCombatCity)
 		ASSERT(getCombatUnit() == NULL && getCombatCity() == NULL, "Combat Unit or City is not expected to be assigned");
 		m_bCombatFocus = (!(DLLUI->isFocusedWidget()) && ((getOwner() == GC.getGame().getActivePlayer()) || ((pCombatCity->getOwner() == GC.getGame().getActivePlayer()) && !(GET_PLAYER(GC.getGame().getActivePlayer()).isSimultaneousTurns()))));
 		m_combatCity = pCombatCity->GetIDInfo();
+		CvDangerReachCache::OnUnitChanged(this);
 	}
 	else
 	{
@@ -26316,6 +26367,7 @@ void CvUnit::clearCombat()
 		PRECONDITION(plot()->isUnitFighting(), "plot()->isUnitFighting is expected to be true");
 		m_combatCity.reset();
 		m_combatUnit.reset();
+		CvDangerReachCache::OnUnitChanged(this);
 
 		if(IsSelected())
 		{
@@ -26364,6 +26416,7 @@ void CvUnit::setTransportUnit(CvUnit* pTransportUnit)
 
 	if(pOldTransportUnit != pTransportUnit)
 	{
+		CvDangerReachCache::PlotChangeScope kDangerScope(plot());
 		if(pOldTransportUnit != NULL)
 		{
 			pOldTransportUnit->changeCargo(-1);
@@ -28164,6 +28217,7 @@ void CvUnit::setHasPromotion(PromotionTypes eIndex, bool bNewValue)
 	CvPromotionEntry& thisPromotion = *GC.getPromotionInfo(eIndex);
 	if (isHasPromotion(eIndex) != bNewValue)
 	{
+		CvDangerReachCache::PlotChangeScope kDangerScope(plot());
 		if (bNewValue && getUnitInfo().CannotEmbark())
 		{
 			if (thisPromotion.IsAllowsEmbarkation() || thisPromotion.IsEmbarkedAllWater())
@@ -29601,7 +29655,7 @@ bool CvUnit::canEverRangeStrikeAt(int iX, int iY, const CvPlot* pSourcePlot, boo
 }
 
 //	--------------------------------------------------------------------------------
-bool CvUnit::canRangeStrikeAt(int iX, int iY, bool bNeedWar, bool bNoncombatAllowed) const
+bool CvUnit::canRangeStrikeAt(int iX, int iY, bool bNeedWar, bool bNoncombatAllowed, const CvPlot* pSourcePlot) const
 {
 	VALIDATE_OBJECT();
 
@@ -29610,7 +29664,8 @@ bool CvUnit::canRangeStrikeAt(int iX, int iY, bool bNeedWar, bool bNoncombatAllo
 		return false;
 	}
 
-	if(!canEverRangeStrikeAt(iX, iY, plot(), false))
+	// the tactical simulation may assume another source plot
+	if(!canEverRangeStrikeAt(iX, iY, pSourcePlot ? pSourcePlot : plot(), false))
 	{
 		return false;
 	}
@@ -29794,13 +29849,23 @@ bool CvUnit::canAirSweep() const
 /// Sweep the skies and clear out interceptors
 bool CvUnit::canAirSweepAt(int iX, int iY) const
 {
+	return canAirSweepAt(iX, iY, plot());
+}
+
+//	--------------------------------------------------------------------------------
+/// sweep the skies from an assumed base plot (execution uses the unit's own plot)
+bool CvUnit::canAirSweepAt(int iX, int iY, const CvPlot* pSourcePlot) const
+{
 	VALIDATE_OBJECT();
 	if(!canAirSweep())
 	{
 		return false;
 	}
 
-	CvPlot* pSourcePlot = plot();
+	if(NULL == pSourcePlot)
+	{
+		return false;
+	}
 
 	CvPlot* pTargetPlot = GC.getMap().plot(iX, iY);
 
@@ -34454,6 +34519,20 @@ bool CvUnit::IsWithinDistanceOfTerrain(TerrainTypes iTerrainType, int iDistance)
 	return false;
 }
 
+// ranks interceptors with VP's cache formula at live or planned health.
+int CvUnit::GetAirInterceptionValue(int iExtraDamage) const
+{
+	int iHitPoints = max(0, GetCurrHitPoints() - iExtraDamage);
+	int iHealthFactor = getInterceptChance() * iHitPoints / GetMaxHitPoints();
+
+	// Be extra careful with air units at low health in case of air sweeps.
+	if (getDomainType() == DOMAIN_AIR)
+		iHealthFactor = iHealthFactor * iHitPoints / GetMaxHitPoints();
+
+	int iStrengthFactor = GetBestAttackStrength(iExtraDamage) * max(100 + GetInterceptionCombatModifier(), 0);
+	return iStrengthFactor * iHealthFactor;
+}
+
 void CvUnit::UpdateAreaEffect(bool bUpdateCityStrength)
 {
 	if (isDelayedDeath())
@@ -34503,17 +34582,7 @@ void CvUnit::UpdateAreaEffect(bool bUpdateCityStrength)
 
 	if (canIntercept())
 	{
-		int iStrengthFactor = GetBestAttackStrength() * max(100 + GetInterceptionCombatModifier(), 0);
-
-		int iHealthFactor = interceptionProbability();
-
-		// Be extra careful with air units at low health in case of air sweeps
-		if (getDomainType() == DOMAIN_AIR)
-			iHealthFactor = iHealthFactor * GetCurrHitPoints() / GetMaxHitPoints();
-
-		// Magnitude of this value doesn't matter; it's only used for comparisons to get the best interceptor for a given plot
-		// This is roughly a strength times 10000 value
-		info.iInterceptValue = iStrengthFactor * iHealthFactor;
+		info.iInterceptValue = GetAirInterceptionValue();
 		info.iInterceptRange = static_cast<uint8>(GetAirInterceptRange());
 		bHasEffect = true;
 	}

@@ -13,6 +13,30 @@
 #include "CvUnit.h"
 #include "CvPlot.h"
 
+// Roll that combat forecasts assume for random damage.
+struct SForecastRolls
+{
+	int iPer200; // 0 is the lowest roll, 100 the average, 200 the highest
+	// Whether forecasts use the average roll.
+	bool IsAverage() const { return iPer200 == 100; }
+	// The assumed roll for a random damage range. Real draws exclude the range itself, so the highest is one below it.
+	int GetRoll(int iRange) const;
+};
+extern SForecastRolls gForecastRolls;
+
+// Sets the assumed roll until the scope ends.
+class ForecastRollScope
+{
+public:
+	explicit ForecastRollScope(int iPer200);
+	~ForecastRollScope();
+
+private:
+	ForecastRollScope(const ForecastRollScope&);
+	ForecastRollScope& operator=(const ForecastRollScope&);
+	int m_iPrevious;
+};
+
 // Combat controller for CvUnits
 class CvUnitCombat
 {

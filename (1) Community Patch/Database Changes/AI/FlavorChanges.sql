@@ -1,3 +1,13 @@
+-- Tactical search flavors
+INSERT INTO Flavors
+	(Type)
+VALUES
+	('FLAVOR_RISK'),
+	('FLAVOR_OCCUPATION'),
+	('FLAVOR_ATTRITION'),
+	('FLAVOR_HOLD_CITY'),
+	('FLAVOR_HOLD_GROUND');
+
 -- Missing building flavors
 INSERT INTO Building_Flavors
 	(BuildingType, FlavorType, Flavor)

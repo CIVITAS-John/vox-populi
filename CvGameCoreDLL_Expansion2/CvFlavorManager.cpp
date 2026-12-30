@@ -101,8 +101,8 @@ int CvFlavorRecipient::GetLatestFlavorValue(FlavorTypes eFlavor, bool bAllowNega
 
 /// Constructor
 CvFlavorManager::CvFlavorManager(void)
+	: m_iCustomFlavorSetTurn(-1), m_bHasCustomFlavors(false)
 {
-
 }
 
 /// Destructor
@@ -205,8 +205,8 @@ void CvFlavorManager::Reset()
 template<typename FlavorManager, typename Visitor>
 void CvFlavorManager::Serialize(FlavorManager& flavorManager, Visitor& visitor)
 {
-	visitor(flavorManager.m_piPersonalityFlavor);
-	visitor(flavorManager.m_piActiveFlavor);
+	SerializeFlavors(visitor, flavorManager.m_piPersonalityFlavor);
+	SerializeFlavors(visitor, flavorManager.m_piActiveFlavor);
 
 	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
 	{
@@ -390,6 +390,13 @@ void CvFlavorManager::AdjustWeightsForMap()
 int CvFlavorManager::GetPersonalityIndividualFlavor(FlavorTypes eType)
 {
 	PRECONDITION(eType >= 0 && eType < GC.getNumFlavorTypes());
+
+	if (m_bHasCustomFlavors)
+	{
+		int iMax = range(GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), 1, 100);
+		return range((m_CustomFlavors[eType] * iMax + 50) / 100, 0, iMax);
+	}
+
 	return m_piPersonalityFlavor[eType];
 }
 
@@ -402,6 +409,11 @@ CvEnumMap<FlavorTypes, int>& CvFlavorManager::GetAllPersonalityFlavors()
 /// Retrieve the value of one Personality flavor, modified for the diplomacy AI
 int CvFlavorManager::GetPersonalityFlavorForDiplomacy(FlavorTypes eType)
 {
+	PRECONDITION(eType >= 0 && eType < GC.getNumFlavorTypes());
+
+	if (m_bHasCustomFlavors)
+		return range((int)(m_CustomFlavors[eType] / 10.0f + 0.5f), 1, 10);
+
     int iMax = /*10*/ range(GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), 1, 100);
     int iRawValue = GetPersonalityIndividualFlavor(eType);
 
@@ -437,6 +449,65 @@ void CvFlavorManager::RandomizeWeights()
 		if (m_piPersonalityFlavor[iI] != 0)
 			m_piPersonalityFlavor[iI] = range(GC.getGame().randRangeInclusive(m_piPersonalityFlavor[iI] - iPlusMinus, m_piPersonalityFlavor[iI] + iPlusMinus, CvSeeder::fromRaw(0xe655df8f).mix(m_pPlayer->GetID()).mix(iI)), iMin, iMax);
 	}
+}
+
+// A custom value of 50 is neutral. Larger deviations have a steeper effect.
+// Use a fixed table so rounding is identical on every machine.
+const short FLAVOR_GAME_SCALE[101] =
+{
+	-300, -282, -264, -248, -233, -218, -205, -192, -180, -168,
+	-158, -147, -138, -129, -121, -113, -105,  -98,  -91,  -85,
+	 -79,  -74,  -69,  -64,  -59,  -55,  -51,  -47,  -43,  -40,
+	 -36,  -33,  -31,  -28,  -25,  -23,  -21,  -19,  -17,  -15,
+	 -13,  -11,  -10,   -8,   -7,   -5,   -4,   -3,   -2,   -1,
+	   0,
+	   1,    2,    3,    4,    5,    7,    8,   10,   11,   13,
+	  15,   17,   19,   21,   23,   25,   28,   31,   33,   36,
+	  40,   43,   47,   51,   55,   59,   64,   69,   74,   79,
+	  85,   91,   98,  105,  113,  121,  129,  138,  147,  158,
+	 168,  180,  192,  205,  218,  233,  248,  264,  282,  300
+};
+
+int CvFlavorManager::FlavorToGameScale(int iValue)
+{
+	return FLAVOR_GAME_SCALE[range(iValue, 0, 100)];
+}
+
+// Choose the nearest value, breaking ties toward 50.
+int CvFlavorManager::FlavorFromGameScale(int iGame)
+{
+	if (iGame <= FLAVOR_GAME_SCALE[0])
+		return 0;
+	if (iGame >= FLAVOR_GAME_SCALE[100])
+		return 100;
+
+	// find the first entry at or above the game value
+	int iLow = 0;
+	int iHigh = 100;
+	while (iLow < iHigh)
+	{
+		int iMiddle = (iLow + iHigh) / 2;
+		if (FLAVOR_GAME_SCALE[iMiddle] < iGame)
+			iLow = iMiddle + 1;
+		else
+			iHigh = iMiddle;
+	}
+	if (FLAVOR_GAME_SCALE[iLow] == iGame)
+		return iLow;
+
+	int iAbove = FLAVOR_GAME_SCALE[iLow] - iGame;
+	int iBelow = iGame - FLAVOR_GAME_SCALE[iLow - 1];
+	if (iAbove != iBelow)
+		return iAbove < iBelow ? iLow : iLow - 1;
+	return iLow - 1 >= 50 ? iLow - 1 : iLow;
+}
+
+// Apply a strategy or modifier delta to a flavor on the 0..100 scale.
+int CvFlavorManager::ShiftFlavor(int iValue, int iGameDelta)
+{
+	if (iGameDelta == 0)
+		return range(iValue, 0, 100);
+	return FlavorFromGameScale(FlavorToGameScale(iValue) + iGameDelta);
 }
 
 /// Sends base personality flavor settings to all recipients

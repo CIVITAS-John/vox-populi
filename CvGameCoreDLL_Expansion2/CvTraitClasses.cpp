@@ -4353,6 +4353,8 @@ void CvPlayerTraits::SetIsReligious()
 /// Store off data on bonuses from traits
 void CvPlayerTraits::InitPlayerTraits()
 {
+	// traits re-initialised outside a tech or policy change (setLeaderType, religion)
+	CvDangerReachCache::PlayerChangeScope kDangerScope(m_pPlayer ? (int)m_pPlayer->GetID() : -1);
 	// Reset all values to prevent accumulation on multiple calls
 	Reset();
 

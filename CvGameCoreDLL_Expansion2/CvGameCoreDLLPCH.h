@@ -248,6 +248,7 @@ typedef wchar_t          wchar;
 #include "CvAchievementInfo.h"
 #include "CvCorporationClasses.h"
 #include "CvContractClasses.h"
+#include "CvDangerReachCache.h"
 
 using namespace fastdelegate;
 

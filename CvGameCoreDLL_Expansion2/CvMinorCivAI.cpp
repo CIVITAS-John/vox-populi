@@ -10988,6 +10988,13 @@ bool CvMinorCivAI::SetAllyInternal(PlayerTypes eNewAlly)
 	}
 
 	m_eAlly = eNewAlly;
+	// friendly territory and airlift through allied minors: the minor's plots, its team, the old and new ally
+	const bool bAllyChanged = (eOldAlly != eNewAlly);
+	CvDangerReachCache::PlayerChangeScope kDangerMinorScope(bAllyChanged ? (int)m_pPlayer->GetID() : -1);
+	CvDangerReachCache::PlayerChangeScope kDangerOldAllyScope(bAllyChanged ? (int)eOldAlly : -1);
+	CvDangerReachCache::PlayerChangeScope kDangerNewAllyScope(bAllyChanged ? (int)eNewAlly : -1);
+	if (bAllyChanged)
+		CvDangerReachCache::OnPlayerTerritoryChanged(m_pPlayer->GetID());
 	m_iTurnAllied = GC.getGame().getGameTurn();
 
 	// Seed the GP counter?
@@ -11295,7 +11302,10 @@ void CvMinorCivAI::SetFriends(PlayerTypes ePlayer, bool bValue)
 	if (m_abFriends[ePlayer] != bValue)
 		GET_PLAYER(ePlayer).GetDiplomacyAI()->LogMinorStatusChange(m_pPlayer->GetID(), bValue ? "gained friend" : "lost friend");
 
+	const bool bChanged = (m_abFriends[ePlayer] != bValue);
 	m_abFriends[ePlayer] = bValue;
+	if (bChanged)
+		CvDangerReachCache::OnPlayerTerritoryChanged(m_pPlayer->GetID());
 }
 
 
@@ -11697,13 +11707,17 @@ void CvMinorCivAI::DoSetBonus(PlayerTypes ePlayer, bool bAdd, bool bFriendChange
 void CvMinorCivAI::DoUpdateNumThreateningBarbarians()
 {
 	m_iNumThreateningBarbarians = GetNumThreateningBarbarians() + GetNumThreateningMajors();
-	if (m_iNumThreateningBarbarians > 0)
+	if (m_iNumThreateningBarbarians > 0 && !m_bAllowMajorsToIntrude)
+	{
 		m_bAllowMajorsToIntrude = true;
+		CvDangerReachCache::OnPlayerTerritoryChanged(m_pPlayer->GetID());
+	}
 }
 
 /// Major Civs intruding in our lands?
 void CvMinorCivAI::DoIntrusion()
 {
+	const bool bAllowedIntrusionBefore = m_bAllowMajorsToIntrude;
 	int iNumThreateningBarbariansLastTurn = m_iNumThreateningBarbarians;
 	DoUpdateNumThreateningBarbarians();
 
@@ -11722,6 +11736,8 @@ void CvMinorCivAI::DoIntrusion()
 			break;
 		}
 	}
+	if (m_bAllowMajorsToIntrude != bAllowedIntrusionBefore)
+		CvDangerReachCache::OnPlayerTerritoryChanged(m_pPlayer->GetID());
 
 	vector<PlayerTypes> vIntruders;
 
@@ -16301,6 +16317,17 @@ void CvMinorCivAI::SetIgnoreJerk(TeamTypes eTeam, bool bValue)
 	m_abIgnoreJerk[eTeam] = bValue;
 }
 
+/// The ally decides who may enter the city-state's territory and airlift through its cities
+static void ReportAllyChange(PlayerTypes eMinor, PlayerTypes eOldAlly, PlayerTypes eNewAlly)
+{
+	if (eOldAlly == eNewAlly)
+		return;
+	CvDangerReachCache::OnPlayerChanged(eMinor);
+	CvDangerReachCache::OnPlayerChanged(eOldAlly);
+	CvDangerReachCache::OnPlayerChanged(eNewAlly);
+	CvDangerReachCache::OnPlayerTerritoryChanged(eMinor);
+}
+
 PlayerTypes CvMinorCivAI::GetPermanentAlly() const
 {
 	return m_ePermanentAlly;
@@ -16319,7 +16346,9 @@ void CvMinorCivAI::SetPermanentAlly(PlayerTypes ePlayer)
 		}
 	}
 
+	const PlayerTypes eOldAlly = GetAlly();
 	m_ePermanentAlly = ePlayer;
+	ReportAllyChange(m_pPlayer->GetID(), eOldAlly, GetAlly());
 }
 
 bool CvMinorCivAI::IsNoAlly() const
@@ -16328,7 +16357,9 @@ bool CvMinorCivAI::IsNoAlly() const
 }
 void CvMinorCivAI::SetNoAlly(bool bValue)
 {
+	const PlayerTypes eOldAlly = GetAlly();
 	m_bNoAlly = bValue;
+	ReportAllyChange(m_pPlayer->GetID(), eOldAlly, GetAlly());
 }
 bool CvMinorCivAI::IsSiphoned(PlayerTypes ePlayer) const
 {

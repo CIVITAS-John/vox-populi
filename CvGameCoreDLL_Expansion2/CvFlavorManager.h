@@ -69,6 +69,28 @@ public:
 	void Reset();
 	template<typename FlavorManager, typename Visitor>
 	static void Serialize(FlavorManager& flavorManager, Visitor& visitor);
+
+	// Flavor arrays have no length in the save. Version 0 saves lack the five tactical flavors, which load as 0.
+	template<typename Visitor, typename FlavorMap>
+	static void SerializeFlavors(Visitor& visitor, FlavorMap& values)
+	{
+		if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+		{
+			visitor(values);
+			return;
+		}
+
+		for (int i = 0; i < GC.getNumFlavorTypes(); i++)
+		{
+			const CvString& type = GC.getFlavorTypes((FlavorTypes)i);
+			if (type == "FLAVOR_RISK" || type == "FLAVOR_OCCUPATION" || type == "FLAVOR_ATTRITION" ||
+				type == "FLAVOR_HOLD_CITY" || type == "FLAVOR_HOLD_GROUND")
+				visitor.loadAssign(values[i], 0);
+			else
+				visitor(values[i]);
+		}
+	}
+
 	void Read(FDataStream& kStream);
 	void Write(FDataStream& kStream) const;
 
@@ -88,6 +110,17 @@ public:
 	int GetPersonalityIndividualFlavor(FlavorTypes eType);
 	CvEnumMap<FlavorTypes, int>& GetAllPersonalityFlavors();
 	int GetPersonalityFlavorForDiplomacy(FlavorTypes eType);
+
+	// Active flavors include strategy and custom adjustments to the base personality.
+	int GetActiveFlavor(FlavorTypes eType) const { return m_piActiveFlavor[eType]; }
+	int GetBasePersonalityFlavor(FlavorTypes eType) const { return m_piPersonalityFlavor[eType]; }
+	bool HasCustomFlavors() const { return m_bHasCustomFlavors; }
+	int GetCustomFlavor(FlavorTypes eType) const { return m_CustomFlavors[eType]; }
+
+	// Convert between the 0..100 custom scale and the signed deltas used by strategies.
+	static int FlavorToGameScale(int iValue);
+	static int FlavorFromGameScale(int iGame);
+	static int ShiftFlavor(int iValue, int iGameDelta);
 
 private:
 

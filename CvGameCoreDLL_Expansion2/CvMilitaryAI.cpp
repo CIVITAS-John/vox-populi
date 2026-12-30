@@ -12,6 +12,7 @@
 #include "CvDiplomacyAI.h"
 #include "CvEconomicAI.h"
 #include "CvMilitaryAI.h"
+#include "CvTacticalAnalysisMap.h" // city zone identity
 #include "CvGrandStrategyAI.h"
 #include "CvCitySpecializationAI.h"
 #include "cvStopWatch.h"
@@ -325,6 +326,8 @@ void CvMilitaryAI::Reset()
 
 	for (int iI = 0; iI < MAX_PLAYERS * NUM_TACTICAL_FLAVOR_SLOTS; iI++)
 		m_aiTacticalFlavorModifier[iI] = 0;
+	m_iNumTacticalFlavorModifierCivs = 0;
+	m_cityTacticalFlavors.clear(); // reset city orders
 
 	m_iNumFreeCarriers = 0;
 	//new unit counters
@@ -398,11 +401,56 @@ void CvMilitaryAI::Serialize(MilitaryAI& militaryAI, Visitor& visitor)
 		visitor(militaryAI.m_aiTacticalFlavorModifier);
 }
 
+// capture and destruction retire both domains of the old city.
+void CvMilitaryAI::ClearCityTacticalFlavorModifiers(PlayerTypes owner, int cityID)
+{
+	if (m_cityTacticalFlavors.empty())
+		return;
+	m_cityTacticalFlavors.erase(CityFlavorKey(std::make_pair(owner, cityID), DOMAIN_LAND));
+	m_cityTacticalFlavors.erase(CityFlavorKey(std::make_pair(owner, cityID), DOMAIN_SEA));
+}
+
+// remote areas and zones whose city has disappeared have no local order.
+const short* CvMilitaryAI::GetZoneTacticalFlavorModifiers(const CvTacticalDominanceZone* zone) const
+{
+	if (!zone || m_cityTacticalFlavors.empty())
+		return NULL;
+	const CvCity* city = zone->GetZoneCity();
+	if (!city)
+		return NULL;
+	const CityFlavorKey key(std::make_pair(city->getOwner(), city->GetID()), zone->GetDomain());
+	CityFlavorRows::const_iterator it = m_cityTacticalFlavors.find(key);
+	return it == m_cityTacticalFlavors.end() ? NULL : &it->second[0];
+}
+
 /// Serialization read
 void CvMilitaryAI::Read(FDataStream& kStream)
 {
+	m_cityTacticalFlavors.clear(); // city orders are not serialized
 	CvStreamLoadVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
+	UpdateTacticalFlavorModifierCount();
+}
+
+// returns the modifiers against one player, or NULL when they are all zero.
+const short* CvMilitaryAI::GetTacticalFlavorModifiers(PlayerTypes eOther) const
+{
+	if (eOther < 0 || eOther >= MAX_PLAYERS)
+		return NULL;
+	const short* pModifiers = &m_aiTacticalFlavorModifier[eOther * NUM_TACTICAL_FLAVOR_SLOTS];
+	for (int iSlot = 0; iSlot < NUM_TACTICAL_FLAVOR_SLOTS; iSlot++)
+		if (pModifiers[iSlot] != 0)
+			return pModifiers;
+	return NULL;
+}
+
+// recounts the players with any nonzero tactical flavor modifier.
+void CvMilitaryAI::UpdateTacticalFlavorModifierCount()
+{
+	m_iNumTacticalFlavorModifierCivs = 0;
+	for (int iPlayer = 0; iPlayer < MAX_PLAYERS; iPlayer++)
+		if (GetTacticalFlavorModifiers((PlayerTypes)iPlayer) != NULL)
+			m_iNumTacticalFlavorModifierCivs++;
 }
 
 /// Serialization write
@@ -592,21 +640,17 @@ CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitAITypes eUnitType, CvCity* pCity)
 			int iGoldCost = pCity->GetPurchaseCost(eType);
 			int iPriority = /*500*/ GD_INT_GET(AI_GOLD_PRIORITY_UNIT);
 			int iTempWeight = 100;
-			iTempWeight = pCity->GetCityStrategyAI()->GetUnitProductionAI()->CheckUnitBuildSanity(eType, false, iTempWeight, true);
-			if (iTempWeight > 0)
-			{
-				if (m_pPlayer->GetEconomicAI()->CanWithdrawMoneyForPurchase(PURCHASE_TYPE_UNIT, iGoldCost, iPriority))
-					//try with gold first
-					pUnit = pCity->PurchaseUnit(eType, YIELD_GOLD);
+			//each yield runs its own sanity check, so an unaffordable gold price cannot block faith
+			CvUnitProductionAI* pProductionAI = pCity->GetCityStrategyAI()->GetUnitProductionAI();
+			//try with gold first
+			if (pProductionAI->CheckUnitBuildSanity(eType, false, iTempWeight, true) > 0 && m_pPlayer->GetEconomicAI()->CanWithdrawMoneyForPurchase(PURCHASE_TYPE_UNIT, iGoldCost, iPriority))
+				pUnit = pCity->PurchaseUnit(eType, YIELD_GOLD);
 
-				if (pUnit)
-					bGold = true;
-				else
-				{
-					//try again with Faith (only because this is any emergency)
-					pUnit = pCity->PurchaseUnit(eType, YIELD_FAITH);
-				}
-			}
+			if (pUnit)
+				bGold = true;
+			//try again with Faith (only because this is any emergency)
+			else if (pProductionAI->CheckUnitBuildSanity(eType, false, iTempWeight, true, false, YIELD_FAITH) > 0)
+				pUnit = pCity->PurchaseUnit(eType, YIELD_FAITH);
 		}
 	}
 

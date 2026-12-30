@@ -4870,6 +4870,8 @@ void CvGame::setGameTurn(int iNewValue)
 		gDLL->netMessageDebugLog(turnMessage);
 
 		CvPreGame::setGameTurn(iNewValue);
+		// entry rules such as disengagement after a peace treaty count turns
+		CvDangerReachCache::OnAllTeamsChanged();
 		ASSERT(getGameTurn() >= 0);
 
 		setScoreDirty(true);
@@ -8573,6 +8575,7 @@ void CvGame::doTurn()
 	incrementGameTurn();
 	incrementElapsedGameTurns();
 	gDLL->PublishNewGameTurn(getGameTurn());
+	CvDangerReachCache::StartTurn();
 
 	// After disengagement ends, bump any units out of tiles where they shouldn't be
 	// Don't iterate through all tiles *and* all players, that's expensive - only check any teams where disengagement just ended
@@ -11481,6 +11484,7 @@ void CvGame::changePlotExtraCost(int iX, int iY, int iCost)
 		kExtraCost.m_iCost = iCost;
 		m_aPlotExtraCosts.push_back(kExtraCost);
 	}
+	CvDangerReachCache::OnPlotChanged(GC.getMap().plot(iX, iY));
 }
 
 //	--------------------------------------------------------------------------------
@@ -11491,6 +11495,7 @@ void CvGame::removePlotExtraCost(int iX, int iY)
 		if((*it).m_iX == iX && (*it).m_iY == iY)
 		{
 			m_aPlotExtraCosts.erase(it);
+			CvDangerReachCache::OnPlotChanged(GC.getMap().plot(iX, iY));
 			break;
 		}
 	}

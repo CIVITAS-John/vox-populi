@@ -1216,6 +1216,18 @@
 		<!-- Enables Route Planner modmod support -->
 		<Row Class="5" Name="ROUTE_PLANNER" Value="0"/>
 
+		<!-- Plan air strikes and sweeps alongside land and naval moves -->
+		<Row Class="6" Name="VOX_TACTICAL_AIR_SEARCH" Value="0"/>
+
+		<!-- Use combat flavors and the purpose of each search to score tactical moves -->
+		<Row Class="6" Name="VOX_TACTICAL_FLAVORS" Value="0"/>
+
+		<!-- Choose commands across battlefields instead of processing each zone in turn -->
+		<Row Class="6" Name="VOX_TACTICAL_OPERATIONAL_LOOP" Value="0"/>
+
+		<!-- Score moves that intercept enemy trade units or protect friendly trade units -->
+		<Row Class="6" Name="VOX_TACTICAL_TRADE_SEARCH" Value="0"/>
+
 		<!-- Enables support for JFD's Mods -->
 		<Row Class="6" Name="BALANCE_CORE_JFD" Value="0"/>
 		<!-- Events for JFD Piety -->

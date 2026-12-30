@@ -925,7 +925,7 @@ void CvPlayerTechs::Serialize(PlayerTechs& playerTechs, Visitor& visitor)
 
 	visitor(*playerTechs.m_pTechAI);
 
-	visitor(playerTechs.m_piLatestFlavorValues);
+	CvFlavorManager::SerializeFlavors(visitor, playerTechs.m_piLatestFlavorValues);
 
 	visitor(playerTechs.m_bHasUUTech);
 	visitor(playerTechs.m_bWillHaveUUTechSoon);
@@ -2300,6 +2300,7 @@ void CvTeamTechs::SetHasTech(TechTypes eIndex, bool bNewValue)
 	if(m_pabHasTech[eIndex] != bNewValue)
 	{
 		m_pabHasTech[eIndex] = bNewValue;
+		CvDangerReachCache::OnTeamChanged(m_pTeam->GetID());
 
 		if(bNewValue)
 			SetLastTechAcquired(eIndex);

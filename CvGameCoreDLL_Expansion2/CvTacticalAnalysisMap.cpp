@@ -404,6 +404,8 @@ eTacticalPosture CvTacticalDominanceZone::SelectPostureSingleZone(int iDominance
 	//are our forces mostly ranged and the enemy has a lot of melee units?
 	bool bInDangerOfCounterattack = IsWater() ? GetEnemyNavalStrength() > 3 * GetFriendlyNavalStrength() && GetFriendlyNavalRangedStrength() > 3 * GetFriendlyNavalStrength() :
 		GetEnemyMeleeStrength() > 3 * GetFriendlyMeleeStrength() && GetFriendlyRangedStrength() > 3 * GetFriendlyMeleeStrength();
+	//water zones count ships as naval strength, so compare that in place of land melee strength
+	bool bEnemyMeleeStronger = IsWater() ? GetEnemyNavalStrength() > GetFriendlyNavalStrength() : GetEnemyMeleeStrength() > GetFriendlyMeleeStrength();
 
 	//don't get into big fights over nothing
 	if (GetOwner() == NO_PLAYER)
@@ -433,7 +435,7 @@ eTacticalPosture CvTacticalDominanceZone::SelectPostureSingleZone(int iDominance
 		}
 		else if (eOverallDominance == TACTICAL_DOMINANCE_EVEN)
 		{
-			if (GetEnemyMeleeStrength() > GetFriendlyMeleeStrength())
+			if (bEnemyMeleeStronger)
 			{
 				//if we have ranged dominance, keep our risk lower
 				m_ePosture = (eRangedDominance == TACTICAL_DOMINANCE_FRIENDLY) ? TACTICAL_POSTURE_ATTRITION : TACTICAL_POSTURE_EXPLOIT_FLANKS;
@@ -459,7 +461,7 @@ eTacticalPosture CvTacticalDominanceZone::SelectPostureSingleZone(int iDominance
 
 		if (eOverallDominance == TACTICAL_DOMINANCE_ENEMY)
 		{
-			if (GetEnemyMeleeStrength() > GetFriendlyMeleeStrength())
+			if (bEnemyMeleeStronger)
 			{
 				//if we have ranged dominance, keep our risk lower
 				m_ePosture = (eRangedDominance == TACTICAL_DOMINANCE_FRIENDLY) ? TACTICAL_POSTURE_ATTRITION : TACTICAL_POSTURE_WITHDRAW;

@@ -69,24 +69,12 @@ static void CollectDangerTiles(const CvUnit* pLoopUnit, const CvPlot* origin, co
 	else
 		iFlags |= CvUnit::MOVEFLAG_IGNORE_ZOC;
 
-	ReachablePlots reachablePlots = TacticalAIHelpers::GetAllPlotsInReachThisTurn(pLoopUnit,origin,iFlags,0,pLoopUnit->maxMoves(),plotsToIgnoreForZOC, false /*bCreateIndex*/);
-
-	//for ranged every tile we can enter with movement left is a base for attack
-	const bool bRanged = pLoopUnit->IsCanAttackRanged();
-	if (bRanged)
-		attack = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(pLoopUnit,reachablePlots,false,false);
-
-	//ranged units can capture as well, and for melee every tile we can move into can be attacked
-	for (ReachablePlots::iterator moveTile=reachablePlots.begin(); moveTile!=reachablePlots.end(); ++moveTile)
-	{
-		CvPlot* pMoveTile = GC.getMap().plotByIndexUnchecked(moveTile->iPlotIndex);
-		if (!pLoopUnit->isNativeDomain(pMoveTile))
-			continue;
-		if (!bRanged)
-			attack.push_back(moveTile->iPlotIndex);
-		if (bRanged || !pMoveTile->isEnemyCity(*pLoopUnit)) //only melee units can move into enemy cities
-			capture.push_back(moveTile->iPlotIndex);
-	}
+	// Only live origins can use the retained reach and tile lists.
+	ReachablePlots reachablePlots = origin == pLoopUnit->plot() ?
+		CvDangerReachCache::GetReach(pLoopUnit,iFlags,plotsToIgnoreForZOC) :
+		TacticalAIHelpers::GetAllPlotsInReachThisTurn(pLoopUnit,origin,iFlags,0,pLoopUnit->maxMoves(),plotsToIgnoreForZOC, false /*bCreateIndex*/);
+	if (origin != pLoopUnit->plot() || !CvDangerReachCache::GetAttackTiles(pLoopUnit, reachablePlots, attack, capture))
+		CvDangerReachCache::CollectAttackTiles(pLoopUnit, reachablePlots, attack, capture);
 }
 
 bool CvDangerPlots::UpdateDangerSingleUnit(const CvUnit* pLoopUnit, bool bIgnoreVisibility, const PlotIndexContainer& plotsToIgnoreForZOC)
@@ -461,6 +449,24 @@ std::vector<CvUnit*> CvDangerPlots::GetPossibleAttackers(const CvPlot& Plot, Tea
 		return std::vector<CvUnit*>();
 
 	return m_DangerPlots[Plot.GetPlotIndex()].GetPossibleAttackers(eTeamForVisibilityCheck);
+}
+
+// the known enemy units that can move onto the plot this turn, in its native domain, melee or ranged. Unlike the
+// attackers, a ranged unit counts only where it can move, not where it can shoot. Dead units are left out.
+std::vector<CvUnit*> CvDangerPlots::GetPossibleCapturers(const CvPlot& Plot) const
+{
+	std::vector<CvUnit*> vResult;
+	if (m_DangerPlots.empty())
+		return vResult;
+
+	const DangerUnitVector& vCaptureUnits = m_DangerPlots[Plot.GetPlotIndex()].m_apCaptureUnits;
+	for (DangerUnitVector::const_iterator it = vCaptureUnits.begin(); it != vCaptureUnits.end(); ++it)
+	{
+		CvUnit* pUnit = GET_PLAYER(it->first).getUnit(it->second);
+		if (pUnit && !pUnit->isDelayedDeath() && !pUnit->IsDead())
+			vResult.push_back(pUnit);
+	}
+	return vResult;
 }
 
 bool CvDangerPlots::IsKnownAttacker(const CvUnit* pUnit) const

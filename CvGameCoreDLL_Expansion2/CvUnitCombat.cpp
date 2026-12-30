@@ -3113,6 +3113,23 @@ bool CvUnitCombat::ParadropIntercept(CvUnit& paraUnit, CvPlot& dropPlot)
 	return paraUnit.IsDead();
 }
 
+SForecastRolls gForecastRolls = { 100 };
+
+int SForecastRolls::GetRoll(int iRange) const
+{
+	return min(iRange * iPer200 / 200, max(0, iRange - 1));
+}
+
+ForecastRollScope::ForecastRollScope(int iPer200) : m_iPrevious(gForecastRolls.iPer200)
+{
+	gForecastRolls.iPer200 = iPer200;
+}
+
+ForecastRollScope::~ForecastRollScope()
+{
+	gForecastRolls.iPer200 = m_iPrevious;
+}
+
 //result is times 100
 int CvUnitCombat::DoDamageMath(int iAttackerStrength100, int iDefenderStrength100, int iDefaultDamage100, int iMaxRandomDamage100, bool bIncludeRand, const CvSeeder& randomSeed, int iModifierPercent)
 {
@@ -3126,8 +3143,7 @@ int CvUnitCombat::DoDamageMath(int iAttackerStrength100, int iDefenderStrength10
 	}
 	else
 	{
-		//just use the expected value of the random roll
-		iDamage += iMaxRandomDamage100 / 2;
+		iDamage += gForecastRolls.GetRoll(iMaxRandomDamage100);
 	}
 
 	// Calculations performed to dampen amount of damage by units that are close in strength

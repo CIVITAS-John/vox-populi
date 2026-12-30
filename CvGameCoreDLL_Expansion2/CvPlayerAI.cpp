@@ -96,7 +96,6 @@ void CvPlayerAI::AI_uninit()
 
 void CvPlayerAI::AI_reset()
 {
-	m_iCurrentCitadelTargetsTurn = -1;
 	m_bInPolicyChoice = false;
 	m_bPolicyChoicePending = false;
 	AI_uninit();
@@ -3738,40 +3737,6 @@ priority_queue<SPlotWithScore> CvPlayerAI::GetBestCultureBombPlots(const UnitTyp
 	}
 
 	return goodPlots;
-}
-
-const vector<CvPlot*>& CvPlayerAI::GetTopCitadelPlotsCached()
-{
-	const int MAX_CANDIDATES = 5;
-
-	if (m_iCurrentCitadelTargetsTurn == GC.getGame().getGameTurn())
-		return m_vCurrentCitadelTargets;
-
-	static const UnitClassTypes eGeneralClass = static_cast<UnitClassTypes>(GC.getInfoTypeForString("UNITCLASS_GREAT_GENERAL"));
-	const UnitTypes eGeneral = GetSpecificUnitType(eGeneralClass);
-
-	m_vCurrentCitadelTargets.clear();
-	priority_queue<SPlotWithScore> goodPlots = GetBestCultureBombPlots(eGeneral, vector<CvPlot*>(), false);
-	for (int i = 0; i < MAX_CANDIDATES && !goodPlots.empty(); i++)
-	{
-		SPlotWithScore candidate = goodPlots.top();
-
-		m_vCurrentCitadelTargets.push_back(candidate.pPlot);
-		goodPlots.pop();
-
-		//give up if the rest is much worse than what we just had
-		if (goodPlots.empty() || goodPlots.top().score < candidate.score * 0.7f)
-			break;
-	}
-
-	m_iCurrentCitadelTargetsTurn = GC.getGame().getGameTurn();
-	return m_vCurrentCitadelTargets;
-}
-
-bool CvPlayerAI::IsNicePlotForCitadel(const CvPlot* pPlot)
-{
-	const vector<CvPlot*>& choices = GetTopCitadelPlotsCached();
-	return std::find(choices.begin(), choices.end(), pPlot) != choices.end();
 }
 
 CvPlot* CvPlayerAI::FindBestCultureBombPlot(CvUnit* pUnit, const vector<CvPlot*>& vPlotsToAvoid)

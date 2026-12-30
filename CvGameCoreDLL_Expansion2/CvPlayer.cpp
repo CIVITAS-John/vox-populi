@@ -25794,6 +25794,9 @@ void CvPlayer::incrementGreatGeneralsCreated(bool bIsFree)
 	m_iGreatGeneralsCreated++;
 	if (bIsFree)
 		m_iFreeGreatGeneralsCreated++;
+
+	// some traits let units cross mountains after the first Great General
+	CvDangerReachCache::OnPlayerChanged(GetID());
 }
 
 int CvPlayer::getGreatAdmiralsCreated(bool bExcludeFree) const
@@ -33760,6 +33763,7 @@ void CvPlayer::changeBorderObstacleCount(int iChange)
 	if(iChange != 0)
 	{
 		m_iBorderObstacleCount = (m_iBorderObstacleCount + iChange);
+		CvDangerReachCache::OnPlayerTerritoryChanged(GetID());
 		ASSERT(getBorderObstacleCount() >= 0);
 	}
 }
@@ -33914,6 +33918,8 @@ void CvPlayer::setAlive(bool bNewValue, bool bNotify)
 
 	// Update memory values
 	m_bAlive = bNewValue;
+	// the team may have a new leader, whose city-state allies may enter its territory
+	CvDangerReachCache::OnAllTeamsChanged();
 	if (bNewValue)
 	{
 		GET_TEAM(getTeam()).changeAliveCount(1);
@@ -35253,6 +35259,9 @@ void CvPlayer::setTeam(TeamTypes eTeam)
 	GET_TEAM(getTeam()).changeNumCities(getNumCities());
 	GET_TEAM(getTeam()).changeTotalPopulation(getTotalPopulation());
 	GET_TEAM(getTeam()).changeTotalLand(getTotalLand());
+
+	// wars, borders and visibility of this player's units and land may change for everyone
+	CvDangerReachCache::OnAllTeamsChanged();
 
 	if (isMajorCiv())
 		GetDiplomacyAI()->SetTeam(eTeam);
@@ -42222,6 +42231,14 @@ CvCity* CvPlayer::addCity()
 
 void CvPlayer::deleteCity(int iID)
 {
+	// every player can have orders for this city, including its opponents.
+	for (int i = 0; i < MAX_PLAYERS; ++i)
+	{
+		CvMilitaryAI* military = GET_PLAYER((PlayerTypes)i).GetMilitaryAI();
+		if (military)
+			military->ClearCityTacticalFlavorModifiers(GetID(), iID);
+	}
+
 	m_cities.Remove(iID);
 	m_iNumUnitsSuppliedCached = -1;
 	m_iNumUnitsSuppliedCachedWarWeariness = -1;
@@ -44445,6 +44462,8 @@ void CvPlayer::processPolicies(PolicyTypes ePolicy, int iChange)
 
 	if (iChange == 0)
 		return;
+	// a policy's effects come and go here (setHasPolicy and SetPolicyBranchBlocked)
+	CvDangerReachCache::PlayerChangeScope kDangerScope(GetID());
 
 	CvPolicyEntry* pkPolicyInfo = GC.getPolicyInfo(ePolicy);
 	ASSERT(pkPolicyInfo);
@@ -47605,11 +47624,11 @@ int CvPlayer::GetPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const SUni
 	return m_pDangerPlots->GetDanger(pPlot, pUnit, unitDamageDealt, iExtraDamage, iAirAction, pCache);
 }
 
-int CvPlayer::GetPlannedPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const CvTacticalPosition& plan, int iExtraDamage, CDangerCache& cache)
+int CvPlayer::GetPlannedPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const CvTacticalPosition& plan, int iExtraDamage, CDangerCache& cache, bool bCacheAttacks)
 {
 	UpdateDangerPlotsIfDirty();
 
-	return m_pDangerPlots->GetPlannedDanger(pPlot, pUnit, plan, iExtraDamage, cache, &cache);
+	return m_pDangerPlots->GetPlannedDanger(pPlot, pUnit, plan, iExtraDamage, cache, bCacheAttacks ? &cache : NULL);
 }
 
 int CvPlayer::GetPlotDanger(const CvCity* pCity,const CvUnit* pPretendGarrison, const SUnitIDValueContainer& unitDamageDealt)

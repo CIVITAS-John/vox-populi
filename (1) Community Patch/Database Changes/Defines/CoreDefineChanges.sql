@@ -292,6 +292,11 @@ VALUES
 	('AI_TACTICAL_MAP_DOMINANCE_PERCENTAGE', 70),
 	('COMBAT_AI_OFFENSE_DAMAGEWEIGHT', 100), -- This controls how much damage an attack needs to inflict to be considered worthwhile. Default value 100. Higher -> more aggressive
 	('COMBAT_AI_OFFENSE_DANGERWEIGHT', 100), -- This controls whether ending the turn on a certain plot is acceptable (defense and offense). Default value 100. Higher -> more timid
+-- Operational loop: command limit per player turn and minimum risk for each aggression level
+	('VOX_OPERATIONAL_MAX_COMMANDS', 256),
+	('VOX_OPERATIONAL_AGGRESSION_MEDIUM_RISK', 40),
+	('VOX_OPERATIONAL_AGGRESSION_HIGH_RISK', 60),
+	('VOX_OPERATIONAL_AGGRESSION_BRAVEHEART_RISK', 90),
 -- City governor
 -- Should all be in the same ballpark, specialization decides which yield to maximize; food is always highly valued when needed
 	('AI_CITIZEN_VALUE_FOOD', 8),

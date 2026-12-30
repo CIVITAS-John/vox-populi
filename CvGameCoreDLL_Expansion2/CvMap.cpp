@@ -1176,6 +1176,7 @@ CvPlot** CvMap::getNeighborsShuffled(const CvPlot* pPlot)
 //	--------------------------------------------------------------------------------
 void CvMap::uninit()
 {
+	CvDangerReachCache::Reset();
 	m_paiNumResource.uninit();
 	m_paiNumResourceOnLand.uninit();
 
@@ -2312,6 +2313,8 @@ void CvMap::calculateAreas()
 			pLoopPlot->updateImpassable();
 		}
 	}
+	// the plots each team can pass may have changed
+	CvDangerReachCache::OnAllTeamsChanged();
 
 	//second pass: wide areas
 	for(int iI = 0; iI < numPlots(); iI++)
@@ -3037,6 +3040,8 @@ void CvMap::recalculateLandmasses()
 		if (pPlot->getArea() >= 0 && pPlot->getLandmass() >= 0)
 			pPlot->landmass()->addArea(pPlot->getArea());
 	}
+	// every landmass id and water flag may have changed: the kept attack tiles read them
+	CvDangerReachCache::OnLandmassesChanged();
 }
 
 //	--------------------------------------------------------------------------------
