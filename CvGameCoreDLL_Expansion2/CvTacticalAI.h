@@ -1893,7 +1893,7 @@ public:
 	bool isEarlyFinish(bool bExtraKill = false) const;
 	bool haveEnemies() const;
 	bool addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBadUnitID, int* piBestNoProgressScore = NULL);
-	bool isKillOrImprovedPosition(int iDangerReduction = 0) const;
+	bool isKillOrImprovedPosition(int iDangerReduction = 0, bool bAddsGarrison = false) const;
 	void countEnemiesAndCheckVisibility();
 	void refreshVolatilePlotProperties(bool bInitial = false);
 	void dropSuperfluousUnits(int iMaxUnitsToKeep);
@@ -1986,6 +1986,25 @@ public:
 	bool IsTargetToDistanceRelevant() const { return bTargetDistanceRelevant; }
 	// True when the search runs as a Withdraw
 	bool isWithdraw() const { return eSearchIntent == kSearchIntentWithdraw; }
+	// True when the operational loop runs the search, so less danger or a new garrison counts as progress.
+	// Reinforce and Gather also position units outside the loop, so they need the option and a non-barbarian player.
+	bool usesOperationalProgress() const
+	{
+		switch (eSearchIntent)
+		{
+		case kSearchIntentBattleFriendly:
+		case kSearchIntentBattleNeutral:
+		case kSearchIntentBattleEnemy:
+		case kSearchIntentCityAttack:
+		case kSearchIntentCityDefense:
+			return true;
+		case kSearchIntentReinforce:
+		case kSearchIntentGather:
+			return MOD_VOX_TACTICAL_OPERATIONAL_LOOP && ePlayer != BARBARIAN_PLAYER;
+		default:
+			return false;
+		}
+	}
 
 	// With the air search, aircraft never get the general bonus
 	bool HasSupport(DomainTypes eDomain) const { return (MOD_VOX_TACTICAL_AIR_SEARCH && eDomain == DOMAIN_AIR) ? false : (eDomain == DOMAIN_SEA ? bHasAdmiral : bHasGeneral); }
