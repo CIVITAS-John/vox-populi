@@ -191,7 +191,7 @@ public:
 	CvUnit* getSelectedUnit() const;
 	int getUnitPower(PlayerTypes eOwner = NO_PLAYER) const;
 
-	bool HasAirCover(PlayerTypes eDefendingPlayer) const;
+	int GetAirCoverChance(PlayerTypes ePlayer, const CvUnit* pDefender, int iMaxChance, const struct SUnitIDValueContainer& unitDamageDealt) const;
 	int GetInterceptorCount(PlayerTypes eAttackingPlayer, CvUnit* pAttackingUnit = NULL, bool bLandInterceptorsOnly = false, bool bVisibleInterceptorsOnly = false) const;
 	// Vox Deorum: finds the best interceptor, optionally accounting for interceptions already planned.
 	CvUnit* GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* pAttackingUnit = NULL, bool bLandInterceptorsOnly = false,
@@ -688,6 +688,7 @@ public:
 
 	bool IsJammingActive(PlayerTypes ePlayer) const;
 	void SetJammingActive(PlayerTypes ePlayer, bool bValue);
+	bool IsKnownJammed(PlayerTypes ePlayer, const struct SUnitIDValueContainer& unitDamageDealt) const;
 
 	ImprovementTypes getRevealedImprovementType(TeamTypes eTeam, bool bDebug) const;
 	ImprovementTypes getRevealedImprovementType(TeamTypes eTeam) const;

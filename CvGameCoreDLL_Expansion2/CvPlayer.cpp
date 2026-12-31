@@ -47922,18 +47922,18 @@ void CvPlayer::ChangeUnitPurchaseCostModifier(int iChange)
 	m_iUnitPurchaseCostModifier += iChange;
 }
 
-int CvPlayer::GetPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache)
+int CvPlayer::GetPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache, int* piAirDamage)
 {
 	UpdateDangerPlotsIfDirty();
 
-	return m_pDangerPlots->GetDanger(pPlot, pUnit, unitDamageDealt, iExtraDamage, iAirAction, pCache);
+	return m_pDangerPlots->GetDanger(pPlot, pUnit, unitDamageDealt, iExtraDamage, iAirAction, pCache, piAirDamage);
 }
 
-int CvPlayer::GetPlannedPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const CvTacticalPosition& plan, int iExtraDamage, CDangerCache& cache, bool bCacheAttacks)
+int CvPlayer::GetPlannedPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const CvTacticalPosition& plan, int iExtraDamage, CDangerCache& cache, bool bCacheAttacks, int* piAirDamage)
 {
 	UpdateDangerPlotsIfDirty();
 
-	return m_pDangerPlots->GetPlannedDanger(pPlot, pUnit, plan, iExtraDamage, cache, bCacheAttacks ? &cache : NULL);
+	return m_pDangerPlots->GetPlannedDanger(pPlot, pUnit, plan, iExtraDamage, cache, bCacheAttacks ? &cache : NULL, piAirDamage);
 }
 
 int CvPlayer::GetPlotDanger(const CvCity* pCity,const CvUnit* pPretendGarrison, const SUnitIDValueContainer& unitDamageDealt)

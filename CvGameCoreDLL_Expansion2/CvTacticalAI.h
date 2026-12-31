@@ -1128,7 +1128,6 @@ public:
 	bool isEdgePlot() const { return bEdgeOfTheKnownWorld; }
 	int GetAdjacentImprovementDamage() const { return nAdjacentEnemyImprovementDamage; }
 	void SetAdjacentImprovementDamage(int iValue) { nAdjacentEnemyImprovementDamage = iValue; }
-	bool hasAirCover() const { return bHasAirCover; }
 	bool isVisibleToEnemy() const { return bIsVisibleToEnemy; }
 	// These values describe the real plot for the searching player, independent of simulated moves.
 	bool isFriendlyCitadel() const { return bFriendlyCitadel; }
@@ -1194,8 +1193,6 @@ protected:
 	unsigned char bfBlockedByNonSimCombatUnit; //bitfield per domain
 	//avoid these
 	bool bIsVisibleToEnemy:1;
-	//avoid these
-	bool bHasAirCover:1;
 	//this is updated if the civilian is captured
 	bool bEnemyCivilianPresent:1;
 	//when a new plot is created we don't know its status yet
@@ -1358,18 +1355,19 @@ public:
 	const Coverage& getCoverage(const SPlannedEnemy& moved);
 
 	void clear();
-	void storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, const PlannedEnemyContainer& moved, int iDanger);
-	bool findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, const PlannedEnemyContainer& moved, int& iDanger) const;
+	void storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, const PlannedEnemyContainer& moved, int iDanger, int iAirDamage = 0);
+	bool findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, const PlannedEnemyContainer& moved, int& iDanger, int& iAirDamage) const;
 private:
 	map<pair<const CvUnit*, int>, Coverage> coverage;
 
 	struct Slot
 	{
 		DefendKey key;
-		int iDanger;
+		int iDanger; //full danger, without our interceptors
+		int iAirDamage; //the part of it that they could stop
 		unsigned iGeneration;
 
-		Slot() : iDanger(0), iGeneration(0)
+		Slot() : iDanger(0), iAirDamage(0), iGeneration(0)
 		{
 			key.iDefenderId = 0;
 			key.iPlotId = 0;

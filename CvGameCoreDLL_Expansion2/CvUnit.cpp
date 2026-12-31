@@ -25,6 +25,7 @@
 #include "CvMinorCivAI.h"
 #include "CvNotifications.h"
 #include "CvPlayerAI.h"
+#include "CvDangerPlots.h"
 #include "CvPlot.h"
 #include "CvRandom.h"
 #include "CvTeam.h"
@@ -8560,12 +8561,12 @@ int CvUnit::GetDanger(const CvPlot* pAtPlot) const
 	return GET_PLAYER( getOwner() ).GetPlotDanger(*pAtPlot,this);
 }
 
-int CvUnit::GetDanger(const CvPlot* pAtPlot, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, CDangerCache* pCache) const
+int CvUnit::GetDanger(const CvPlot* pAtPlot, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, CDangerCache* pCache, int* piAirDamage) const
 {
 	if (!pAtPlot)
 		pAtPlot = plot();
 
-	return GET_PLAYER( getOwner() ).GetPlotDanger(*pAtPlot,this,unitDamageDealt,iExtraDamage,AIR_ACTION_ATTACK,pCache);
+	return GET_PLAYER( getOwner() ).GetPlotDanger(*pAtPlot,this,unitDamageDealt,iExtraDamage,AIR_ACTION_ATTACK,pCache,piAirDamage);
 }
 
 //	--------------------------------------------------------------------------------
@@ -19374,6 +19375,28 @@ bool CvUnit::canIntercept() const
 }
 
 //	--------------------------------------------------------------------------------
+/// The chance that this unit stops an aircraft on the enemy's next turn if it stands on the given plot by then, or 0 if it cannot intercept
+/// from there. Interceptions already made do not matter because they reset before the enemy moves. The planned damage tells which jammers
+/// will be gone.
+int CvUnit::GetInterceptChanceAt(const CvPlot& kPlot, const SUnitIDValueContainer& unitDamageDealt) const
+{
+	if (GetAirInterceptRange() <= 0 || GetNumInterceptions() <= 0 || getInterceptChance() <= 0)
+		return 0;
+
+	if (getDomainType() == DOMAIN_AIR)
+	{
+		if (GetActivityType() != ACTIVITY_INTERCEPT)
+			return 0;
+	}
+	else if (&kPlot == plot() ? isEmbarked() : kPlot.needsEmbarkation(this))
+		return 0;
+	else if (getDomainType() == DOMAIN_LAND && kPlot.IsKnownJammed(getOwner(), unitDamageDealt))
+		return 0;
+
+	return interceptionProbability();
+}
+
+//	--------------------------------------------------------------------------------
 bool CvUnit::canCrossMountains() const
 {
 	VALIDATE_OBJECT();
@@ -26340,7 +26363,7 @@ void CvUnit::increaseInterceptionCount()
 {
 	m_iMadeInterceptionCount++;
 	m_bMovedThisTurn = true; //failsafe: intercepting means no more healing, no matter what happens with the moves
-	// Vox Deorum: an interception consumes readiness; capture the interceptor for HasAirCover.
+	// Vox Deorum: an interception consumes readiness; capture the interceptor for air strike forecasts.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
 		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 }
@@ -35663,12 +35686,66 @@ void CvUnit::UpdatePillageCombatStrength(bool bPillaged)
 void SNeighborhoodCache::clear()
 {
 	m_classMods.clear();
+	m_interceptors.clear();
+	m_airThreatPlots.clear();
 	m_defenderGiveAuras.clear();
 	m_attackerReverseGeneral.clear();
 	m_defenderReverseGeneral.clear();
 	m_boardUnits.clear();
 	m_moveBlocked.clear();
 	forgetHeldAttackerSides();
+}
+
+// The player's interceptors. Aircraft count only while on intercept duty, which they lose when our turn starts and usually get back after
+// most searches. Where each unit stands in a plan, and whether it can intercept from there, is up to the caller.
+const std::vector<SNeighborhoodCache::SInterceptor>& SNeighborhoodCache::getInterceptors(PlayerTypes ePlayer)
+{
+	std::map<PlayerTypes, std::vector<SInterceptor> >::iterator it = m_interceptors.find(ePlayer);
+	if (it != m_interceptors.end())
+		return it->second;
+
+	std::vector<SInterceptor>& interceptors = m_interceptors[ePlayer];
+	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	int iLoop = 0;
+	for (const CvUnit* pUnit = kPlayer.firstUnit(&iLoop); pUnit != NULL; pUnit = kPlayer.nextUnit(&iLoop))
+	{
+		if (pUnit->isDelayedDeath() || !pUnit->plot() || (pUnit->getDomainType() == DOMAIN_AIR && pUnit->GetActivityType() != ACTIVITY_INTERCEPT))
+			continue;
+
+		SInterceptor interceptor = { pUnit, pUnit->GetAirInterceptRange(), pUnit->interceptionProbability() };
+		if (interceptor.iRange > 0 && interceptor.iChance > 0 && pUnit->GetNumInterceptions() > 0)
+			interceptors.push_back(interceptor);
+	}
+	return interceptors;
+}
+
+// The plots where our interceptors matter to a unit that stands still. Usually there are none.
+const std::vector<const CvPlot*>& SNeighborhoodCache::getAirThreatPlots(PlayerTypes ePlayer)
+{
+	std::map<PlayerTypes, std::vector<const CvPlot*> >::iterator it = m_airThreatPlots.find(ePlayer);
+	if (it != m_airThreatPlots.end())
+		return it->second;
+
+	std::vector<const CvPlot*>& plots = m_airThreatPlots[ePlayer];
+	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	int iLoop = 0;
+	for (const CvUnit* pUnit = kPlayer.firstUnit(&iLoop); pUnit != NULL; pUnit = kPlayer.nextUnit(&iLoop))
+	{
+		if (pUnit->isDelayedDeath() || !pUnit->plot() || pUnit->getDomainType() == DOMAIN_AIR ||
+			std::find(plots.begin(), plots.end(), pUnit->plot()) != plots.end())
+			continue;
+
+		const std::vector<CvUnit*> attackers = kPlayer.GetDangerPlots()->GetPossibleAttackers(*pUnit->plot(), NO_TEAM);
+		for (size_t i = 0; i < attackers.size(); ++i)
+		{
+			if (attackers[i]->getDomainType() == DOMAIN_AIR)
+			{
+				plots.push_back(pUnit->plot());
+				break;
+			}
+		}
+	}
+	return plots;
 }
 
 // The real units on a plot as the board lists them. The search never moves real units, so the list made on first use

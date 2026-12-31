@@ -158,7 +158,8 @@ struct CvDangerPlotContents
 	};
 
 	// a tactical position, when given, supplies the tiles that predicted withdrawals moved enemy units to
-	int GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, class CDangerCache* pCache = NULL, const CvTacticalPosition* plan = NULL);
+	// the result never counts our interceptors. piAirDamage receives the part of it that they could stop
+	int GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, class CDangerCache* pCache = NULL, const CvTacticalPosition* plan = NULL, int* piAirDamage = NULL);
 	int GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage = 0, const CvTacticalPosition* plan = NULL);
 	std::vector<CvUnit*> GetPossibleAttackers(TeamTypes eTeamForVisibilityCheck) const;
 
@@ -183,7 +184,7 @@ private: // Vox Deorum: keeps the shared danger calculations internal.
 	// Vox Deorum: shares combat math with the traced calculation and compiles out the trace when unused.
 	template<bool Trace>
 	int GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage,
-		AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace, CDangerCache* pCache, const CvTacticalPosition* plan = NULL);
+		AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace, CDangerCache* pCache, const CvTacticalPosition* plan = NULL, int* piAirDamage = NULL);
 	// Vox Deorum: keeps attacker contributions from the city calculation used for a garrison.
 	template<bool Trace>
 	int GetCityDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage,
@@ -212,16 +213,23 @@ public:
 	void Uninit();
 
 	void UpdateDanger();
-	int GetDanger(const CvPlot& pPlot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage = 0, AirActionType iAirAction = AIR_ACTION_ATTACK, class CDangerCache* pCache = NULL);
+	// our interceptors reduce the danger from aircraft. a caller that passes piAirDamage gets the full danger instead, and the part
+	// of it that ApplyAirCover can reduce
+	int GetDanger(const CvPlot& pPlot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage = 0, AirActionType iAirAction = AIR_ACTION_ATTACK, class CDangerCache* pCache = NULL, int* piAirDamage = NULL);
 	int GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison = NULL, const SUnitIDValueContainer& unitDamageDealt = SUnitIDValueContainer());
 	int GetDanger(const CvPlot& pPlot, bool bFixedDamageOnly);
 
 	// the plot's threats with the units that a tactical position moved seen from their new tiles
 	void GetPlannedContents(const CvPlot& plot, const CvTacticalPosition& plan, CDangerCache& cache, CvDangerPlotContents& contents) const;
-	int GetPlannedDanger(const CvPlot& plot, const CvUnit* unit, const CvTacticalPosition& plan, int damage, CDangerCache& cache, CDangerCache* attacks);
+	int GetPlannedDanger(const CvPlot& plot, const CvUnit* unit, const CvTacticalPosition& plan, int damage, CDangerCache& cache, CDangerCache* attacks, int* piAirDamage = NULL);
 	// Vox Deorum: one source's damage on the plan, for observations
 	static int GetPlannedSourceDanger(CvDangerPlotContents& source, const CvUnit* unit, const CvCity* city,
 		const SUnitIDValueContainer& unitDamageDealt, int damage, const CvTacticalPosition& plan);
+
+	// the most that interception can take off the danger from aircraft, in percent
+	enum { MAX_AIR_COVER_CHANCE = 50 };
+	static int GetInterceptableDamage(const CvUnit* pAttacker, int iDamage);
+	static int ApplyAirCover(int iDanger, int iAirDamage, int iCoverChance);
 
 	std::vector<CvUnit*> GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const;
 	// Vox Deorum: the known enemy units that can move onto the plot this turn, melee or ranged (the capture list)
@@ -252,6 +260,8 @@ protected:
 
 	// the build turn and flags of the plots as one number for the savegame, or -1 if they were never built
 	int GetStateForSave() const;
+
+	int FinishUnitDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iDanger, int iAirDamage, int* piAirDamage) const;
 
 	bool ShouldIgnorePlayer(PlayerTypes ePlayer);
 	bool ShouldIgnoreUnit(const CvUnit* pUnit, bool bIgnoreVisibility = false);

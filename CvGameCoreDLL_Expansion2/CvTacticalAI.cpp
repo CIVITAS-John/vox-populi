@@ -8004,7 +8004,7 @@ int CDangerCache::getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttack
 	return iDealt;
 }
 
-void CDangerCache::storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, const PlannedEnemyContainer& moved, int iDanger)
+void CDangerCache::storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, const PlannedEnemyContainer& moved, int iDanger, int iAirDamage)
 {
 	DefendKey key;
 	key.iDefenderId = iDefenderId;
@@ -8020,6 +8020,7 @@ void CDangerCache::storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDama
 	if (slots[i].iGeneration == iGeneration)
 	{
 		slots[i].iDanger = iDanger;
+		slots[i].iAirDamage = iAirDamage;
 		return;
 	}
 
@@ -8032,11 +8033,12 @@ void CDangerCache::storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDama
 
 	slots[i].key = key;
 	slots[i].iDanger = iDanger;
+	slots[i].iAirDamage = iAirDamage;
 	slots[i].iGeneration = iGeneration;
 	++iSize;
 }
 
-bool CDangerCache::findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, const PlannedEnemyContainer& moved, int& iDanger) const
+bool CDangerCache::findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, const PlannedEnemyContainer& moved, int& iDanger, int& iAirDamage) const
 {
 	DefendKey key;
 	key.iDefenderId = iDefenderId;
@@ -8051,12 +8053,14 @@ bool CDangerCache::findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamag
 		if (slots[i].iGeneration == iGeneration)
 		{
 			iDanger = slots[i].iDanger;
+			iAirDamage = slots[i].iAirDamage;
 			gDangerCacheHit++;
 			return true;
 		}
 	}
 
 	iDanger = 0;
+	iAirDamage = 0;
 	gDangerCacheMiss++;
 	return false;
 }
@@ -8425,30 +8429,70 @@ static bool HasUnpredictedEscapeAt(const CvTacticalPosition& position, int iPlot
 	return false;
 }
 
-static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iSelfDamage, const CvTacticalPosition& assumedPosition)
+// Where one of our interceptors stands at the end of a plan, or NULL if the plan kills it. A unit that the search does not plan stays put.
+static const CvPlot* GetPlannedInterceptorPlot(const CvTacticalPosition& position, const CvUnit* pUnit)
+{
+	const SUnitStats* pStats = position.GetUnitStats(pUnit->GetID());
+	if (!pStats)
+		return pUnit->plot();
+	if (pStats->iSelfDamage >= pUnit->GetCurrHitPoints())
+		return NULL;
+
+	return GC.getMap().plotByIndexUnchecked(pStats->iPlotIndex);
+}
+
+// The chance that our interceptors stop an aircraft striking a plot, with each of them where the plan puts it, or where it stands now if
+// bStartingCover is set. The defender, if any, counts as if it stood on the plot. Jammers that the plan kills are ignored either way.
+static int GetSearchAirCover(const CvTacticalPosition& position, const CvUnit* pDefender, const CvPlot* pPlot, bool bStartingCover)
+{
+	const int iMaxChance = CvDangerPlots::MAX_AIR_COVER_CHANCE;
+	const vector<SNeighborhoodCache::SInterceptor>& interceptors = gTactPosStorage.getNeighborhoodCache().getInterceptors(position.getPlayer());
+	int iBest = 0;
+	for (size_t i = 0; i < interceptors.size() && iBest < iMaxChance; ++i)
+	{
+		const SNeighborhoodCache::SInterceptor& interceptor = interceptors[i];
+		if (interceptor.iChance <= iBest)
+			continue;
+
+		const CvPlot* pFrom = interceptor.pUnit == pDefender ? pPlot :
+			bStartingCover ? interceptor.pUnit->plot() : GetPlannedInterceptorPlot(position, interceptor.pUnit);
+		if (pFrom && plotDistance(*pFrom, *pPlot) <= interceptor.iRange)
+			iBest = max(iBest, interceptor.pUnit->GetInterceptChanceAt(*pFrom, position.GetUnitDamageDealt()));
+	}
+
+	return min(iBest, iMaxChance);
+}
+
+// The danger to a unit ending its turn on a plot. The shared cache holds the danger without our interceptors, because their cover depends on
+// where this plan moves them. bStartingCover reads the cover before the plan moved anything.
+static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iSelfDamage, const CvTacticalPosition& assumedPosition, bool bStartingCover = false)
 {
 	int iDanger = 0;
+	int iAirDamage = 0;
 
 	// A civilian lookup with an unpredicted escape sees the vacated plot through the plan, but that escape does not
 	// change plannedEnemies, so keep it out of the shared cache.
 	const bool bCache = !(pUnit->IsCivilianUnit() && HasUnpredictedEscapeAt(assumedPosition, pPlot->GetPlotIndex()));
 	//first try the cache
 	CDangerCache& cache = gTactPosStorage.getDangerCache();
-	if (!bCache || !cache.findDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), assumedPosition.getPlannedEnemies(), iDanger))
+	if (!bCache || !cache.findDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), assumedPosition.getPlannedEnemies(), iDanger, iAirDamage))
 	{
 		// Vox Deorum: a cached pair holds average rolls, and would hide damage calls from a probe.
 		const bool bCacheAttacks = gForecastRolls.IsAverage();
 		//predicted retreats change where the threats come from, and can vacate the plot a civilian would stand on
 		iDanger = assumedPosition.getPlannedEnemies().empty() && !(assumedPosition.hasEscape() && pUnit->IsCivilianUnit())
-			? pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, bCacheAttacks ? &cache : NULL)
-			: GET_PLAYER(pUnit->getOwner()).GetPlannedPlotDanger(*pPlot, pUnit, assumedPosition, iSelfDamage, cache, bCacheAttacks);
+			? pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, bCacheAttacks ? &cache : NULL, &iAirDamage)
+			: GET_PLAYER(pUnit->getOwner()).GetPlannedPlotDanger(*pPlot, pUnit, assumedPosition, iSelfDamage, cache, bCacheAttacks, &iAirDamage);
 		//can happen with garrisons, catch this case as it messes up the math
 		if (iDanger == INT_MAX)
 			iDanger = 10 * pUnit->GetMaxHitPoints();
 
 		if (bCache)
-			cache.storeDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), assumedPosition.getPlannedEnemies(), iDanger);
+			cache.storeDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), assumedPosition.getPlannedEnemies(), iDanger, iAirDamage);
 	}
+
+	if (iAirDamage > 0)
+		iDanger = CvDangerPlots::ApplyAirCover(iDanger, iAirDamage, GetSearchAirCover(assumedPosition, pUnit, pPlot, bStartingCover));
 
 	//live danger skips a unit on its own plot, but after withdrawing it can attack back from the adjacent range.
 	//this correction stays outside the shared cache. a predicted retreat moves the defender, so it needs none
@@ -10334,9 +10378,6 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 		else
 			iResult += 7 + iNumAdjFriendlies;
 	}
-	//when in doubt, stay under air cover
-	if (testPlot->hasAirCover())
-		iResult+=3;
 	//when in doubt, hide from the enemy
 	if (!testPlot->isVisibleToEnemy())
 		iResult++;
@@ -10394,7 +10435,7 @@ static int CivilianCaptureValue(const CvUnit* pCivilian)
 // Both starting scores must come from this unit in assumedPosition. Only intermediate moves use the trade score.
 static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode,
 	int iPrevPlotScore, int iFromTradeScore, int* piMoveDanger = NULL, SCargoCountSnapshot* pCargoSnapshot = NULL,
-	int* piPlacementScore = NULL, int* piDangerPenalty = NULL, const SPlacementNeighbors* pNeighbors = NULL)
+	int* piPlacementScore = NULL, int* piDangerPenalty = NULL, const SPlacementNeighbors* pNeighbors = NULL, bool bStartingCover = false)
 {
 	//default action is do nothing and invalid score (not -INT_MAX, to prevent overflows!)
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
@@ -10659,7 +10700,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 		DamageAdjacentUnits(result->unitDamage, iDamageDelta, pTestPlot, pUnit->getAoEDamageOnMove(), assumedPosition);
 
 	// assume difference in danger from AoE damage on move is negligible (it's definitely not worth the CPU time)
-	int iDanger = GetUnitDangerForPlot(pUnit, pTestPlot, unit.iSelfDamage + iSelfDamage, assumedPosition);
+	int iDanger = GetUnitDangerForPlot(pUnit, pTestPlot, unit.iSelfDamage + iSelfDamage, assumedPosition, bStartingCover);
 
 	// A Withdraw heal credit is full on a plot with zero danger and halved on a plot with danger
 	if (iHealCredit > 0 && assumedPosition.isWithdraw() && iDanger > 0)
@@ -10762,7 +10803,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 
 //stacking with combat units is allowed here!
 static STacticalAssignment* ScorePlotForNonFightingUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode,
-	int iPrevPlotScore, int* piPlacementScore = NULL, int* piDangerPenalty = NULL)
+	int iPrevPlotScore, int* piPlacementScore = NULL, int* piDangerPenalty = NULL, bool bStartingCover = false)
 {
 	//default action is do nothing and invalid score (not -INT_MAX, to prevent overflows!)
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
@@ -10812,10 +10853,20 @@ static STacticalAssignment* ScorePlotForNonFightingUnitMove(const SUnitStats& un
 
 		if (evalMode!=EM_INTERMEDIATE)
 		{
+			const int iSelfDamage = piDangerPenalty ? unit.iSelfDamage : 0;
+			int iDanger = 0;
+			if (assumedPosition.hasEscape())
+				iDanger = GetUnitDangerForPlot(pUnit, pTestPlot, iSelfDamage, assumedPosition, bStartingCover);
+			else
+			{
+				//the danger is weighed heavily below, so skip the cache, which rounds the damage dealt to the attackers
+				int iAirDamage = 0;
+				iDanger = pUnit->GetDanger(pTestPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, NULL, &iAirDamage);
+				if (iAirDamage > 0)
+					iDanger = CvDangerPlots::ApplyAirCover(iDanger, iAirDamage, GetSearchAirCover(assumedPosition, pUnit, pTestPlot, bStartingCover));
+			}
 			//catch the case with infinite danger
-			int iDanger = min(1000, assumedPosition.hasEscape()
-				? GetUnitDangerForPlot(pUnit, pTestPlot, piDangerPenalty ? unit.iSelfDamage : 0, assumedPosition)
-				: pUnit->GetDanger(pTestPlot, assumedPosition.GetUnitDamageDealt(), piDangerPenalty ? unit.iSelfDamage : 0));
+			iDanger = min(1000, iDanger);
 
 			//embarked units have limited vision so be careful
 			if (testPlot->isEdgePlot())
@@ -11030,7 +11081,6 @@ CvTacticalPlot::CvTacticalPlot(const CvPlot* plot, PlayerTypes ePlayer, const ve
 
 	//constant
 	bfBlockedByNonSimCombatUnit = 0;
-	bHasAirCover = pPlot->HasAirCover(ePlayer);
 	bIsVisibleToEnemy = pPlot->IsKnownVisibleToEnemy(kPlayer.GetID());
 	// Read the board once. Simulated pillages change adjacent damage separately.
 	bFriendlyCitadel = TacticalAIHelpers::IsPlayerCitadel(pPlot, ePlayer);
@@ -12304,6 +12354,7 @@ public:
 			m_layoutGeneration = 1;
 		}
 
+		bool bInterceptorChanged = false; // moved or died
 		for (int iList = 0; iList < 3; ++iList)
 		{
 			for (size_t i = 0; i < aLists[iList]->size(); ++i)
@@ -12325,6 +12376,7 @@ public:
 				if (bAlive && iStart == iEnd)
 					continue;
 
+				bInterceptorChanged |= unit.pUnit->GetAirInterceptRange() > 0;
 				STile& departure = markAffected(iStart);
 				STile& arrival = markAffected(iEnd);
 				// Exclude units killed by planned damage from both layouts.
@@ -12352,6 +12404,9 @@ public:
 					markAffected(iSlot);
 			}
 		}
+
+		if (bInterceptorChanged)
+			markCoverChanges();
 
 		// Add live occupancy to the planned changes to finish both layouts.
 		for (size_t i = 0; i < m_affected.size(); ++i)
@@ -12456,7 +12511,7 @@ public:
 			const SUnitStats* pStats = getTracked(protection.pDefender);
 			const int iDamage = pStats ? pStats->iSelfDamage : 0;
 			protection.iHitPoints = protection.pDefender->GetCurrHitPoints() - iDamage;
-			protection.iDanger = GetUnitDangerForPlot(protection.pDefender, pPlot, iDamage, *m_position);
+			protection.iDanger = GetUnitDangerForPlot(protection.pDefender, pPlot, iDamage, *m_position, eLayout == STARTING);
 		}
 		return &protection;
 	}
@@ -12506,6 +12561,21 @@ private:
 		bool bCaptureReady;
 		bool bCapturable;
 	};
+
+	// Adds the tiles where our units gain or lose protection from aircraft because an interceptor moved or died. They can be farther away than
+	// the ring around the move.
+	void markCoverChanges()
+	{
+		const vector<const CvPlot*>& plots = m_cache->getAirThreatPlots(m_position->getPlayer());
+		for (size_t i = 0; i < plots.size(); ++i)
+		{
+			const unsigned char iSlot = m_position->findTactPlotSlot(plots[i]->GetPlotIndex());
+			if (iSlot == UCHAR_MAX || isAffected(iSlot) || getStartingCounts(plots[i]).iOccupants == 0)
+				continue;
+			if (GetSearchAirCover(*m_position, NULL, plots[i], true) != GetSearchAirCover(*m_position, NULL, plots[i], false))
+				markAffected(iSlot);
+		}
+	}
 
 	// Resets a slot on first touch and adds it to the affected list once.
 	STile& markAffected(unsigned char iSlot)
@@ -12599,6 +12669,7 @@ static bool ScoreFinalPlacement(const SUnitStats& unit, unsigned char iSlot,
 	const CvPlot* pPlot = pTactPlot->getPlot();
 	const bool bCivilian = unit.pUnit->IsCivilianUnit();
 	const bool bSupport = isSupportUnit(unit.eMoveStrategy);
+	const bool bStartingCover = eLayout == SPlacementLayout::STARTING;
 	int iPlotScore = 0;
 	iDangerPenalty = 0;
 	if (!bCivilian || bSupport)
@@ -12618,9 +12689,9 @@ static bool ScoreFinalPlacement(const SUnitStats& unit, unsigned char iSlot,
 		{
 			// Unsafe combat tiles still have a numeric value.
 			const SPlacementNeighbors neighbors = layout.getNeighbors(iSlot, eLayout);
-			ScorePlotForCombatUnitMove(placement, pTactPlot, position, EM_FINAL, iPrevPlotScore, 0, NULL, &cargoSnapshot, &iPlotScore, &iDangerPenalty, &neighbors);
+			ScorePlotForCombatUnitMove(placement, pTactPlot, position, EM_FINAL, iPrevPlotScore, 0, NULL, &cargoSnapshot, &iPlotScore, &iDangerPenalty, &neighbors, bStartingCover);
 		}
-		else if (!ScorePlotForNonFightingUnitMove(placement, pTactPlot, position, EM_FINAL, iPrevPlotScore, &iPlotScore, &iDangerPenalty)->IsAcceptable())
+		else if (!ScorePlotForNonFightingUnitMove(placement, pTactPlot, position, EM_FINAL, iPrevPlotScore, &iPlotScore, &iDangerPenalty, bStartingCover)->IsAcceptable())
 			return false;
 	}
 
