@@ -32,7 +32,7 @@
 // set this to 1 in debugger if needed
 int gDebugOutput = 0;
 
-// Vox Deorum: city attack distance limits, based on the pathfinder's cost (open land = 1 per tile)
+// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/14004 - city attack distance limits, based on the pathfinder's cost (open land = 1 per tile)
 static const float ATTACK_TARGET_HALF_SCORE_COST = 16.0f; // travel cost at which a city keeps half of its score
 static const float ATTACK_TARGET_COST_FALLOFF = 4.0f; // how fast the score falls around that cost, smaller is steeper
 static const float ATTACK_TARGET_MIN_SHARE = 0.35f; // ignore cities with less than this left after distance and special reasons
@@ -1091,7 +1091,7 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 	m_potentialAttackTargets.clear();
 	m_exposedCities.clear();
 
-	typedef OptionWithScore<pair<CvAttackTarget, float> > AttackOption; // Vox Deorum: target and travel cost
+	typedef OptionWithScore<pair<CvAttackTarget, float> > AttackOption; // Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/14004 - target and travel cost
 	vector<AttackOption> vAttackOptions;
 	vector<OptionWithScore<CvAttackTarget>> vDefenseOptions;
 
@@ -1117,7 +1117,7 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 
 			CvAttackTarget target;
 			target.SetWaypoints(it->second);
-			// Vox Deorum: score the real travel cost instead of the number of tiles
+			// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/14004 - score the real travel cost instead of the number of tiles
 			const float fTravelCost = it->second.iNormalizedDistanceRaw / (float)SPath::getNormalizedDistanceBase();
 #if defined(VP64_SPEED_P7)
 			P7SetBestTargetApproach(target, m_pPlayer->GetID(), kP7Approaches, nP7Hit, nP7Miss);
@@ -1169,7 +1169,7 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 
 			CvAttackTarget target;
 			target.SetWaypoints(it->second);
-			// Vox Deorum: score the real travel cost instead of the number of tiles
+			// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/14004 - score the real travel cost instead of the number of tiles
 			const float fTravelCost = it->second.iNormalizedDistanceRaw / (float)SPath::getNormalizedDistanceBase();
 #if defined(VP64_SPEED_P7)
 			P7SetBestTargetApproach(target, m_pPlayer->GetID(), kP7Approaches, nP7Hit, nP7Miss);
@@ -1226,7 +1226,7 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 
 		int iBestScore = vAttackOptions.front().score;
 
-		// Vox Deorum: compare current enemies only with each other, so that a better city of a civ at peace does not rule them out
+		// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/14004 - compare current enemies only with each other, so that a better city of a civ at peace does not rule them out
 		int iBestWarScore = 0;
 		for (size_t i = 0; i < vAttackOptions.size(); i++)
 		{
@@ -1586,7 +1586,7 @@ int CvMilitaryAI::ScoreAttackTarget(const CvAttackTarget& target, float fTravelC
 {
 	CvCity* pTargetCity = target.GetTargetPlot()->getPlotCity();
 
-	// Vox Deorum: smooth falloff without a lower limit, based on travel cost
+	// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/14004 - smooth falloff without a lower limit, based on travel cost
 	float fDistanceShare = 1.0f / (1.0f + (float)exp((fTravelCost - ATTACK_TARGET_HALF_SCORE_COST) / ATTACK_TARGET_COST_FALLOFF));
 	float fDistWeight = fDistanceShare * (target.m_armyType == ARMY_TYPE_LAND ? 10 : 6);
 
@@ -1604,7 +1604,7 @@ int CvMilitaryAI::ScoreAttackTarget(const CvAttackTarget& target, float fTravelC
 	}
 
 	//Going after a City-State? Depends if it has allies
-	float fCityStatePenalty = 1.f; // Vox Deorum: kept apart because it does not count toward the distance limit
+	float fCityStatePenalty = 1.f; // Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/14004 - kept apart because it does not count toward the distance limit
 	if (GET_PLAYER(pTargetCity->getOwner()).isMinorCiv())
 	{
 		//in general prefer to target major players, except rome
@@ -1730,7 +1730,7 @@ int CvMilitaryAI::ScoreAttackTarget(const CvAttackTarget& target, float fTravelC
 		}
 	}
 
-	// Vox Deorum: ignore cities that are too far away, unless there is a good reason to go there
+	// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/14004 - ignore cities that are too far away, unless there is a good reason to go there
 	if (fDistanceShare * fDesirability < ATTACK_TARGET_MIN_SHARE)
 	{
 		if (GC.getLogging() && GC.getAILogging())
