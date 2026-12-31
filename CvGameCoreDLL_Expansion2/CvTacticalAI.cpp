@@ -12737,6 +12737,7 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 	int iPlotAdjustment = 0;
 	int iPlacementGain = 0;
 	int iDangerReduction = 0;
+	bool bAddsGarrison = false;
 	for (int iList = 0; iList < 3; ++iList)
 	{
 		const vector<SUnitStats>& units = *aLists[iList];
@@ -12746,6 +12747,14 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 			const int iGain = RelativeUnitPlacement(unit, *this, cargoSnapshot, layout, iDangerReduction);
 			iPlotAdjustment += getFinalPlotAdjustment(unit.iUnitID, iGain);
 			iPlacementGain += iGain;
+
+			// Did a surviving unit move into one of our cities that has no garrison?
+			if (!bAddsGarrison && unit.iPlotIndex != unit.pUnit->plot()->GetPlotIndex() &&
+				SPlacementLayout::IsAlive(unit) && unit.pUnit->CanGarrison())
+			{
+				const CvCity* pCity = GC.getMap().plotByIndexUnchecked(unit.iPlotIndex)->getPlotCity();
+				bAddsGarrison = pCity && pCity->getOwner() == getPlayer() && !pCity->HasGarrison();
+			}
 		}
 	}
 
@@ -12776,7 +12785,7 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 	//scores look good and target was killed, we're done
 	//second chance: did we kill anything (offensive), heal a unit, or at least improve the arrangement of our units (defensive)?
 	//order is important here, need to add finish moves first!
-	if (bEarlyFinish || isKillOrImprovedPosition(iDangerReduction))
+	if (bEarlyFinish || isKillOrImprovedPosition(iDangerReduction, bAddsGarrison))
 	{
 		vector<SUnitStats>& finishedUnits_w = finishedUnits.write();
 		finishedUnits_w.insert(finishedUnits_w.end(), notQuiteFinishedUnits_r.begin(), notQuiteFinishedUnits_r.end());
@@ -12792,11 +12801,11 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 }
 
 //although we try to pick "positive" moves only sometimes there are only bad choices
-bool CvTacticalPosition::isKillOrImprovedPosition(int iDangerReduction) const
+bool CvTacticalPosition::isKillOrImprovedPosition(int iDangerReduction, bool bAddsGarrison) const
 {
-	// A city defense can shelter units from threats outside the search area.
+	// An operational search can shelter units from threats outside the search area, or garrison an empty city.
 	// Count the net drop in danger penalties, including nearby friendlies that lose cover.
-	if (eSearchIntent == kSearchIntentCityDefense && iDangerReduction > 0)
+	if (usesOperationalProgress() && (iDangerReduction > 0 || bAddsGarrison))
 		return true;
 
 	//a kill by splash, area damage or support fire counts like any other
