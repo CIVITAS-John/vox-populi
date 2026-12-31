@@ -24,6 +24,11 @@
 // set this to 1 in debugger if needed
 int gDebugOutput = 0;
 
+// city attack distance limits, based on the pathfinder's cost (open land = 1 per tile)
+static const float ATTACK_TARGET_HALF_SCORE_COST = 16.0f; // travel cost at which a city keeps half of its score
+static const float ATTACK_TARGET_COST_FALLOFF = 4.0f; // how fast the score falls around that cost, smaller is steeper
+static const float ATTACK_TARGET_MIN_SHARE = 0.35f; // ignore cities with less than this left after distance and special reasons
+
 CvMilitaryAIStrategyXMLEntry::CvMilitaryAIStrategyXMLEntry(void):
 	m_piPlayerFlavorValue(NULL),
 	m_piCityFlavorValue(NULL),
@@ -821,7 +826,8 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 	m_potentialAttackTargets.clear();
 	m_exposedCities.clear();
 
-	vector<OptionWithScore<CvAttackTarget>> vAttackOptions;
+	typedef OptionWithScore<pair<CvAttackTarget, float> > AttackOption; // target and travel cost
+	vector<AttackOption> vAttackOptions;
 	vector<OptionWithScore<CvAttackTarget>> vDefenseOptions;
 
 	int iCityLoop = 0;
@@ -839,11 +845,13 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 
 			CvAttackTarget target;
 			target.SetWaypoints(it->second);
+			// score the real travel cost instead of the number of tiles
+			const float fTravelCost = it->second.iNormalizedDistanceRaw / (float)SPath::getNormalizedDistanceBase();
 			MilitaryAIHelpers::SetBestTargetApproach(target, m_pPlayer->GetID());
 
 			//keep it if it seems we can move an army there
 			if (target.m_iApproachScore > 0 && MilitaryAIHelpers::ArmyPathIsGood(it->second, m_pPlayer->GetID(), eOtherPlayer, 3))
-				vAttackOptions.push_back(OptionWithScore<CvAttackTarget>(target, ScoreAttackTarget(target)));
+				vAttackOptions.push_back(AttackOption(make_pair(target, fTravelCost), ScoreAttackTarget(target, fTravelCost)));
 
 			//and now the other way around - this is not 100% accurate because we used the wrong terrain ownership to generate the path!
 			it->second.invert();
@@ -870,11 +878,13 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 
 			CvAttackTarget target;
 			target.SetWaypoints(it->second);
+			// score the real travel cost instead of the number of tiles
+			const float fTravelCost = it->second.iNormalizedDistanceRaw / (float)SPath::getNormalizedDistanceBase();
 			MilitaryAIHelpers::SetBestTargetApproach(target, m_pPlayer->GetID());
 
 			//keep it if it seems we can move an army there
 			if (target.m_iApproachScore > 0 && MilitaryAIHelpers::ArmyPathIsGood(it->second, m_pPlayer->GetID(), eOtherPlayer, 3))
-				vAttackOptions.push_back(OptionWithScore<CvAttackTarget>(target, ScoreAttackTarget(target)));
+				vAttackOptions.push_back(AttackOption(make_pair(target, fTravelCost), ScoreAttackTarget(target, fTravelCost)));
 
 			//and now the other way around - this is not 100% accurate because we used the wrong terrain ownership to generate the path!
 			it->second.invert();
@@ -899,15 +909,28 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 		std::stable_sort(vAttackOptions.begin(), vAttackOptions.end());
 
 		int iBestScore = vAttackOptions.front().score;
+
+		// compare current enemies only with each other, so that a better city of a civ at peace does not rule them out
+		int iBestWarScore = 0;
 		for (size_t i = 0; i < vAttackOptions.size(); i++)
 		{
-			CvAttackTarget target = vAttackOptions[i].option;
+			if (m_pPlayer->IsAtWarWith(vAttackOptions[i].option.first.GetTargetPlot()->getOwner()))
+			{
+				iBestWarScore = vAttackOptions[i].score;
+				break;
+			}
+		}
+
+		for (size_t i = 0; i < vAttackOptions.size(); i++)
+		{
+			CvAttackTarget target = vAttackOptions[i].option.first;
 			int iScore = vAttackOptions[i].score;
 			if (iScore == 0)
 				continue;
 
 			//mark the best targets
-			target.m_bPreferred = (iScore > iBestScore / 3);
+			bool bAtWar = m_pPlayer->IsAtWarWith(target.GetTargetPlot()->getOwner());
+			target.m_bPreferred = (iScore > (bAtWar ? iBestWarScore : iBestScore) / 3);
 
 			//don't target a city twice with the same army type, only keep the best approach
 			if (IsPossibleAttackTarget(target.GetTargetPlot()->getPlotCity(),target.m_armyType))
@@ -919,9 +942,9 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 			{
 				CvCity* pMuster = target.GetMusterPlot()->getPlotCity();
 				CvCity* pTarget = target.GetTargetPlot()->getPlotCity();
-				CvString msg = CvString::format("%03d, %s, %sattack target: %s, muster: %s, army type: %s, score: %d",
+				CvString msg = CvString::format("%03d, %s, %sattack target: %s, muster: %s, army type: %s, score: %d, travel cost: %.2f",
 					GC.getGame().getElapsedGameTurns(), m_pPlayer->getCivilizationShortDescription(), target.IsPreferred() ? "preferred " : "",
-					pTarget->getNameNoSpace().c_str(), pMuster->getNameNoSpace().c_str(), ArmyTypeToString(target.m_armyType), iScore);
+					pTarget->getNameNoSpace().c_str(), pMuster->getNameNoSpace().c_str(), ArmyTypeToString(target.m_armyType), iScore, vAttackOptions[i].option.second);
 				CvString playerName = GetPlayer()->getCivilizationShortDescription();
 				FILogFile* pLog = LOGFILEMGR.GetLog(GetLogFileName(playerName), FILogFile::kDontTimeStamp);
 				if (pLog)
@@ -1088,35 +1111,13 @@ void MilitaryAIHelpers::SetBestTargetApproach(CvAttackTarget& target, PlayerType
 	}
 }
 
-int CvMilitaryAI::ScoreAttackTarget(const CvAttackTarget& target)
+int CvMilitaryAI::ScoreAttackTarget(const CvAttackTarget& target, float fTravelCost)
 {
 	CvCity* pTargetCity = target.GetTargetPlot()->getPlotCity();
 
-	float fDistWeightInterpolated = 1;
-	if(target.m_armyType==ARMY_TYPE_LAND)
-	{
-		// interpolate linearly between a low and a high distance
-		float fDistanceLow = 8;
-		float fWeightLow = 10;
-		float fDistanceHigh = 24;
-		float fWeightHigh = 1;
-
-		float fSlope = (fWeightHigh-fWeightLow) / (fDistanceHigh-fDistanceLow);
-		fDistWeightInterpolated = (target.GetPathLength()-fDistanceLow) * fSlope + fWeightLow;
-		fDistWeightInterpolated = min( fWeightLow, max( fWeightHigh, fDistWeightInterpolated ) );
-	}
-	else
-	{
-		// interpolate linearly between a low and a high distance
-		float fDistanceLow = 8;
-		float fWeightLow = 6;
-		float fDistanceHigh = 36;
-		float fWeightHigh = 1;
-
-		float fSlope = (fWeightHigh-fWeightLow) / (fDistanceHigh-fDistanceLow);
-		fDistWeightInterpolated = (target.GetPathLength()-fDistanceLow) * fSlope + fWeightLow;
-		fDistWeightInterpolated = min( fWeightLow, max( fWeightHigh, fDistWeightInterpolated ) );
-	}
+	// smooth falloff without a lower limit, based on travel cost
+	float fDistanceShare = 1.0f / (1.0f + (float)exp((fTravelCost - ATTACK_TARGET_HALF_SCORE_COST) / ATTACK_TARGET_COST_FALLOFF));
+	float fDistWeight = fDistanceShare * (target.m_armyType == ARMY_TYPE_LAND ? 10 : 6);
 
 	//scores for each target are estimated before calling this function
 	float fDesirability = 1.f;
@@ -1132,12 +1133,13 @@ int CvMilitaryAI::ScoreAttackTarget(const CvAttackTarget& target)
 	}
 
 	//Going after a City-State? Depends if it has allies
+	float fCityStatePenalty = 1.f; // kept apart because it does not count toward the distance limit
 	if (GET_PLAYER(pTargetCity->getOwner()).isMinorCiv())
 	{
 		//in general prefer to target major players, except rome
 		//todo: maybe also factor in other traits? austria, venice, germany, greece? what about statecraft
 		if (m_pPlayer->GetPlayerTraits()->GetCityStateCombatModifier() <= 0)
-			fDesirability /= 2;
+			fCityStatePenalty /= 2;
 
 		//unless they are allied to our enemy
 		PlayerTypes eAlly = GET_PLAYER(pTargetCity->getOwner()).GetMinorCivAI()->GetAlly();
@@ -1145,8 +1147,8 @@ int CvMilitaryAI::ScoreAttackTarget(const CvAttackTarget& target)
 		{
 			if (GET_TEAM(GET_PLAYER(eAlly).getTeam()).isAtWar(GetPlayer()->getTeam()))
 			{
-				fDesirability *= m_pPlayer->GetPlayerTraits()->GetCityStateCombatModifier() > 0 ? 200 : 100;
-				fDesirability /= 250;
+				fCityStatePenalty *= m_pPlayer->GetPlayerTraits()->GetCityStateCombatModifier() > 0 ? 200 : 100;
+				fCityStatePenalty /= 250;
 			}
 		}
 		else if (m_pPlayer->IsAtWarAnyMajor() && !m_pPlayer->IsAtWarWith(pTargetCity->getOwner()))
@@ -1157,7 +1159,7 @@ int CvMilitaryAI::ScoreAttackTarget(const CvAttackTarget& target)
 				return 0;
 			}
 			else
-				fDesirability /= 2; // reduce emphasis for rome
+				fCityStatePenalty /= 2; // reduce emphasis for rome
 		}
 	}
 
@@ -1257,11 +1259,28 @@ int CvMilitaryAI::ScoreAttackTarget(const CvAttackTarget& target)
 		}
 	}
 
+	// ignore cities that are too far away, unless there is a good reason to go there
+	if (fDistanceShare * fDesirability < ATTACK_TARGET_MIN_SHARE)
+	{
+		if (GC.getLogging() && GC.getAILogging())
+		{
+			CvCity* pMuster = target.GetMusterPlot()->getPlotCity();
+			CvString msg = CvString::format("%03d, %s, too far to attack: %s, muster: %s, army type: %s, travel cost: %.2f, desirability: %.2f",
+				GC.getGame().getElapsedGameTurns(), m_pPlayer->getCivilizationShortDescription(),
+				pTargetCity->getNameNoSpace().c_str(), pMuster->getNameNoSpace().c_str(), ArmyTypeToString(target.m_armyType), fTravelCost, fDesirability);
+			CvString playerName = GetPlayer()->getCivilizationShortDescription();
+			FILogFile* pLog = LOGFILEMGR.GetLog(GetLogFileName(playerName), FILogFile::kDontTimeStamp);
+			if (pLog)
+				pLog->Msg(msg.c_str());
+		}
+		return 0;
+	}
+
 	// Economic value / hardness of target (clamp to non-negative — maintenance can make economic value negative)
 	float fEconomicValue =  sqrt( max(0, pTargetCity->getEconomicValue( GetPlayer()->GetID() )) / float(max(1,pTargetCity->GetMaxHitPoints()-pTargetCity->getDamage())) );
 
 	//everything together now
-	int iRtnValue = (int)(target.m_iApproachScore * fDistWeightInterpolated * fDesirability * fEconomicValue);
+	int iRtnValue = (int)(target.m_iApproachScore * fDistWeight * fDesirability * fCityStatePenalty * fEconomicValue);
 
 	/*
 	if(GC.getLogging() && GC.getAILogging())
