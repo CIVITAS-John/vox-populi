@@ -202,7 +202,7 @@ public:
 
 	size_t UpdateAttackTargets();
 	map<int, SPath> GetArmyPathsFromCity(CvCity* pMusterCity, bool bWater);
-	int ScoreAttackTarget(const CvAttackTarget& target);
+	int ScoreAttackTarget(const CvAttackTarget& target, float fTravelCost); // Vox Deorum: takes the path's travel cost
 
 	// Accessors to provide military data to other AI subsystems
 	bool ShouldFightBarbarians() const;
