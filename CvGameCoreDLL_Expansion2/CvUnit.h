@@ -343,8 +343,21 @@ struct SNeighborhoodCache
 		int iDefense;
 	};
 
+	// a unit that can intercept, with its range and its chance at its current health
+	struct SInterceptor
+	{
+		const CvUnit* pUnit;
+		int iRange;
+		int iChance;
+	};
+
 	/// Forgets everything, for a new search.
 	void clear();
+	/// The player's land and sea interceptors and its aircraft on intercept duty, listed on first use. Embarked ones are included because
+	/// a plan can land them.
+	const std::vector<SInterceptor>& getInterceptors(PlayerTypes ePlayer);
+	/// The plots where a known enemy aircraft can strike one of the player's land or sea units on the real board, listed on first use.
+	const std::vector<const CvPlot*>& getAirThreatPlots(PlayerTypes ePlayer);
 	/// The nonzero per-adjacent-class modifiers of a unit, listed on first use.
 	const std::vector<SClassMod>& getClassMods(const CvUnit* pUnit);
 	/// The give auras a defender's own side lends it at a plot, from the providers still alive in the placement.
@@ -387,6 +400,8 @@ private:
 	};
 	typedef std::vector<SReverseGeneralCandidate> ReverseGeneralCandidates;
 	std::map<const CvUnit*, std::vector<SClassMod> > m_classMods;
+	std::map<PlayerTypes, std::vector<SInterceptor> > m_interceptors;
+	std::map<PlayerTypes, std::vector<const CvPlot*> > m_airThreatPlots;
 	typedef std::vector<const CvUnit*> Providers;  // aura providers that reach a plot on the real board, in their owner's order
 	typedef std::vector<std::pair<const CvUnit*, int> > ReverseGeneralProviders;  // providers and their cached area-effect modifiers
 	std::map<std::pair<const CvUnit*, int>, Providers> m_defenderGiveAuras;  // by defender and plot index
@@ -898,7 +913,7 @@ public:
 	void doHeal();
 	void DoAttrition();
 	int GetDanger(const CvPlot* pAtPlot=NULL) const;
-	int GetDanger(const CvPlot* pAtPlot, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, class CDangerCache* pCache = NULL) const;
+	int GetDanger(const CvPlot* pAtPlot, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, class CDangerCache* pCache = NULL, int* piAirDamage = NULL) const;
 
 	int ActualHealRate(const CvPlot* pPlot, bool bCheckMovement = true, const UnitRelocations* pRelocations = NULL) const;
 
@@ -1365,6 +1380,7 @@ public:
 	const UnitTypes getConvertDamageOrFullHPUnit() const;
 	void ChangeConvertDamageOrFullHPUnit(UnitTypes eUnit);
 	bool canIntercept() const;
+	int GetInterceptChanceAt(const CvPlot& kPlot, const SUnitIDValueContainer& unitDamageDealt) const;
 	int GetAirInterceptRange() const;
 	bool canCrossMountains() const;
 	int getCanCrossMountainsCount() const;

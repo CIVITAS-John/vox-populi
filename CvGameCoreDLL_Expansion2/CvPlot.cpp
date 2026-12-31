@@ -3700,49 +3700,27 @@ CvUnit* CvPlot::getBestDefender(PlayerTypes eOwner, PlayerTypes eAttackingPlayer
 }
 
 //	--------------------------------------------------------------------------------
-bool CvPlot::HasAirCover(PlayerTypes eDefendingPlayer) const
+/// The best chance that one of the player's interceptors stops an aircraft striking this plot on the enemy's next turn, up to a limit.
+/// A defender counts as if it stood on this plot.
+int CvPlot::GetAirCoverChance(PlayerTypes ePlayer, const CvUnit* pDefender, int iMaxChance, const SUnitIDValueContainer& unitDamageDealt) const
 {
-	if (eDefendingPlayer == NO_PLAYER)
-		return false;
+	if (ePlayer == NO_PLAYER)
+		return 0;
 
-	int iX = getX();
-	int iY = getY();
-	CvPlayer& kPlayer = GET_PLAYER(eDefendingPlayer);
-	const vector<PlayerTypes>& vEnemies = kPlayer.GetPlayersAtWarWith();
+	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	int iBest = pDefender && pDefender->getOwner() == ePlayer ? pDefender->GetInterceptChanceAt(*this, unitDamageDealt) : 0;
 	const vector<SAreaEffectUnitInfo>& vAreaEffectUnits = kPlayer.GetAreaEffectUnits();
-	for (vector<SAreaEffectUnitInfo>::const_iterator it = vAreaEffectUnits.begin(); it != vAreaEffectUnits.end(); ++it)
+	for (vector<SAreaEffectUnitInfo>::const_iterator it = vAreaEffectUnits.begin(); it != vAreaEffectUnits.end() && iBest < iMaxChance; ++it)
 	{
-		// Distance check
-		int iPlotDistance = plotDistance(iX, iY, it->iX, it->iY);
-		if (iPlotDistance > it->iInterceptRange)
+		if (it->iInterceptRange == 0 || plotDistance(getX(), getY(), it->iX, it->iY) > it->iInterceptRange)
 			continue;
 
-		// Is this unit jammed?
-		if (it->eDomain == DOMAIN_LAND)
-		{
-			CvPlot* pInterceptorPlot = GC.getMap().plotUnchecked(it->iX, it->iY);
-
-			bool bJammed = false;
-			for (CivsList::const_iterator it2 = vEnemies.begin(); it2 != vEnemies.end(); ++it2)
-			{
-				if (pInterceptorPlot->IsJammingActive(*it2))
-				{
-					bJammed = true;
-					break;
-				}
-			}
-
-			if (bJammed)
-				continue;
-		}
-
-		// Can this unit intercept right now?
-		CvUnit* pInterceptorUnit = kPlayer.getUnit(it->iUnitID);
-		if (pInterceptorUnit->canInterceptNow())
-			return true;
+		const CvUnit* pInterceptor = kPlayer.getUnit(it->iUnitID);
+		if (pInterceptor && pInterceptor != pDefender && !pInterceptor->isDelayedDeath())
+			iBest = max(iBest, pInterceptor->GetInterceptChanceAt(*pInterceptor->plot(), unitDamageDealt));
 	}
 
-	return false;
+	return min(iBest, iMaxChance);
 }
 
 //	--------------------------------------------------------------------------------
@@ -12261,6 +12239,35 @@ void CvPlot::SetTeamImpassable(TeamTypes eTeam, bool bValue)
 bool CvPlot::IsJammingActive(PlayerTypes ePlayer) const
 {
 	return m_bfJammingActive.GetBit(ePlayer);
+}
+
+/// Whether an enemy jammer that the player can see stops the player's land units on this plot from intercepting. A jammer that the given
+/// damage kills does not count.
+bool CvPlot::IsKnownJammed(PlayerTypes ePlayer, const SUnitIDValueContainer& unitDamageDealt) const
+{
+	const TeamTypes eTeam = GET_PLAYER(ePlayer).getTeam();
+	const vector<PlayerTypes>& vEnemies = GET_PLAYER(ePlayer).GetPlayersAtWarWith();
+	for (vector<PlayerTypes>::const_iterator it = vEnemies.begin(); it != vEnemies.end(); ++it)
+	{
+		// Jammers are rare, so this settles nearly every call. The flag alone would reveal jammers out of sight.
+		if (!IsJammingActive(*it))
+			continue;
+
+		CvPlayer& kEnemy = GET_PLAYER(*it);
+		const vector<SAreaEffectUnitInfo>& vAreaEffectUnits = kEnemy.GetAreaEffectUnits();
+		for (vector<SAreaEffectUnitInfo>::const_iterator it2 = vAreaEffectUnits.begin(); it2 != vAreaEffectUnits.end(); ++it2)
+		{
+			if (it2->iJammingRange == 0 || plotDistance(getX(), getY(), it2->iX, it2->iY) > it2->iJammingRange)
+				continue;
+
+			const CvUnit* pJammer = kEnemy.getUnit(it2->iUnitID);
+			if (pJammer && !pJammer->isDelayedDeath() && pJammer->plot()->isVisible(eTeam) && !pJammer->isInvisible(eTeam, false) &&
+				unitDamageDealt.GetValue(pJammer->GetID()) < pJammer->GetCurrHitPoints())
+				return true;
+		}
+	}
+
+	return false;
 }
 
 void CvPlot::SetJammingActive(PlayerTypes ePlayer, bool bValue)

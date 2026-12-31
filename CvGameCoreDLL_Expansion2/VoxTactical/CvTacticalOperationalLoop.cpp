@@ -6101,7 +6101,22 @@ void CvTacticalOperationalLoop::MoveArmyUnitsToSafety(const vector<CvUnit*>& vUn
 // danger by threat
 //------------------------------------------------------------------------------
 
-// Copy of CvDangerPlotContents::GetDanger(const CvUnit*, ...), listing each enemy contribution at its roll.
+// Takes the damage our interceptors stop off an aircraft's threat to a unit. The live cover of the unit's plot is looked up once, for its
+// first aircraft; iCoverChance starts at -1.
+static void ApplyAirCoverToThreat(const CvPlot& kPlot, const CvUnit* pUnit, const CvUnit* pAttacker, const SUnitIDValueContainer& unitDamageDealt,
+	int& iCoverChance, int& iDamage, int& iAreaDamage)
+{
+	const int iAirDamage = CvDangerPlots::GetInterceptableDamage(pAttacker, iDamage);
+	if (iAirDamage <= 0)
+		return;
+
+	if (iCoverChance < 0)
+		iCoverChance = kPlot.GetAirCoverChance(pUnit->getOwner(), pUnit, CvDangerPlots::MAX_AIR_COVER_CHANCE, unitDamageDealt);
+	iAreaDamage = CvDangerPlots::ApplyAirCover(iAreaDamage, CvDangerPlots::GetInterceptableDamage(pAttacker, iAreaDamage), iCoverChance);
+	iDamage = CvDangerPlots::ApplyAirCover(iDamage, iAirDamage, iCoverChance);
+}
+
+// Copy of CvDangerPlots::GetDanger(const CvPlot&, const CvUnit*, ...), listing each enemy contribution at its roll.
 // City danger uses our uncached copy, and a garrison is lost at the city-fall threshold without native's 50-HP margin.
 int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage,
 	int iExtraDamage, AirActionType eAirAction, vector<SOperationalThreatDamage>& threats, int iRisk)
@@ -6117,6 +6132,7 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 
 	//otherwise calculate from scratch
 	int iPlotDamage = 0;
+	int iCoverChance = -1;
 
 	CvCity* pFriendlyCity = pPlot->isFriendlyCity(*pUnit) ? pPlot->getPlotCity() : NULL;
 
@@ -6155,6 +6171,8 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 				int iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, pPlot, pAttacker->plot(), iDummy, false, 0, 0, true);
 				if (!pPlot->IsKnownVisibleToTeam(pAttacker->getTeam()))
 					iDamage = (iDamage * 80) / 100; //there's a chance they won't spot us
+				int iAreaDamage = 0;
+				ApplyAirCoverToThreat(*pPlot, pUnit, pAttacker, extraUnitDamage, iCoverChance, iDamage, iAreaDamage);
 				iPlotDamage += iDamage;
 				SOperationalThreatDamage threat = { it->first, it->second, false, iDamage, 0 };
 				threats.push_back(threat);
@@ -6257,6 +6275,7 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 				iDamage /= 2; //suicide attack with non suicide unit is unlikely
 				iAreaDamage /= 2;
 			}
+			ApplyAirCoverToThreat(*pPlot, pUnit, pAttacker, extraUnitDamage, iCoverChance, iDamage, iAreaDamage);
 
 			iPlotDamage += iDamage;
 			SOperationalThreatDamage threat = { it->first, it->second, false, iDamage - iAreaDamage, iAreaDamage };

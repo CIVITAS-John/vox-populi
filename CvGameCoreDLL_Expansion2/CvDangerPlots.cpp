@@ -153,14 +153,18 @@ void CvDangerPlots::GetPlannedContents(const CvPlot& plot, const CvTacticalPosit
 
 // applies the planned reach to a copy of the plot, keeping live danger and sibling branches intact
 int CvDangerPlots::GetPlannedDanger(const CvPlot& plot, const CvUnit* unit, const CvTacticalPosition& plan, int damage,
-	CDangerCache& cache, CDangerCache* attacks)
+	CDangerCache& cache, CDangerCache* attacks, int* piAirDamage)
 {
+	if (piAirDamage)
+		*piAirDamage = 0;
 	if (m_DangerPlots.empty() || !unit)
 		return 0;
 
 	CvDangerPlotContents local;
 	GetPlannedContents(plot, plan, cache, local);
-	return local.GetDanger(unit, plan.GetUnitDamageDealt(), damage, AIR_ACTION_ATTACK, attacks, &plan);
+	int iAirDamage = 0;
+	const int iDanger = local.GetDanger(unit, plan.GetUnitDamageDealt(), damage, AIR_ACTION_ATTACK, attacks, &plan, &iAirDamage);
+	return FinishUnitDanger(plot, unit, plan.GetUnitDamageDealt(), iDanger, iAirDamage, piAirDamage);
 }
 
 /// Updates the danger plots values to reflect threats across the map
@@ -434,13 +438,48 @@ int CvDangerPlots::GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison
 	return m_DangerPlots[pCity->plot()->GetPlotIndex()].GetDanger(pCity, pPretendGarrison, unitDamageDealt);
 }
 
-/// Return the maximum amount of damage a unit could take at this plot
-int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache)
+/// The part of an attacker's damage that our interceptors could stop: all of it for an aircraft, less its chance to evade them
+int CvDangerPlots::GetInterceptableDamage(const CvUnit* pAttacker, int iDamage)
 {
+	if (pAttacker->getDomainType() != DOMAIN_AIR)
+		return 0;
+
+	return iDamage * (100 - min(100, pAttacker->evasionProbability())) / 100;
+}
+
+/// Lowers the danger by the damage our interceptors are expected to stop. Danger already adds up every aircraft in range although each
+/// strikes only once, so every strike gets the full chance and nobody counts how many interceptions are left. The cap keeps one very
+/// good interceptor from hiding any number of bombers.
+int CvDangerPlots::ApplyAirCover(int iDanger, int iAirDamage, int iCoverChance)
+{
+	return iDanger - iAirDamage * range(iCoverChance, 0, (int)MAX_AIR_COVER_CHANCE) / 100;
+}
+
+/// Hands the full danger and its aircraft part to a caller that applies the cover itself, or applies the cover from the live board
+int CvDangerPlots::FinishUnitDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iDanger, int iAirDamage, int* piAirDamage) const
+{
+	if (piAirDamage)
+	{
+		*piAirDamage = iAirDamage;
+		return iDanger;
+	}
+	if (iAirDamage <= 0)
+		return iDanger;
+
+	return ApplyAirCover(iDanger, iAirDamage, Plot.GetAirCoverChance(m_ePlayer, pUnit, MAX_AIR_COVER_CHANCE, unitDamageDealt));
+}
+
+/// Return the maximum amount of damage a unit could take at this plot
+int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache, int* piAirDamage)
+{
+	if (piAirDamage)
+		*piAirDamage = 0;
 	if(m_DangerPlots.empty() || !pUnit)
 		return 0;
 
-	return m_DangerPlots[Plot.GetPlotIndex()].GetDanger(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pCache);
+	int iAirDamage = 0;
+	const int iDanger = m_DangerPlots[Plot.GetPlotIndex()].GetDanger(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pCache, NULL, &iAirDamage);
+	return FinishUnitDanger(Plot, pUnit, extraUnitDamage, iDanger, iAirDamage, piAirDamage);
 }
 
 std::vector<CvUnit*> CvDangerPlots::GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const
@@ -816,8 +855,10 @@ int CvDangerPlotContents::GetAirUnitDamage(const CvUnit* pUnit, AirActionType iA
 }
 
 // Get the maximum damage unit could receive at this plot in the next turn (update this with CvUnitCombat changes!)
-int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache, const CvTacticalPosition* plan)
+int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache, const CvTacticalPosition* plan, int* piAirDamage)
 {
+	if (piAirDamage)
+		*piAirDamage = 0;
 	if (!m_pPlot || !pUnit)
 		return 0;
 
@@ -827,6 +868,7 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 
 	//otherwise calculate from scratch
 	int iPlotDamage = 0;
+	int iAirDamage = 0; //what our interceptors could stop
 
 	CvCity* pFriendlyCity = m_pPlot->isFriendlyCity(*pUnit) ? m_pPlot->getPlotCity() : NULL;
 
@@ -867,6 +909,7 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 				if (!m_pPlot->IsKnownVisibleToTeam(pAttacker->getTeam()))
 					iDamage = (iDamage * 80) / 100; //there's a chance they won't spot us
 				iPlotDamage += iDamage;
+				iAirDamage += CvDangerPlots::GetInterceptableDamage(pAttacker, iDamage);
 			}
 		}
 
@@ -888,6 +931,8 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 			iPlotDamage += pCity->rangeCombatDamage(pUnit, false, m_pPlot);
 		}
 
+		if (piAirDamage)
+			*piAirDamage = iAirDamage;
 		return iPlotDamage;
 	}
 
@@ -928,9 +973,6 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 		if (iExtraAttackerDamage >= pAttacker->GetCurrHitPoints())
 			continue;
 
-		//todo: if the attacker is an air unit and we have interceptors around, reduce the expected damage
-		//but interceptions are hard to keep track of and bad for performance ...
-
 		const CvPlot* pOrigin = DangerOrigin(pAttacker, plan);
 		if (pOrigin != m_pPlot)
 		{
@@ -961,6 +1003,7 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 				iDamage /= 2; //suicide attack with non suicide unit is unlikely
 
 			iPlotDamage += iDamage;
+			iAirDamage += CvDangerPlots::GetInterceptableDamage(pAttacker, iDamage);
 		}
 	}
 
@@ -994,6 +1037,8 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 	iPlotDamage += m_bFlatPlotDamage ? m_pPlot->getTurnDamage(pUnit->ignoreTerrainDamage(), pUnit->ignoreFeatureDamage(), pUnit->extraTerrainDamage(), pUnit->extraFeatureDamage()) : 0;
 
 	//done
+	if (piAirDamage)
+		*piAirDamage = iAirDamage;
 	return iPlotDamage;
 }
 
