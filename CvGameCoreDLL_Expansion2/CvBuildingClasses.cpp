@@ -5738,7 +5738,7 @@ void CvCityBuildings::DoSellBuilding(BuildingTypes eIndex)
 		return;
 
 	// Can we actually do this?
-	if(!IsBuildingSellable(*pkBuildingEntry))
+	if(GetNumRealBuilding(eIndex) <= 0 || !IsBuildingSellable(*pkBuildingEntry))
 		return;
 
 	// Gold refund
