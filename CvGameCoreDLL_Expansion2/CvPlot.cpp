@@ -10149,7 +10149,8 @@ int CvPlot::calculateNatureYield(YieldTypes eYield, PlayerTypes ePlayer, Feature
 
 	// impassable terrain has no base yield (but do allow coast)
 	// if worked by a city, it should have a yield.
-	if (!isValidMovePlot(ePlayer) && getOwner() != ePlayer && !isShallowWater())
+	// for display ePlayer is the owner the active player knows of, so the real owner's borders must not count.
+	if (!isValidMovePlot(ePlayer, !bDisplay) && getOwner() != ePlayer && !isShallowWater())
 	{
 		iYield = 0;
 	} 
