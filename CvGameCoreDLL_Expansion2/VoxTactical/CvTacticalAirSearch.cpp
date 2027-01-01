@@ -643,13 +643,93 @@ CvUnit* TacticalAIHelpers::GetBestInterceptorInPosition(const CvPlot* pTargetPlo
 	return pBestUnit;
 }
 
-// one sweep for each distinct interceptor that covers an enemy plot the aircraft can sweep from the assumed base,
-// over the covered plot nearest the real target, the lower plot index breaking ties. The pairs are (plot, interceptor),
-// ordered by interceptor ID.
-vector<pair<int, const CvUnit*> > TacticalAIHelpers::GetAirSweepPlots(const CvUnit* pUnit, const CvPlot* pBasePlot, const CvTacticalPosition& position)
+// Collects the sweep victims of GetUnopposedSweepVictims from an index of the planned board
+static void FindSweepVictims(const CvCombatPlacement& placement, const CvUnit* pUnit, const CvPlot* pTargetPlot, const CvTacticalPosition& position,
+	vector<pair<const CvUnit*, int> >& victims)
+{
+	const SUnitIDValueContainer noHits;
+	vector<SPlacedUnit> known;
+	for (int i = 0; i < RING1_PLOTS; i++)
+	{
+		const CvPlot* pPlot = iterateRingPlots(pTargetPlot, i);
+		if (!pPlot)
+			continue;
+
+		GetKnownUnitsAt(placement, pPlot, position, noHits, pUnit->getTeam(), known);
+		for (size_t j = 0; j < known.size(); j++)
+		{
+			const CvUnit* pVictim = known[j].pUnit;
+			if (!pUnit->IsGroundSweepTarget(*pVictim, *pPlot) || position.isInterceptorBaseLost(pVictim->GetID()))
+				continue;
+
+			const int iHitPoints = pVictim->GetCurrHitPoints() - position.GetUnitDamage(pVictim->GetID());
+			victims.push_back(make_pair(pVictim, min(pUnit->getGroundAttackDamage(), iHitPoints)));
+		}
+	}
+}
+
+// The units an air sweep over the target plot would damage in this position when no interceptor meets it, each with the HP it
+// would lose: the known units the plan leaves alive on the target and its neighbors, unless it has taken their base.
+// Defenders the plan has pushed away count on their new plot.
+void TacticalAIHelpers::GetUnopposedSweepVictims(const CvUnit* pUnit, const CvPlot* pTargetPlot, const CvTacticalPosition& position,
+	vector<pair<const CvUnit*, int> >& victims)
+{
+	victims.clear();
+	if (!MOD_BALANCE_AIR_UNIT_CHANGES || pUnit->getGroundAttackDamage() <= 0)
+		return;
+
+	// A held position shares one index of its planned board between all its units
+	if (gTactPosStorage.isHeld(position))
+	{
+		CvCombatPlacement& placement = gTactPosStorage.getHeldPlacement();
+		if (!placement.isBound())
+			placement.bind(position, gTactPosStorage.getNeighborhoodCache());
+		placement.setAttacker(NULL, NULL);
+		FindSweepVictims(placement, pUnit, pTargetPlot, position, victims);
+	}
+	else
+	{
+		SNeighborhoodCache cache;
+		CvCombatPlacement placement;
+		placement.bind(position, cache);
+		FindSweepVictims(placement, pUnit, pTargetPlot, position, victims);
+	}
+}
+
+// True if a unit we can see on the target plot or next to it would lose HP to the aircraft's sweep right now, should no
+// interceptor meet it. Execution asks this, since the board may differ from the plan.
+bool TacticalAIHelpers::HasVisibleGroundSweepTarget(const CvUnit* pUnit, const CvPlot* pTargetPlot)
+{
+	if (!MOD_BALANCE_AIR_UNIT_CHANGES || pUnit->getGroundAttackDamage() <= 0)
+		return false;
+
+	for (int i = 0; i < RING1_PLOTS; i++)
+	{
+		const CvPlot* pPlot = iterateRingPlots(pTargetPlot, i);
+		if (!pPlot || !pPlot->isVisible(pUnit->getTeam()))
+			continue;
+
+		for (int j = 0; j < pPlot->getNumUnits(); j++)
+		{
+			const CvUnit* pLoopUnit = pPlot->getUnitByIndex(j);
+			if (pLoopUnit && !pLoopUnit->isInvisible(pUnit->getTeam(), false) && pUnit->IsGroundSweepTarget(*pLoopUnit, *pPlot))
+				return true;
+		}
+	}
+	return false;
+}
+
+// Sorts the enemy plots the aircraft can sweep from the assumed base into those an interceptor covers and, on request, those
+// without one where the sweep would damage somebody. Each interceptor, and each set of victims, keeps the plot nearest the
+// real target, the lower plot index breaking ties.
+static void CollectAirSweepPlots(const CvUnit* pUnit, const CvPlot* pBasePlot, const CvTacticalPosition& position,
+	vector<pair<int, const CvUnit*> >& opposed, vector<int>* pUnopposed)
 {
 	//interceptor ID -> ((distance to target, plot), interceptor)
 	map<int, pair<pair<int, int>, const CvUnit*> > sweepPlots;
+	//sorted victim IDs -> (distance to target, plot)
+	map<vector<int>, pair<int, int> > unopposedPlots;
+	vector<pair<const CvUnit*, int> > victims;
 	const PlotIndexContainer& enemies = position.getEnemyPlots();
 	for (PlotIndexContainer::const_iterator it = enemies.begin(); it != enemies.end(); ++it)
 	{
@@ -661,21 +741,68 @@ vector<pair<int, const CvUnit*> > TacticalAIHelpers::GetAirSweepPlots(const CvUn
 		if (!pUnit->canAirSweepAt(pEnemyPlot->getX(), pEnemyPlot->getY(), pBasePlot))
 			continue;
 
-		const CvUnit* pInterceptor = GetBestInterceptorInPosition(pEnemyPlot, pUnit, position);
+		const CvUnit* pInterceptor = TacticalAIHelpers::GetBestInterceptorInPosition(pEnemyPlot, pUnit, position);
+		pair<int, int> value(plotDistance(*pEnemyPlot, *position.getTarget()), *it);
 		if (!pInterceptor)
+		{
+			if (!pUnopposed)
+				continue;
+			TacticalAIHelpers::GetUnopposedSweepVictims(pUnit, pEnemyPlot, position, victims);
+			if (victims.empty())
+				continue;
+
+			vector<int> victimIDs;
+			for (size_t i = 0; i < victims.size(); i++)
+				victimIDs.push_back(victims[i].first->GetID());
+			std::sort(victimIDs.begin(), victimIDs.end());
+			map<vector<int>, pair<int, int> >::iterator known = unopposedPlots.find(victimIDs);
+			if (known == unopposedPlots.end())
+				unopposedPlots[victimIDs] = value;
+			else
+				known->second = min(known->second, value);
 			continue;
+		}
 
 		int key = pInterceptor->GetID();
-		pair<int, int> value(plotDistance(*pEnemyPlot, *position.getTarget()), *it);
 		map<int, pair<pair<int, int>, const CvUnit*> >::iterator found = sweepPlots.find(key);
 		if (found == sweepPlots.end() || value < found->second.first)
 			sweepPlots[key] = make_pair(value, pInterceptor);
 	}
 
-	vector<pair<int, const CvUnit*> > result;
+	opposed.clear();
 	for (map<int, pair<pair<int, int>, const CvUnit*> >::const_iterator it = sweepPlots.begin(); it != sweepPlots.end(); ++it)
-		result.push_back(make_pair(it->second.first.second, it->second.second));
-	return result;
+		opposed.push_back(make_pair(it->second.first.second, it->second.second));
+	if (!pUnopposed)
+		return;
+	pUnopposed->clear();
+	for (map<vector<int>, pair<int, int> >::const_iterator it = unopposedPlots.begin(); it != unopposedPlots.end(); ++it)
+		pUnopposed->push_back(it->second.second);
+}
+
+// one sweep for each distinct interceptor that covers an enemy plot the aircraft can sweep from the assumed base,
+// over the covered plot nearest the real target, the lower plot index breaking ties. The pairs are (plot, interceptor),
+// ordered by interceptor ID.
+vector<pair<int, const CvUnit*> > TacticalAIHelpers::GetAirSweepPlots(const CvUnit* pUnit, const CvPlot* pBasePlot, const CvTacticalPosition& position)
+{
+	vector<pair<int, const CvUnit*> > opposed;
+	CollectAirSweepPlots(pUnit, pBasePlot, position, opposed, NULL);
+	return opposed;
+}
+
+// The plots where the aircraft's sweep expects no interceptor and damages at least one unit we know of
+vector<int> TacticalAIHelpers::GetUnopposedSweepPlots(const CvUnit* pUnit, const CvPlot* pBasePlot, const CvTacticalPosition& position)
+{
+	vector<pair<int, const CvUnit*> > opposed;
+	vector<int> unopposed;
+	CollectAirSweepPlots(pUnit, pBasePlot, position, opposed, &unopposed);
+	return unopposed;
+}
+
+// Both lists of sweep plots from one pass over the enemy plots
+void TacticalAIHelpers::GetAirSweepPlotLists(const CvUnit* pUnit, const CvPlot* pBasePlot, const CvTacticalPosition& position,
+	vector<pair<int, const CvUnit*> >& opposed, vector<int>& unopposed)
+{
+	CollectAirSweepPlots(pUnit, pBasePlot, position, opposed, &unopposed);
 }
 
 // the chance in 1/10000 that an air strike lands, against the interceptor state of the position, using the same
@@ -872,21 +999,23 @@ void CvTacticalPosition::markInterceptorBaseLost(int iUnitID)
 // An assignment does not carry its interceptor, so it is picked again here. The pick matches the scored one, because the
 // state is the one the row was scored against: a combo move only pairs such a row with a later stand-down, finish or
 // blocked row (makeNextAssignments), and none of those touch the interceptor state. Call it before the row's damage is
-// applied, since the game picks the interceptor before the attack resolves.
-void CvTacticalPosition::applyAirInterception(const STacticalAssignment& row)
+// applied, since the game picks the interceptor before the attack resolves. Returns whether there was one, which tells an
+// opposed sweep from an unopposed one.
+bool CvTacticalPosition::applyAirInterception(const STacticalAssignment& row)
 {
 	bool bAirStrike = row.eMoveType == MS_AIR && (row.eAssignmentType == A_RANGEATTACK || row.eAssignmentType == A_RANGEKILL);
 	if (row.eAssignmentType != A_AIRSWEEP && !bAirStrike)
-		return;
+		return false;
 
 	CvUnit* pAttacker = GET_PLAYER(ePlayer).getUnit(row.iUnitID);
 	const CvPlot* pTarget = GC.getMap().plotByIndexUnchecked(row.iToPlotIndex);
 	if (!pAttacker || !pTarget)
-		return;
+		return false;
 
 	CvUnit* pInterceptor = TacticalAIHelpers::GetBestInterceptorInPosition(pTarget, pAttacker, *this);
 	if (pInterceptor)
 		changeInterceptionsUsed(pInterceptor->GetID(), 1);
+	return pInterceptor != NULL;
 }
 
 // true for a unit without an aircraft group or missing from the available units, and for the lowest-ID member of its
@@ -1382,10 +1511,41 @@ static int GetAirSweepRankBonus(const SUnitStats& sweeper, const CvUnit* pInterc
 	return iBonus;
 }
 
+// Scores a sweep that expects no interceptor into the given row. It damages every known victim around the target plot and costs
+// a move but no attack. The score is the HP removed, less what earlier uncertain strikes have earned already, scaled by the
+// sweeper's own health: a hidden interceptor is a bigger risk to a wounded aircraft. The recorded damage is neither reduced nor
+// scaled, since the game deals it in full.
+static void ScorePlotForUnopposedSweep(const SUnitStats& unit, const CvPlot* pTarget, const CvTacticalPosition& assumedPosition, STacticalAssignment& result)
+{
+	const CvUnit* pUnit = unit.pUnit;
+	vector<pair<const CvUnit*, int> > victims;
+	TacticalAIHelpers::GetUnopposedSweepVictims(pUnit, pTarget, assumedPosition, victims);
+	if (victims.empty())
+		return;
+
+	int iTotalDamage = 0;
+	for (size_t i = 0; i < victims.size(); i++)
+	{
+		const CvUnit* pVictim = victims[i].first;
+		const int iHitPoints = pVictim->GetCurrHitPoints() - assumedPosition.GetUnitDamage(pVictim->GetID());
+		iTotalDamage += min(victims[i].second, max(0, iHitPoints - assumedPosition.GetUncertainUnitDamage(pVictim->GetID())));
+		result.unitDamage.ChangeValue(pVictim->GetID(), victims[i].second);
+
+		// A kill can heal the sweeper, under the conditions of CvUnitCombat::ApplyPostKillTraitEffects
+		if (victims[i].second >= iHitPoints && pUnit->getHPHealedIfDefeatEnemy() > 0 && !pUnit->IsCannotHeal(true) &&
+			(pVictim->getOwner() != BARBARIAN_PLAYER || !pUnit->IsHealIfDefeatExcludeBarbarians()))
+			result.iSelfDamage = max(result.iSelfDamage - pUnit->getHPHealedIfDefeatEnemy(), -(pUnit->getDamage() + unit.iSelfDamage));
+	}
+
+	result.iRemainingMoves = pUnit->canMoveAfterAttacking() ? unit.iMovesLeft - min(unit.iMovesLeft, (int)GD_INT_GET(MOVE_DENOMINATOR)) : 0;
+	result.SetScore(0, 0, max(1, iTotalDamage * (pUnit->GetCurrHitPoints() - unit.iSelfDamage) / pUnit->GetMaxHitPoints()));
+}
+
 // an air sweep against the best interceptor over the target plot, scored into the given row. The score is the
 // damage the sweep trades with that interceptor and nothing else, so a sweep followed by no strike earns only its fight.
 // Its ranking bonus is how much the remaining aircraft's strikes gain afterwards (GetAirSweepRankBonus). The bonus steers
-// exploration but never enters a plan score.
+// exploration but never enters a plan score. Without an interceptor it scores what the sweep hits on the ground
+// (ScorePlotForUnopposedSweep).
 void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* targetPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result)
 {
 	result.init(unit.iPlotIndex, targetPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_AIRSWEEP, GetPrevPlotScore(unit.iUnitID, assumedPosition));
@@ -1397,7 +1557,10 @@ void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedU
 
 	CvUnit* pInterceptor = TacticalAIHelpers::GetBestInterceptorInPosition(pTarget, pUnit, assumedPosition);
 	if (!pInterceptor)
+	{
+		ScorePlotForUnopposedSweep(unit, pTarget, assumedPosition, result);
 		return;
+	}
 
 	int iDamageToInterceptor = 0;
 	int iDamageToAttacker = 0;
@@ -1570,10 +1733,18 @@ static size_t ScoreAirOptions(const SUnitStats& unit, const CvUnit* pUnit, const
 	//sweeps, one for each distinct interceptor that covers an enemy plot in range, over the plot nearest the real target
 	if (pUnit->canAirSweep())
 	{
-		vector<pair<int, const CvUnit*> > sweepPlots = TacticalAIHelpers::GetAirSweepPlots(pUnit, pBasePlot, position);
+		// A hidden interceptor can turn an unopposed sweep into a fight, so an aircraft below the search's minimum HP
+		// does not look for one
+		const bool bAllowUnopposed = pUnit->GetCurrHitPoints() - unit.iSelfDamage >= gMinHpForTactsim;
+		vector<pair<int, const CvUnit*> > opposed;
+		vector<int> sweepPlots;
+		CollectAirSweepPlots(pUnit, pBasePlot, position, opposed, bAllowUnopposed ? &sweepPlots : NULL);
+		for (size_t i = 0; i < opposed.size(); i++)
+			sweepPlots.insert(sweepPlots.begin() + i, opposed[i].first);
+
 		for (size_t i = 0; i < sweepPlots.size(); i++)
 		{
-			const CvTacticalPlot* sweepPlot = position.getTactPlot(sweepPlots[i].first);
+			const CvTacticalPlot* sweepPlot = position.getTactPlot(sweepPlots[i]);
 			if (!sweepPlot)
 				continue;
 
@@ -1703,6 +1874,15 @@ static void SelectAirOptionSlot(const CvTacticalPosition& position, const SUnitI
 		key.push_back(*it);
 		key.push_back(p && p->getEnemyUnit() ? p->getEnemyUnit()->GetID() : -1);
 		key.push_back(p && p->isEnemyCity() ? p->getNumAdjacentFriendlies(CvTacticalPlot::TD_BOTH, -1) : -1);
+	}
+
+	// A defender the plan has moved can enter or leave the reach of an unopposed sweep
+	const PlannedEnemyContainer& moved = position.getPlannedEnemies();
+	key.push_back((int)moved.size());
+	for (size_t i = 0; i < moved.size(); i++)
+	{
+		key.push_back(moved[i].pUnit->GetID());
+		key.push_back(moved[i].iPlotIndex);
 	}
 
 	// Only tracked jammers can move or die during this search (see isInterceptorJammed).

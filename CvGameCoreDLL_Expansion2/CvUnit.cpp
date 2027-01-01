@@ -29928,6 +29928,25 @@ bool CvUnit::airSweep(int iX, int iY)
 	return true;
 }
 
+//	--------------------------------------------------------------------------------
+/// Does our air sweep damage this unit on this plot when no interceptor meets it? It hits enemy aircraft and units able to
+/// intercept, on land owned by anyone but us. Missiles, carried aircraft and units that are already dying are spared.
+bool CvUnit::IsGroundSweepTarget(const CvUnit& target, const CvPlot& plot) const
+{
+	if (plot.getOwner() == NO_PLAYER || plot.getOwner() == getOwner())
+		return false;
+	if (!target.canIntercept() && target.getDomainType() != DOMAIN_AIR)
+		return false;
+	if (target.isSuicide() || target.isCargo())
+		return false;
+	if (target.isDelayedDeath() || target.IsDead())
+		return false;
+
+	return GET_TEAM(target.getTeam()).isAtWar(getTeam());
+}
+
+//	--------------------------------------------------------------------------------
+/// An air sweep that met no interceptor: reveal the plot and its neighbors for this turn and damage the sweep's targets there
 bool CvUnit::attemptGroundAttacks(const CvPlot& pPlot)
 {
 	bool bFoundSomething = false;
@@ -29946,26 +29965,18 @@ bool CvUnit::attemptGroundAttacks(const CvPlot& pPlot)
 			CvPlot* pLoopPlot = ::plotXYWithRangeCheck(pPlot.getX(), pPlot.getY(), i, j, iRange);
 			if (NULL != pLoopPlot)
 			{
+				// A passing look: take the sight back at once, so it does not outlast the turn
 				pLoopPlot->changeVisibilityCount(getTeam(), 1, NO_INVISIBLE, false, false, this);
+				pLoopPlot->changeVisibilityCount(getTeam(), -1, NO_INVISIBLE, false, false, this);
 
-				if (pLoopPlot->getOwner() == NO_PLAYER || pLoopPlot->getOwner() == getOwner())
-					continue;
-
-				const IDInfo* pUnitNode = pLoopPlot->headUnitNode();
-				while (pUnitNode != NULL)
+				// A carrier that dies takes its cargo off the plot at once, so go through a copy of the unit list
+				IDInfoVector currentUnits;
+				pLoopPlot->getUnits(&currentUnits);
+				for (IDInfoVector::const_iterator itr = currentUnits.begin(); itr != currentUnits.end(); ++itr)
 				{
-					CvUnit* pLoopUnit = GetPlayerUnit(*pUnitNode);
-					pUnitNode = pLoopPlot->nextUnitNode(pUnitNode);
+					CvUnit* pLoopUnit = GetPlayerUnit(*itr);
 
-					if (pLoopUnit == NULL)
-						continue;
-					if (!pLoopUnit->canIntercept() && pLoopUnit->getDomainType() != DOMAIN_AIR)
-						continue;
-					if (pLoopUnit->isSuicide())
-						continue;
-					if (pLoopUnit->isCargo())
-						continue;
-					if (!GET_TEAM(pLoopUnit->getTeam()).isAtWar(getTeam()))
+					if (pLoopUnit == NULL || !IsGroundSweepTarget(*pLoopUnit, *pLoopPlot))
 						continue;
 
 					pLoopUnit->changeDamage(iAirSweepDamage, getOwner(), 0.25f, &strAppendText);

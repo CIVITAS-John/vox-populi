@@ -7031,8 +7031,9 @@ static int GetPlannedDeath(const CvUnit* pUnit, const CvTacticalPosition& positi
 }
 
 // The known living units the plan leaves on a plot. The certain list omits those an uncertain strike may have killed.
-static void GetKnownUnitsAt(const CvCombatPlacement& placement, const CvPlot* pPlot, const CvTacticalPosition& position,
-	const SUnitIDValueContainer& hits, TeamTypes eOurTeam, vector<SPlacedUnit>& known, vector<SPlacedUnit>* pCertainUnits = NULL)
+// Shared with the air search (CvTacticalSearchShared.h)
+void GetKnownUnitsAt(const CvCombatPlacement& placement, const CvPlot* pPlot, const CvTacticalPosition& position,
+	const SUnitIDValueContainer& hits, TeamTypes eOurTeam, vector<SPlacedUnit>& known, vector<SPlacedUnit>* pCertainUnits)
 {
 	vector<SPlacedUnit> units;
 	placement.getUnitsAt(pPlot, units);
@@ -13406,6 +13407,20 @@ void CvTacticalPosition::getPlotsWithChangedVisibility(const STacticalAssignment
 
 	CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(assignment.iUnitID);
 	CvPlot* pNewPlot = GC.getMap().plotByIndexUnchecked(assignment.iToPlotIndex);
+
+	// A sweep that meets no interceptor shows its target and the neighbors, whatever the line of sight. Plots an earlier
+	// command has shown are part of the plan already.
+	if (assignment.eAssignmentType == A_AIRSWEEP)
+	{
+		for (int i = 0; i < RING1_PLOTS; ++i)
+		{
+			const CvPlot* pSweptPlot = iterateRingPlots(pNewPlot, i);
+			if (pSweptPlot && pSweptPlot->getVisibilityCount(pUnit->getTeam()) == 0 && !getTactPlot(pSweptPlot->GetPlotIndex()))
+				madeVisible.push_back(pSweptPlot->GetPlotIndex());
+		}
+		return;
+	}
+
 	// The move can change whether the unit is embarked, which changes its sight range.
 	const bool bDestinationEmbarked = pNewPlot == pUnit->plot()
 		? pUnit->isEmbarked()
@@ -13582,7 +13597,9 @@ pair<int,int> CvTacticalPosition::doVisibilityUpdate(const STacticalAssignment& 
 			if (addTacticalPlot(pPlot, vector<const CvUnit*>()))
 			{
 				//we revealed a new enemy ... need to execute moves up to here, do a danger plot update and reconsider
-				if (pPlot->isEnemyUnit(ePlayer, true, false))
+				// a sweep can also find an enemy city without a garrison, whose aircraft are new targets
+				if (pPlot->isEnemyUnit(ePlayer, true, false) || (newAssignment.eAssignmentType == A_AIRSWEEP &&
+					pPlot->isCity() && GET_PLAYER(ePlayer).IsAtWarWith(pPlot->getOwner())))
 					nNewEnemies++;
 
 #if defined(MOD_CORE_DEBUGGING)
@@ -13780,6 +13797,8 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 	bool bRecomputeAllMoves = false;
 	//newly visible plots, newly visible enemies
 	std::pair<int, int> visibilityResult(0, 0);
+	//a sweep no interceptor meets, which damages units on the ground
+	bool bUnopposedSweep = false;
 	vector<SUnitStats>& availableUnits_w = availableUnits.write();
 	
 	vector<SUnitStats>::iterator itUnit = find_if(availableUnits_w.begin(), availableUnits_w.end(), PrMatchingUnit(newAssignment.iUnitID));
@@ -13886,11 +13905,15 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 	case A_AIRSWEEP:
 	{
 		// The sweeper spends an attack and a move, takes the interceptor's reply, and the interceptor
-		// spends an interception and takes the sweep damage
+		// spends an interception and takes the sweep damage. Without an interceptor the sweep keeps its attack, shows the
+		// plots around the target and damages the units in the record.
 		itUnit->iMovesLeft = newAssignment.iRemainingMoves;
-		itUnit->iAttacksLeft--;
 		itUnit->iSelfDamage += newAssignment.iSelfDamage;
-		applyAirInterception(newAssignment);
+		bUnopposedSweep = !applyAirInterception(newAssignment);
+		if (bUnopposedSweep)
+			visibilityResult = doVisibilityUpdate(newAssignment);
+		else
+			itUnit->iAttacksLeft--;
 		for (SUnitIDValueContainer::const_iterator it = newAssignment.unitDamage.begin(); it != newAssignment.unitDamage.end(); ++it)
 			ChangeUnitDamage((*it).first, (*it).second);
 		break;
@@ -14049,7 +14072,7 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 	//splash and area damage can kill enemies around the target. applyEscape has done this for its rows.
 	// a shot can also kill enemies sharing the target's tile
 	const bool bShot = newAssignment.eAssignmentType == A_RANGEATTACK || newAssignment.eAssignmentType == A_RANGEKILL;
-	const bool bCasualties = !newAssignment.escape && removeCasualties(newAssignment, bShot);
+	const bool bCasualties = !newAssignment.escape && removeCasualties(newAssignment, bShot || bUnopposedSweep);
 
 	//a later kill takes a moved defender off the board
 	if (hasEscape())
@@ -14104,8 +14127,9 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 	{
 		//when in doubt, increasing our visibility is good
 		//but only for our first line units ... need to be careful with the others
+		//a sweep looks from its base, so it earns this without moves left too
 		STacticalAssignment modifiedAssignment = newAssignment;
-		if (newAssignment.iRemainingMoves > 0)
+		if (newAssignment.iRemainingMoves > 0 || bUnopposedSweep)
 		{
 			modifiedAssignment.AddScore(0, visibilityResult.first, 0);
 		}
@@ -14271,6 +14295,8 @@ static bool tacticalPositionIsEquivalentToAnyChild(const CvTacticalPosition* ref
 
 	// rows compare equal whether or not their forecast counts a support move, but a later withdrawal
 	// rejects only the ones that do, so such positions are not interchangeable
+	// A sweep row also compares equal whether or not it met an interceptor, which decides if it spent an attack. The damage
+	// it dealt and took tells the two apart.
 	const int iFirst = static_cast<int>(nShared);
 	const int iCount = static_cast<int>(ref->GetNumAssignments());
 	for (int i = iFirst; i < iCount; i++)
@@ -14278,7 +14304,11 @@ static bool tacticalPositionIsEquivalentToAnyChild(const CvTacticalPosition* ref
 		const STacticalAssignment& row = ref->GetAssignment(i);
 		bool bFound = false;
 		for (int j = iFirst; j < iCount && !bFound; j++)
-			bFound = row == current->GetAssignment(j) && row.eSupportTiming == current->GetAssignment(j).eSupportTiming;
+		{
+			const STacticalAssignment& other = current->GetAssignment(j);
+			bFound = row == other && row.eSupportTiming == other.eSupportTiming && (row.eAssignmentType != A_AIRSWEEP ||
+				(row.iSelfDamage == other.iSelfDamage && SameDamage(row.unitDamage, other.unitDamage)));
+		}
 		if (!bFound)
 			return false;
 	}
@@ -16889,11 +16919,12 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			break;
 		}
 		case A_AIRSWEEP:
-			// A sweep needs an interceptor over the target when it flies. Without one the row is skipped, so the
-			// sweep's ground attack fallback never fires, and its outcome never fails the plan.
+			// A sweep flies if it meets an interceptor over the target, or if it damages a unit we can see there or next
+			// to it. Otherwise the row is skipped. Its outcome never fails the plan.
 			bPrecondition = true;
 			bPostcondition = true;
-			if (pUnit->plot() == pFromPlot && pUnit->canAirSweepAt(pToPlot->getX(), pToPlot->getY()) && pToPlot->GetBestInterceptor(ePlayer, pUnit) != NULL)
+			if (pUnit->plot() == pFromPlot && pUnit->canAirSweepAt(pToPlot->getX(), pToPlot->getY()) &&
+				(pToPlot->GetBestInterceptor(ePlayer, pUnit) != NULL || TacticalAIHelpers::HasVisibleGroundSweepTarget(pUnit, pToPlot)))
 				pUnit->PushMission(CvTypes::getMISSION_AIR_SWEEP(), pToPlot->getX(), pToPlot->getY());
 			break;
 		case A_PILLAGE:
@@ -16920,8 +16951,8 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			if (vAssignments[i].eMoveType == MS_AIR)
 			{
 				// An aircraft that did not act pushes no mission and stays available, for example for patrols.
-				// One that has used up its attacks is done for the turn.
-				if (pUnit->getNumAttacksMadeThisTurn() > 0 && pUnit->isOutOfAttacks())
+				// One that has used up its attacks or its moves is done for the turn.
+				if (pUnit->getMoves() <= 0 || (pUnit->getNumAttacksMadeThisTurn() > 0 && pUnit->isOutOfAttacks()))
 				{
 					finishedUnits.push_back(pUnit->GetID());
 					if (pGate) partialFinishes.push_back(pUnit->GetID());
