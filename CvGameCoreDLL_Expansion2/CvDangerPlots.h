@@ -130,6 +130,7 @@ struct UnitDangerEstimate
 
 class CvTacticalPosition;
 class CDangerCache;
+struct SPlacedUnit;
 struct CvDangerPlotContents
 {
 	CvDangerPlotContents()
@@ -231,6 +232,9 @@ public:
 	enum { MAX_AIR_COVER_CHANCE = 50 };
 	static int GetInterceptableDamage(const CvUnit* pAttacker, int iDamage);
 	static int ApplyAirCover(int iDanger, int iAirDamage, int iCoverChance);
+	// a missile fired at a city hits its best defender, as in combat
+	static const CvUnit* ApplyMissileToCity(const CvCity* pCity, const CvUnit* pMissile, int iMissileSelfDamage, const CvUnit* pPretendGarrison,
+		std::vector<SPlacedUnit>& defenders, int& iGarrisonHPLeft, int& iDamage);
 
 	std::vector<CvUnit*> GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const;
 	// Vox Deorum: the known enemy units that can move onto the plot this turn, melee or ranged (the capture list)

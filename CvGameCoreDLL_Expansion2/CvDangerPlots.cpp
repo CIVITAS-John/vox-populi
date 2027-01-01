@@ -520,6 +520,64 @@ int CvDangerPlots::ApplyAirCover(int iDanger, int iAirDamage, int iCoverChance)
 	return iDanger - iAirDamage * range(iCoverChance, 0, (int)MAX_AIR_COVER_CHANCE) / 100;
 }
 
+/// Applies an enemy missile to the unit it would hit in a friendly city. Like combat, it picks the best defender, which can differ from the garrison.
+/// Returns that unit and its damage, or NULL if the attacker sees no surviving defender. The caller keeps the defenders and their damage for the next missile.
+const CvUnit* CvDangerPlots::ApplyMissileToCity(const CvCity* pCity, const CvUnit* pMissile, int iMissileSelfDamage, const CvUnit* pPretendGarrison,
+	std::vector<SPlacedUnit>& defenders, int& iGarrisonHPLeft, int& iDamage)
+{
+	iDamage = 0;
+	CvPlot* pCityPlot = pCity->plot();
+	if (defenders.empty())
+	{
+		CvCombatPlacement().getUnitsAt(pCityPlot, defenders);
+
+		// A unit that would move in replaces the defender of its own domain. Insert it where the plot would list it.
+		if (pPretendGarrison && pPretendGarrison->getTeam() == pCity->getTeam() && pPretendGarrison->plot() != pCityPlot)
+		{
+			size_t iInsert = 0;
+			for (size_t i = 0; i < defenders.size(); )
+			{
+				const CvUnit* pDefender = defenders[i].pUnit;
+				if (pDefender->IsCanDefend() && pDefender->getDomainType() == pPretendGarrison->getDomainType())
+				{
+					defenders.erase(defenders.begin() + i);
+					continue;
+				}
+				++i;
+				if (isBeforeUnitCycle(pDefender, pPretendGarrison))
+					iInsert = i;
+			}
+			defenders.insert(defenders.begin() + iInsert, SPlacedUnit(pPretendGarrison, pCityPlot, pPretendGarrison->getMoves(), false));
+		}
+	}
+
+	const CvUnit* pGarrison = pCity->GetGarrisonedUnit();
+	std::vector<SPlacedUnit> targets;
+	for (size_t i = 0; i < defenders.size(); ++i)
+	{
+		// The garrison also shares the damage of other attacks on the city
+		if (defenders[i].pUnit == pGarrison)
+			defenders[i].iExtraDamage = pGarrison->GetCurrHitPoints() - iGarrisonHPLeft;
+		// A submarine that the attacker cannot see is no target
+		if (!defenders[i].pUnit->isInvisible(pMissile->getTeam(), false))
+			targets.push_back(defenders[i]);
+	}
+
+	const CvUnit* pTarget = pCityPlot->getBestDefender(NO_PLAYER, NO_PLAYER, pMissile, false, false, false, false, NULL, &targets);
+	for (size_t i = 0; i < defenders.size(); ++i)
+	{
+		if (!pTarget || defenders[i].pUnit != pTarget)
+			continue;
+
+		int iUnusedReferenceVariable = 0;
+		iDamage = pMissile->GetAirCombatDamage(pTarget, NULL, 0, iUnusedReferenceVariable, false, iMissileSelfDamage, defenders[i].iExtraDamage, pCityPlot);
+		defenders[i].iExtraDamage += iDamage;
+		if (pTarget == pGarrison)
+			iGarrisonHPLeft -= iDamage;
+	}
+	return pTarget;
+}
+
 /// Hands the full danger and its aircraft part to a caller that applies the cover itself, or applies the cover from the live board
 int CvDangerPlots::FinishUnitDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, int iDanger, int iAirDamage, int* piAirDamage) const
 {
@@ -1232,7 +1290,7 @@ int CvDangerPlotContents::GetDanger(const CvCity* pCity, const CvUnit* pPretendG
 }
 
 // Vox Deorum: records the attacks that contribute to the native city forecast.
-// pGarrisonHits lists the missile hits on the pretend garrison. Missiles never damage the city.
+// pGarrisonHits lists the missile hits on the pretend garrison. Missiles hit the best defender and never the city.
 template<bool Trace>
 int CvDangerPlotContents::GetCityDanger(const CvCity* pCity, const CvUnit* pPretendGarrison,
 	const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage, VoxRlStartingDangerTrace* pTrace, const CvTacticalPosition* plan,
@@ -1250,6 +1308,7 @@ int CvDangerPlotContents::GetCityDanger(const CvCity* pCity, const CvUnit* pPret
 	int iGarrisonMaxHP = pCity->GetGarrisonedUnit() ? pCity->GetGarrisonedUnit()->GetMaxHitPoints() : 0;
 	int iGarrisonHPLeft = pCity->GetGarrisonedUnit() ? pCity->GetGarrisonedUnit()->GetCurrHitPoints() : 0;
 	int iGarrisonDamage = 0; // called by reference
+	std::vector<SPlacedUnit> cityDefenders; // filled by the first missile
 
 	for (DangerUnitVector::iterator it = m_apUnits.begin(); it < m_apUnits.end(); ++it)
 	{
@@ -1276,18 +1335,13 @@ int CvDangerPlotContents::GetCityDanger(const CvCity* pCity, const CvUnit* pPret
 					// Always assume interception is successful
 					iInterceptDamage = pInterceptor->GetInterceptionDamage(pUnit, false, m_pPlot);
 				}
-				// Missiles always attack the unit in the city
+				// Missiles always attack a unit in the city
 				if (pUnit->AI_getUnitAIType() == UNITAI_MISSILE_AIR)
 				{
-					const CvUnit* pGarrison = pCity->GetGarrisonedUnit();
-					if (pGarrison && !pGarrison->isDelayedDeath() && iGarrisonHPLeft > 0)
-					{
-						int iUnusedReferenceVariable = 0;
-						int iMissileDamage = pUnit->GetAirCombatDamage(pGarrison, NULL, 0, iUnusedReferenceVariable, false, iInterceptDamage + iExtraAttackerDamage,
-							pGarrison->GetCurrHitPoints() - iGarrisonHPLeft, m_pPlot);
-						if (pGarrisonHits && pGarrison == pPretendGarrison) pGarrisonHits->push_back(std::make_pair(pUnit, iMissileDamage));
-						iGarrisonHPLeft -= iMissileDamage;
-					}
+					int iMissileDamage = 0;
+					const CvUnit* pHit = CvDangerPlots::ApplyMissileToCity(pCity, pUnit, iInterceptDamage + iExtraAttackerDamage, pPretendGarrison, cityDefenders, iGarrisonHPLeft, iMissileDamage);
+					if (pGarrisonHits && pHit && pHit == pPretendGarrison)
+						pGarrisonHits->push_back(std::make_pair(pUnit, iMissileDamage));
 					continue;
 				}
 				int iDamage = pUnit->GetAirCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iInterceptDamage + iExtraAttackerDamage, iExtraSelfDamage, m_pPlot);
