@@ -218,7 +218,7 @@ protected:
 	void UpdateDangerInternal(const PlotIndexContainer& plotsToIgnoreForZOC, bool bTurnChange, bool bWarChange);
 	bool UpdateDangerSingleUnit(const CvUnit* pUnit, bool bIgnoreVisibility, const PlotIndexContainer& plotsToIgnoreForZOC);
 
-	int FinishUnitDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iDanger, int iAirDamage, int* piAirDamage) const;
+	int FinishUnitDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, int iDanger, int iAirDamage, int* piAirDamage) const;
 
 	bool ShouldIgnorePlayer(PlayerTypes ePlayer);
 	bool ShouldIgnoreUnit(const CvUnit* pUnit, bool bIgnoreVisibility = false);

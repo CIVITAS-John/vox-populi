@@ -348,7 +348,7 @@ struct SNeighborhoodCache
 	{
 		const CvUnit* pUnit;
 		int iRange;
-		int iChance;
+		int iChance; // at full health, which a plan can heal the unit to
 	};
 
 	/// Forgets everything, for a new search.
@@ -1380,7 +1380,7 @@ public:
 	const UnitTypes getConvertDamageOrFullHPUnit() const;
 	void ChangeConvertDamageOrFullHPUnit(UnitTypes eUnit);
 	bool canIntercept() const;
-	int GetInterceptChanceAt(const CvPlot& kPlot, const SUnitIDValueContainer& unitDamageDealt) const;
+	int GetInterceptChanceAt(const CvPlot& kPlot, const SUnitIDValueContainer& unitDamageDealt, int iAssumedExtraDamage = 0) const;
 	int GetAirInterceptRange() const;
 	bool canCrossMountains() const;
 	int getCanCrossMountainsCount() const;
@@ -1511,7 +1511,7 @@ public:
 	void changeNukeImmuneCount(int iValue);
 	int getNukeImmuneCount() const;
 
-	int interceptionProbability() const;
+	int interceptionProbability(int iAssumedExtraDamage = 0) const;
 	int evasionProbability() const;
 	int withdrawalProbability() const;
 

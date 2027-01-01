@@ -5311,6 +5311,11 @@ int CvTacticalAI::ComputeTotalExpectedDamage(const CvTacticalTarget& kTarget, in
 	{
 		CvUnit* pAttacker = m_pPlayer->getUnit(m_CurrentMoveUnits[iI].GetID());
 
+		// An aircraft close to the target is recruited even if it may not strike it, such as a submarine under ice. It may strike something
+		// else nearby, but adds no damage here
+		if (pAttacker->getDomainType() == DOMAIN_AIR && !TacticalAIHelpers::CanAircraftStrikeThisTurn(pAttacker, pTargetPlot))
+			continue;
+
 		// Is target a unit?
 		switch(kTarget.GetTargetType())
 		{
@@ -8326,21 +8331,25 @@ static bool HasUnpredictedEscapeAt(const CvTacticalPosition& position, int iPlot
 	return false;
 }
 
-// Where one of our interceptors stands at the end of a plan, or NULL if the plan kills it. A unit that the search does not plan stays put.
-static const CvPlot* GetPlannedInterceptorPlot(const CvTacticalPosition& position, const CvUnit* pUnit)
+// Where one of our interceptors stands at the end of a plan and the damage it takes until then, or NULL if the plan kills it. A unit that the
+// search does not plan stays put.
+static const CvPlot* GetPlannedInterceptorPlot(const CvTacticalPosition& position, const CvUnit* pUnit, int& iDamage)
 {
+	iDamage = 0;
 	const SUnitStats* pStats = position.GetUnitStats(pUnit->GetID());
 	if (!pStats)
 		return pUnit->plot();
 	if (pStats->iSelfDamage >= pUnit->GetCurrHitPoints())
 		return NULL;
 
+	iDamage = pStats->iSelfDamage;
 	return GC.getMap().plotByIndexUnchecked(pStats->iPlotIndex);
 }
 
 // The chance that our interceptors stop an aircraft striking a plot, with each of them where the plan puts it, or where it stands now if
-// bStartingCover is set. The defender, if any, counts as if it stood on the plot. Jammers that the plan kills are ignored either way.
-static int GetSearchAirCover(const CvTacticalPosition& position, const CvUnit* pDefender, const CvPlot* pPlot, bool bStartingCover)
+// bStartingCover is set. The defender, if any, counts as if it stood on the plot with the given damage. Jammers that the plan kills are
+// ignored either way.
+static int GetSearchAirCover(const CvTacticalPosition& position, const CvUnit* pDefender, int iDefenderDamage, const CvPlot* pPlot, bool bStartingCover)
 {
 	const int iMaxChance = CvDangerPlots::MAX_AIR_COVER_CHANCE;
 	const vector<SNeighborhoodCache::SInterceptor>& interceptors = gTactPosStorage.getNeighborhoodCache().getInterceptors(position.getPlayer());
@@ -8351,10 +8360,17 @@ static int GetSearchAirCover(const CvTacticalPosition& position, const CvUnit* p
 		if (interceptor.iChance <= iBest)
 			continue;
 
-		const CvPlot* pFrom = interceptor.pUnit == pDefender ? pPlot :
-			bStartingCover ? interceptor.pUnit->plot() : GetPlannedInterceptorPlot(position, interceptor.pUnit);
+		int iDamage = 0;
+		const CvPlot* pFrom = interceptor.pUnit->plot();
+		if (interceptor.pUnit == pDefender)
+		{
+			pFrom = pPlot;
+			iDamage = iDefenderDamage;
+		}
+		else if (!bStartingCover)
+			pFrom = GetPlannedInterceptorPlot(position, interceptor.pUnit, iDamage);
 		if (pFrom && plotDistance(*pFrom, *pPlot) <= interceptor.iRange)
-			iBest = max(iBest, interceptor.pUnit->GetInterceptChanceAt(*pFrom, position.GetUnitDamageDealt()));
+			iBest = max(iBest, interceptor.pUnit->GetInterceptChanceAt(*pFrom, position.GetUnitDamageDealt(), iDamage));
 	}
 
 	return min(iBest, iMaxChance);
@@ -8388,7 +8404,7 @@ static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iS
 	}
 
 	if (iAirDamage > 0)
-		iDanger = CvDangerPlots::ApplyAirCover(iDanger, iAirDamage, GetSearchAirCover(assumedPosition, pUnit, pPlot, bStartingCover));
+		iDanger = CvDangerPlots::ApplyAirCover(iDanger, iAirDamage, GetSearchAirCover(assumedPosition, pUnit, iSelfDamage, pPlot, bStartingCover));
 
 	//live danger skips a unit on its own plot, but after withdrawing it can attack back from the adjacent range.
 	//this correction stays outside the shared cache. a predicted retreat moves the defender, so it needs none
@@ -10754,7 +10770,7 @@ static STacticalAssignment* ScorePlotForNonFightingUnitMove(const SUnitStats& un
 				int iAirDamage = 0;
 				iDanger = pUnit->GetDanger(pTestPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, NULL, &iAirDamage);
 				if (iAirDamage > 0)
-					iDanger = CvDangerPlots::ApplyAirCover(iDanger, iAirDamage, GetSearchAirCover(assumedPosition, pUnit, pTestPlot, bStartingCover));
+					iDanger = CvDangerPlots::ApplyAirCover(iDanger, iAirDamage, GetSearchAirCover(assumedPosition, pUnit, iSelfDamage, pTestPlot, bStartingCover));
 			}
 			//catch the case with infinite danger
 			iDanger = min(1000, iDanger);
@@ -12242,7 +12258,7 @@ public:
 			m_layoutGeneration = 1;
 		}
 
-		bool bInterceptorChanged = false; // moved or died
+		bool bInterceptorChanged = false; // moved, died, took damage or healed
 		for (int iList = 0; iList < 3; ++iList)
 		{
 			for (size_t i = 0; i < aLists[iList]->size(); ++i)
@@ -12261,10 +12277,10 @@ public:
 				m_tracked.push_back(&unit);
 
 				const bool bAlive = IsAlive(unit);
+				bInterceptorChanged |= (iStart != iEnd || unit.iSelfDamage != 0) && unit.pUnit->GetAirInterceptRange() > 0;
 				if (bAlive && iStart == iEnd)
 					continue;
 
-				bInterceptorChanged |= unit.pUnit->GetAirInterceptRange() > 0;
 				STile& departure = markAffected(iStart);
 				STile& arrival = markAffected(iEnd);
 				// Exclude units killed by planned damage from both layouts.
@@ -12450,8 +12466,8 @@ private:
 		bool bCapturable;
 	};
 
-	// Adds the tiles where our units gain or lose protection from aircraft because an interceptor moved or died. They can be farther away than
-	// the ring around the move.
+	// Adds the tiles where our units gain or lose protection from aircraft because an interceptor moved, died, took damage or healed. They
+	// can be farther away than the ring around the move.
 	void markCoverChanges()
 	{
 		const vector<const CvPlot*>& plots = m_cache->getAirThreatPlots(m_position->getPlayer());
@@ -12460,8 +12476,17 @@ private:
 			const unsigned char iSlot = m_position->findTactPlotSlot(plots[i]->GetPlotIndex());
 			if (iSlot == UCHAR_MAX || isAffected(iSlot) || getStartingCounts(plots[i]).iOccupants == 0)
 				continue;
-			if (GetSearchAirCover(*m_position, NULL, plots[i], true) != GetSearchAirCover(*m_position, NULL, plots[i], false))
+			if (GetSearchAirCover(*m_position, NULL, 0, plots[i], true) != GetSearchAirCover(*m_position, NULL, 0, plots[i], false))
 				markAffected(iSlot);
+		}
+
+		// The comparison above has no defender. An interceptor defending its own tile counts with its planned health in both layouts, so another
+		// interceptor can add cover there that the comparison misses.
+		for (size_t i = 0; i < m_tracked.size(); ++i)
+		{
+			const SUnitStats& unit = *m_tracked[i];
+			if (unit.iSelfDamage != 0 && unit.pUnit->GetAirInterceptRange() > 0)
+				markAffected(m_position->findTactPlotSlot(unit.iPlotIndex));
 		}
 	}
 

@@ -164,7 +164,7 @@ int CvDangerPlots::GetPlannedDanger(const CvPlot& plot, const CvUnit* unit, cons
 	GetPlannedContents(plot, plan, cache, local);
 	int iAirDamage = 0;
 	const int iDanger = local.GetDanger(unit, plan.GetUnitDamageDealt(), damage, AIR_ACTION_ATTACK, attacks, &plan, &iAirDamage);
-	return FinishUnitDanger(plot, unit, plan.GetUnitDamageDealt(), iDanger, iAirDamage, piAirDamage);
+	return FinishUnitDanger(plot, unit, plan.GetUnitDamageDealt(), damage, iDanger, iAirDamage, piAirDamage);
 }
 
 /// Updates the danger plots values to reflect threats across the map
@@ -456,7 +456,7 @@ int CvDangerPlots::ApplyAirCover(int iDanger, int iAirDamage, int iCoverChance)
 }
 
 /// Hands the full danger and its aircraft part to a caller that applies the cover itself, or applies the cover from the live board
-int CvDangerPlots::FinishUnitDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iDanger, int iAirDamage, int* piAirDamage) const
+int CvDangerPlots::FinishUnitDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, int iDanger, int iAirDamage, int* piAirDamage) const
 {
 	if (piAirDamage)
 	{
@@ -466,7 +466,7 @@ int CvDangerPlots::FinishUnitDanger(const CvPlot& Plot, const CvUnit* pUnit, con
 	if (iAirDamage <= 0)
 		return iDanger;
 
-	return ApplyAirCover(iDanger, iAirDamage, Plot.GetAirCoverChance(m_ePlayer, pUnit, MAX_AIR_COVER_CHANCE, unitDamageDealt));
+	return ApplyAirCover(iDanger, iAirDamage, Plot.GetAirCoverChance(m_ePlayer, pUnit, MAX_AIR_COVER_CHANCE, unitDamageDealt, iExtraDamage));
 }
 
 /// Return the maximum amount of damage a unit could take at this plot
@@ -479,7 +479,7 @@ int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUni
 
 	int iAirDamage = 0;
 	const int iDanger = m_DangerPlots[Plot.GetPlotIndex()].GetDanger(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pCache, NULL, &iAirDamage);
-	return FinishUnitDanger(Plot, pUnit, extraUnitDamage, iDanger, iAirDamage, piAirDamage);
+	return FinishUnitDanger(Plot, pUnit, extraUnitDamage, iExtraDamage, iDanger, iAirDamage, piAirDamage);
 }
 
 std::vector<CvUnit*> CvDangerPlots::GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const

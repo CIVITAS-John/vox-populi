@@ -191,7 +191,7 @@ public:
 	CvUnit* getSelectedUnit() const;
 	int getUnitPower(PlayerTypes eOwner = NO_PLAYER) const;
 
-	int GetAirCoverChance(PlayerTypes ePlayer, const CvUnit* pDefender, int iMaxChance, const struct SUnitIDValueContainer& unitDamageDealt) const;
+	int GetAirCoverChance(PlayerTypes ePlayer, const CvUnit* pDefender, int iMaxChance, const struct SUnitIDValueContainer& unitDamageDealt, int iDefenderDamage = 0) const;
 	int GetInterceptorCount(PlayerTypes eAttackingPlayer, CvUnit* pAttackingUnit = NULL, bool bLandInterceptorsOnly = false, bool bVisibleInterceptorsOnly = false) const;
 	// finds the best interceptor, optionally accounting for interceptions already planned.
 	CvUnit* GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* pAttackingUnit = NULL, bool bLandInterceptorsOnly = false,

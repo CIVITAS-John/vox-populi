@@ -39,6 +39,7 @@ namespace TacticalAIHelpers
 	vector<int> GetCargoLaunchPlots(const CvUnit* pUnit, const CvPlot* pSearchTarget);
 	// the first launch plot, base first, from which the aircraft can strike and/or sweep the target, or NULL
 	const CvPlot* GetFirstAirLaunchPlot(const CvUnit* pUnit, const CvPlot* pTarget, bool bStrike, bool bSweep);
+	bool CanAircraftStrikeThisTurn(const CvUnit* pUnit, const CvPlot* pTarget);
 	// true if the aircraft's city is in danger of falling or its carrying ship is projected to die
 	bool IsAirBaseEndangered(const CvUnit* pUnit);
 	// true if the aircraft could strike the target plot from the assumed base
