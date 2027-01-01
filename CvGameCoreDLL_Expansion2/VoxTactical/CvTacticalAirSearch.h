@@ -34,6 +34,14 @@ namespace TacticalAIHelpers
 	// air search (VOX_TACTICAL_AIR_SEARCH)
 	// the number of participants a search keeps: land, sea and aircraft groups together
 	int GetTactSimMaxUnits();
+	// Select the fighters that add protection on this board, returning their combined score.
+	int ScoreAirPatrols(PlayerTypes ePlayer, const CvTacticalPosition* pPosition, const vector<int>& candidates,
+		vector<int>& selected, map<int, double>* pCredits = NULL);
+	// Estimate the value of holding the fighters retained for this search.
+	void InitAirPatrolEstimates(const CvTacticalPosition& position);
+	int GetStartingAirPatrolValue();
+	// Damage remaining after end-of-turn healing.
+	int GetPatrolDamage(const CvUnit* pUnit, const CvTacticalPosition* pPosition);
 	// the plots an aircraft can launch from this turn: its base, plus the plots its carrying ship can reach that a search
 	// around pSearchTarget can move the ship to
 	vector<int> GetCargoLaunchPlots(const CvUnit* pUnit, const CvPlot* pSearchTarget);

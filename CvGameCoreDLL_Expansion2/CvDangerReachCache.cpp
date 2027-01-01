@@ -672,6 +672,23 @@ ReachablePlots GetReach(const CvUnit* pUnit, int iFlags, const PlotIndexContaine
 	return result;
 }
 
+// Aircraft threaten targets from their base, even beyond the precomputed five plot rings.
+static void CollectAircraftThreats(const CvUnit* aircraft, std::vector<int>& attack)
+{
+	const CvPlot* base = aircraft->plot();
+	const int radius = aircraft->GetRange();
+	for (int dx = -radius; dx <= radius; ++dx)
+		for (int dy = -radius; dy <= radius; ++dy)
+		{
+			const CvPlot* target = plotXYWithRangeCheck(base->getX(), base->getY(), dx, dy, radius);
+			if (target && target != base && aircraft->canEverRangeStrikeAt(target->getX(), target->getY(), base, true))
+				attack.push_back(target->GetPlotIndex());
+		}
+	// Wrapped coordinates can refer to the same plot.
+	std::sort(attack.begin(), attack.end());
+	attack.erase(std::unique(attack.begin(), attack.end()), attack.end());
+}
+
 void CollectAttackTiles(const CvUnit* pUnit, ReachablePlots& reach, std::vector<int>& attack, std::vector<int>& capture)
 {
 	attack.clear();
@@ -679,7 +696,9 @@ void CollectAttackTiles(const CvUnit* pUnit, ReachablePlots& reach, std::vector<
 
 	//for ranged every tile we can enter with movement left is a base for attack
 	const bool bRanged = pUnit->IsCanAttackRanged();
-	if (bRanged)
+	if (bRanged && MOD_VOX_TACTICAL_AIR_SEARCH && pUnit->getDomainType() == DOMAIN_AIR)
+		CollectAircraftThreats(pUnit, attack);
+	else if (bRanged)
 		attack = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(pUnit, reach, false, false);
 
 	//ranged units can capture as well, and for melee every tile we can move into can be attacked
@@ -743,8 +762,10 @@ bool GetAttackTiles(const CvUnit* pUnit, ReachablePlots& reach, std::vector<int>
 		StartRegion(p, t.region);
 		for (ReachablePlots::const_iterator plot = reach.begin(); plot != reach.end(); ++plot)
 			AddToRegion(p, plot->iPlotIndex, t.region);
-		// GetPlotsUnderRangedAttackFrom looks at one to five rings
-		GrowRegion(p, range(snap.iRange, 1, 5) + 1, t.region);
+		const bool aircraft = MOD_VOX_TACTICAL_AIR_SEARCH && pUnit->getDomainType() == DOMAIN_AIR;
+		if (aircraft)
+			AddToRegion(p, pUnit->plot()->GetPlotIndex(), t.region);
+		GrowRegion(p, (aircraft ? snap.iRange : range(snap.iRange, 1, 5)) + 1, t.region);
 	}
 	t.snap = snap;
 	t.uCreated = uCreated;
