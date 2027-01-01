@@ -6340,6 +6340,7 @@ int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kCont
 	int iGarrisonHPLeft = pCity->GetGarrisonedUnit() ? pCity->GetGarrisonedUnit()->GetCurrHitPoints() : 0;
 	int iGarrisonDamage = 0; // called by reference
 	vector<SOperationalThreatDamage> garrisonHits;
+	vector<SPlacedUnit> cityDefenders; // filled by the first missile
 
 	for (DangerUnitVector::iterator it = kContents.m_apUnits.begin(); it < kContents.m_apUnits.end(); ++it)
 	{
@@ -6369,24 +6370,18 @@ int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kCont
 					iInterceptDamage = pInterceptor->GetInterceptionDamage(pUnit, false, kContents.m_pPlot);
 				}
 				ForecastRollScope roll(EnemyRollPer200(iRisk));
-				// Missiles always attack the unit in the city
+				// Missiles always attack a unit in the city
 				if (pUnit->AI_getUnitAIType() == UNITAI_MISSILE_AIR)
 				{
-					const CvUnit* pGarrison = pCity->GetGarrisonedUnit();
-					if (pGarrison && !pGarrison->isDelayedDeath() && iGarrisonHPLeft > 0)
+					int iMissileDamage = 0;
+					const CvUnit* pHit = CvDangerPlots::ApplyMissileToCity(pCity, pUnit, iInterceptDamage + iExtraAttackerDamage, pPretendGarrison, cityDefenders, iGarrisonHPLeft, iMissileDamage);
+					// Another unit can be the better defender, such as a ship beside a land unit
+					if (pHit && pHit == pPretendGarrison)
 					{
-						int iUnusedReferenceVariable = 0;
-						int iMissileDamage = pUnit->GetAirCombatDamage(pGarrison, NULL, 0, iUnusedReferenceVariable, false, iInterceptDamage + iExtraAttackerDamage,
-							pGarrison->GetCurrHitPoints() - iGarrisonHPLeft, kContents.m_pPlot);
-						// Another unit can be the garrison, such as a land unit beside a ship
-						if (pGarrison == pPretendGarrison)
-						{
-							SOperationalThreatDamage hit = { it->first, it->second, false, iMissileDamage, 0 };
-							garrisonHits.push_back(hit);
-							if (piGarrisonDamage)
-								*piGarrisonDamage += iMissileDamage;
-						}
-						iGarrisonHPLeft -= iMissileDamage;
+						SOperationalThreatDamage hit = { it->first, it->second, false, iMissileDamage, 0 };
+						garrisonHits.push_back(hit);
+						if (piGarrisonDamage)
+							*piGarrisonDamage += iMissileDamage;
 					}
 					continue;
 				}

@@ -119,6 +119,7 @@ struct UnitDangerEstimate
 
 class CvTacticalPosition;
 class CDangerCache;
+struct SPlacedUnit;
 struct CvDangerPlotContents
 {
 	CvDangerPlotContents()
@@ -142,7 +143,7 @@ struct CvDangerPlotContents
 	// a tactical position, when given, supplies the tiles that predicted withdrawals moved enemy units to
 	// the result never counts our interceptors. piAirDamage receives the part of it that they could stop
 	int GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, class CDangerCache* pCache = NULL, const CvTacticalPosition* plan = NULL, int* piAirDamage = NULL);
-	// missiles never damage the city. pGarrisonHits lists their hits on the pretend garrison
+	// missiles hit the best defender and never the city. pGarrisonHits lists their hits on the pretend garrison
 	int GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage = 0, const CvTacticalPosition* plan = NULL,
 		std::vector<std::pair<const CvUnit*, int> >* pGarrisonHits = NULL);
 	std::vector<CvUnit*> GetPossibleAttackers(TeamTypes eTeamForVisibilityCheck) const;
@@ -196,6 +197,9 @@ public:
 	enum { MAX_AIR_COVER_CHANCE = 50 };
 	static int GetInterceptableDamage(const CvUnit* pAttacker, int iDamage);
 	static int ApplyAirCover(int iDanger, int iAirDamage, int iCoverChance);
+	// a missile fired at a city hits its best defender, as in combat
+	static const CvUnit* ApplyMissileToCity(const CvCity* pCity, const CvUnit* pMissile, int iMissileSelfDamage, const CvUnit* pPretendGarrison,
+		std::vector<SPlacedUnit>& defenders, int& iGarrisonHPLeft, int& iDamage);
 
 	std::vector<CvUnit*> GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const;
 	// the known enemy units that can move onto the plot this turn, melee or ranged (the capture list)
