@@ -3864,10 +3864,10 @@ bool CvTacticalAI::PositionUnitsAroundTarget(const vector<CvUnit*>& vUnitsIn, Cv
 		{
 			//units are not typically hurt but this is convenient function to move out of danger
 			//MoveToSafestPlot() may cause units to run too far
-			CvPlot* pPlot = TacticalAIHelpers::FindClosestSafePlotForHealing(pUnit, false).first;
+			CvPlot* pPlot = TacticalAIHelpers::FindClosestSafePlotForHealing(pUnit).first;
 			//second chance for emergencies
 			if (!pPlot)
-				pPlot = TacticalAIHelpers::FindSafestPlotInReach(pUnit, false, false).first;
+				pPlot = TacticalAIHelpers::FindSafestPlotInReach(pUnit, true).first;
 			if (pPlot)
 				pUnit->PushMission(CvTypes::getMISSION_MOVE_TO(), pPlot->getX(), pPlot->getY(), 0, false, false, MISSIONAI_TACTMOVE);
 		}
@@ -4153,7 +4153,7 @@ void CvTacticalAI::ExecuteHeals(bool bFirstPass)
 				}
 			}
 
-			pBetterPlotMove = TacticalAIHelpers::FindClosestSafePlotForHealing(pUnit);
+			pBetterPlotMove = TacticalAIHelpers::FindClosestSafePlotForHealing(pUnit, true, true);
 		}
 		else if (pUnit->getDomainType()==DOMAIN_SEA)
 		{
@@ -4186,7 +4186,7 @@ void CvTacticalAI::ExecuteHeals(bool bFirstPass)
 					}
 				}
 
-				pBetterPlotMove = TacticalAIHelpers::FindClosestSafePlotForHealing(pUnit);
+				pBetterPlotMove = TacticalAIHelpers::FindClosestSafePlotForHealing(pUnit, true, true);
 			}
 		}
 
@@ -4212,7 +4212,8 @@ void CvTacticalAI::ExecuteHeals(bool bFirstPass)
 			UnitProcessed(pUnit->GetID());
 		}
 		//no safe plot to heal ...
-		else if (!bFirstPass && pUnit->getDomainType() != DOMAIN_AIR && pUnit->GetDanger() > /*10*/ GD_INT_GET(NEUTRAL_HEAL_RATE))
+		else if (!bFirstPass && pUnit->getDomainType() != DOMAIN_AIR &&
+			(pUnit->GetDanger() > /*10*/ GD_INT_GET(NEUTRAL_HEAL_RATE) || pUnit->GetDanger() >= TacticalAIHelpers::GetHitPointsBeforeEnemyTurn(pUnit, pUnit->plot())))
 		{
 			//why not pillage more tiles?
 			if (pUnit->shouldPillage(pUnit->plot()))
@@ -6276,7 +6277,7 @@ bool TacticalAIHelpers::PerformOpportunityAttack(CvUnit* pUnit, bool bAllowMovem
 	{
 		CvString strMsg;
 		strMsg.Format("Performing melee opportunity attack on (%d:%d) with %s at (%d:%d)",
-			meleeTargets.front().pPlot->getX(), meleeTargets.front().pPlot->getY(), pUnit->getName().GetCString(), pUnit->getX(), pUnit->getY());
+			meleeTargets.back().pPlot->getX(), meleeTargets.back().pPlot->getY(), pUnit->getName().GetCString(), pUnit->getX(), pUnit->getY());
 		GET_PLAYER(pUnit->getOwner()).GetTacticalAI()->LogTacticalMessage(strMsg);
 	}
 
@@ -6384,6 +6385,30 @@ bool TacticalAIHelpers::PerformRangedOpportunityAttack(CvUnit* pUnit, bool bAllo
 	}
 }
 
+//how many hit points will the unit have when the enemy strikes, if it ends its turn in the given plot?
+//units heal at the end of their own turn. if they move they lose the normal healing and keep only flat bonuses (e.g. March)
+int TacticalAIHelpers::GetHitPointsBeforeEnemyTurn(const CvUnit* pUnit, const CvPlot* pPlot)
+{
+	int iHeal = 0;
+	bool bMoves = pUnit->hasMoved() || pPlot != pUnit->plot();
+	if (pUnit->isBarbarian())
+	{
+		//barbarians have their own rule, see CvUnit::doHeal
+		if (!bMoves && pUnit->IsCombatUnit() && pUnit->getDomainType() == DOMAIN_LAND && pUnit->isNativeDomain(pPlot) && (pPlot->isBarbarian() || !pPlot->isOwned()))
+			iHeal = pUnit->getExtraNeutralHeal() + /*0 in CP, 10 in VP*/ GD_INT_GET(BALANCE_BARBARIAN_HEAL_RATE);
+	}
+	else
+	{
+		iHeal = pUnit->ActualHealRate(pPlot, false);
+		if (bMoves && !pUnit->isAlwaysHeal() && pUnit->canHeal(pPlot))
+			iHeal -= max(pUnit->healRate(pPlot), 0);
+	}
+
+	return min(pUnit->GetCurrHitPoints() + iHeal, pUnit->GetMaxHitPoints());
+}
+
+//where should an endangered unit go this turn? returns the plot and the moves left there, or NULL if there is no eligible plot.
+//cities and citadels come first, then plots covered by a friendly unit, then plots without danger where we don't need to embark, then whatever costs least
 pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit, bool bAllowEmbark, bool bConsiderPush)
 {
 	//use rebase moves for aircraft!
@@ -6413,6 +6438,24 @@ pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit,
 	if (pUnit->IsCoveringFriendlyCivilian() && pUnit->GetDanger(pCurrentPlot)<pUnit->GetCurrHitPoints()*2)
 		return make_pair(pCurrentPlot, pUnit->getMoves());
 
+	//ordinary land units cannot attack or capture on water, so embarking is a way out if they are the only threat.
+	//ranged units can still shoot, which is bad for an embarked combat unit but better than being captured for a civilian.
+	//water does not protect us from ships or aircraft.
+	vector<CvUnit*> vThreats = GET_PLAYER(pUnit->getOwner()).GetPossibleAttackers(*pCurrentPlot, NO_TEAM);
+	if (pUnit->IsCivilianUnit())
+	{
+		//a ranged unit may be able to capture us without being able to shoot at us
+		const vector<CvUnit*> vCapturers = GET_PLAYER(pUnit->getOwner()).GetDangerPlots()->GetPossibleCapturers(*pCurrentPlot);
+		vThreats.insert(vThreats.end(), vCapturers.begin(), vCapturers.end());
+	}
+	//the fog danger of a land plot comes from the surroundings of enemies, cities or camps known on land, so assume that whatever hides there is a land unit
+	bool bLandFog = pUnit->IsCivilianUnit() && pCurrentPlot->getDomain() == DOMAIN_LAND &&
+		GET_PLAYER(pUnit->getOwner()).GetDangerPlots()->GetFogCount(*pCurrentPlot) > 0;
+	bool bWaterIsRefuge = !vThreats.empty() || bLandFog;
+	for (size_t i = 0; i < vThreats.size(); ++i)
+		if (vThreats[i]->getDomainType() != DOMAIN_LAND || (vThreats[i]->IsCanAttackRanged() && !pUnit->IsCivilianUnit()))
+			bWaterIsRefuge = false;
+
 	//embarkation allowed for now, we sort it out below
 	ReachablePlots eligiblePlots = pUnit->GetAllPlotsInReachThisTurn(); 
 	for (ReachablePlots::const_iterator it = eligiblePlots.begin(); it != eligiblePlots.end(); ++it)
@@ -6435,11 +6478,11 @@ pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit,
 				continue;
 		}
 
-		//   prefer being in a city with the lowest danger value
-		//   prefer being in a plot with no danger value
-		//   prefer being under a unit with the lowest danger value
-		//   prefer being in your own territory with the lowest danger value
-		//   prefer the lowest danger value
+		//in order of preference:
+		//   a city or citadel
+		//   a plot covered by a friendly unit (for civilians and embarked units)
+		//   a plot without danger where we don't need to embark, close to our cities
+		//   the plot with the lowest score, based on danger
 
 		// plot danger is a bit unreliable, so we need extra checks
 		CvPlayer& kPlayer = GET_PLAYER(pUnit->getOwner());
@@ -6471,6 +6514,8 @@ pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit,
 
 		bool bWrongDomain = pPlot->needsEmbarkation(pUnit);
 		bool bWouldEmbark = bWrongDomain && !pUnit->isEmbarked();
+		if (bWouldEmbark && !bAllowEmbark)
+			continue;
 
 		//avoid overflow further down and useful handling for civilians
 		if (iDanger == INT_MAX)
@@ -6526,8 +6571,9 @@ pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit,
 				iScore = iScore * 3 + iCityDistance;
 		}
 
-		//discourage water tiles for land units
-		if (bWrongDomain)
+		//discourage water tiles for land units: we cannot fight back there and may run into ships we don't see.
+		//no penalty if we know of no danger there and the current threats are of the kind we can escape by embarking
+		if (bWrongDomain && !(bIsZeroDanger && bWaterIsRefuge))
 			iScore += 250;
 
 		if(bIsInCityOrCitadel)
@@ -6538,19 +6584,25 @@ pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit,
 		{
 			aCoverList.push_back( OptionWithScore<pair<CvPlot*, int>>(make_pair(pPlot, it->iMovesLeft),iScore) );
 		}
-		else if(bIsZeroDanger)
+		else if(bIsZeroDanger && !bWouldEmbark)
 		{
-			//if danger is zero, look at distance to closest owned city instead
+			//if danger is zero, only the distance to our closest city matters. closer is better, and so is our own territory
 			//idea: could also look at number of plots reachable from pPlot to avoid dead ends
-			aZeroDangerList.push_back( OptionWithScore<pair<CvPlot*, int>>(make_pair(pPlot, it->iMovesLeft), bIsInTerritory ? -iCityDistance : -iCityDistance*2) );
+			aZeroDangerList.push_back( OptionWithScore<pair<CvPlot*, int>>(make_pair(pPlot, it->iMovesLeft), bIsInTerritory ? iCityDistance : iCityDistance*2) );
 		}
-		else if(!bWouldEmbark || bAllowEmbark)
+		else
 		{
+			//embarking competes with dangerous land here, even if we know of no danger on the water.
+			//a plot where we would likely die is the last resort.
+			//ships keep their preference for going home
+			if (pUnit->getDomainType() == DOMAIN_LAND && iDanger >= GetHitPointsBeforeEnemyTurn(pUnit, pPlot))
+				iScore += 2000;
+
 			aDangerList.push_back( OptionWithScore<pair<CvPlot*, int>>(make_pair(pPlot, it->iMovesLeft),iScore) );
 		}
 	}
 
-	//high scores are bad, we sort descending
+	//low scores are good. the sort puts the highest score first, so the best plot is at the back
 	std::stable_sort(aCityList.begin(), aCityList.end());
 	std::stable_sort(aCoverList.begin(), aCoverList.end());
 	std::stable_sort(aZeroDangerList.begin(), aZeroDangerList.end());
@@ -6740,7 +6792,10 @@ bool TacticalAIHelpers::IsCloseToContestedBorder(CvPlayer* pPlayer, CvPlot* pPlo
 	return bResult;
 }
 
-pair<CvPlot*, int> TacticalAIHelpers::FindClosestSafePlotForHealing(CvUnit* pUnit, bool bConservative)
+//where should a wounded unit go to heal this turn? returns the plot and the moves left there, or NULL if no plot in reach is good enough.
+//except for a city we are already in, the plot must heal more than its danger and we must survive there. more healing and less danger count most, then the distance to us and to our cities.
+//bConservative ignores the healing from pillaging. bConsiderPush includes plots held by our own units, the caller must push them out
+pair<CvPlot*, int> TacticalAIHelpers::FindClosestSafePlotForHealing(CvUnit* pUnit, bool bConservative, bool bConsiderPush)
 {
 	if (!pUnit || pUnit->IsCannotHeal(true))
 		return make_pair(static_cast<CvPlot*>(NULL), 0);
@@ -6768,7 +6823,9 @@ pair<CvPlot*, int> TacticalAIHelpers::FindClosestSafePlotForHealing(CvUnit* pUni
 		if (pPlot->isEnemyUnit(pUnit->getOwner(), true, true))
 			continue;
 
-		bool bPillage = (it->iMovesLeft > 0) && pUnit->shouldPillage(pPlot, false);
+		//sometimes we want to ignore pillage health, it's a one-time effect and may lead into dead ends
+		//the caller pillages only after moving. danger and movement at our current plot don't matter for that
+		bool bPillage = !bConservative && it->iMovesLeft > 0 && pPlot != pUnit->plot() && pUnit->shouldPillage(pPlot, true, true);
 		//don't check movement, don't need to heal right now
 		if (pUnit->getDomainType() == DOMAIN_LAND)
 		{
@@ -6793,7 +6850,7 @@ pair<CvPlot*, int> TacticalAIHelpers::FindClosestSafePlotForHealing(CvUnit* pUni
 			if (pUnit->canMoveInto(*pPlot, CvUnit::MOVEFLAG_DESTINATION | CvUnit::MOVEFLAG_IGNORE_STACKING_SELF))
 			{
 				//todo: we should maybe choose the target plot based on whether we can make a good swap?
-				if (!pUnit->CanPushOutUnitHere(*pPlot))
+				if (!bConsiderPush || !pUnit->CanPushOutUnitHere(*pPlot))
 					continue;
 			}
 			else
@@ -6803,12 +6860,21 @@ pair<CvPlot*, int> TacticalAIHelpers::FindClosestSafePlotForHealing(CvUnit* pUni
 		int iDanger = min(pUnit->GetDanger(pPlot),10000); //handle INT_MAX for civilians
 		int iHealRate = pUnit->ActualHealRate(pPlot, false);
 
-		// a heal now is about as good as two heals next turn
-		if (pPlot == pUnit->plot() && !pUnit->hasMoved() && !pUnit->isAlwaysHeal())
-			iHealRate *= 2;
+		//a slow unit won't pillage in a plot where even that healing can't save it, see CvUnit::shouldPillage
+		if (bPillage && !pUnit->hasFreePillageMove() && iDanger > pUnit->GetCurrHitPoints() + pUnit->getPillageHealAmount(pPlot))
+			bPillage = false;
 
-		//sometimes we want to ignore pillage health, it's a one-time effect and may lead into dead ends
-		if (bPillage && !bConservative)
+		//don't go where we would die before the healing helps. pillaging heals at once
+		int iHitPoints = GetHitPointsBeforeEnemyTurn(pUnit, pPlot);
+		if (bPillage)
+			iHitPoints = min(iHitPoints + pUnit->getPillageHealAmount(pPlot), pUnit->GetMaxHitPoints());
+		if (iDanger >= iHitPoints)
+			continue;
+
+		// a heal now is about as good as two heals next turn, but only if the plot is safe enough without this bonus
+		int iHealNowBonus = (pPlot == pUnit->plot() && !pUnit->hasMoved() && !pUnit->isAlwaysHeal()) ? iHealRate : 0;
+
+		if (bPillage)
 		{
 			int iPillageHeal = pUnit->getPillageHealAmount(pPlot, true);
 			if (pUnit->hasFreePillageMove())
@@ -6823,11 +6889,11 @@ pair<CvPlot*, int> TacticalAIHelpers::FindClosestSafePlotForHealing(CvUnit* pUni
 		//is this safe enough?
 		if (iScore > 0)
 		{
-			//tiebreaker
+			//tiebreaker: prefer plots close to us and close to our cities. scale up so that healing and danger matter more
 			int iCityDist = GET_PLAYER(pUnit->getOwner()).GetCityDistancePathLength(pPlot);
 			if (iCityDist == INT_MAX)
 				iCityDist = 0; // No cities (e.g. city-state lost capital) - distance irrelevant, use 0 to avoid overflow
-			iScore -= plotDistance(pPlot->getX(), pPlot->getY(), pUnit->getX(), pUnit->getY()) * 2 - iCityDist;
+			iScore = (iScore + iHealNowBonus) * 10 - plotDistance(pPlot->getX(), pPlot->getY(), pUnit->getX(), pUnit->getY()) * 2 - iCityDist;
 			vCandidates.push_back(OptionWithScore<pair<CvPlot*, int>>(make_pair(pPlot, it->iMovesLeft), iScore));
 		}
 	}
@@ -6835,8 +6901,8 @@ pair<CvPlot*, int> TacticalAIHelpers::FindClosestSafePlotForHealing(CvUnit* pUni
 	if (!vCandidates.empty())
 	{
 		std::stable_sort(vCandidates.begin(), vCandidates.end());
-		//how to tell whether it's safe enough?
-		return vCandidates.back().option;
+		//high scores are good and come first
+		return vCandidates.front().option;
 	}
 
 	return make_pair(static_cast<CvPlot*>(NULL), 0);

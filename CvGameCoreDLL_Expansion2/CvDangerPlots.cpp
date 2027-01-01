@@ -647,6 +647,15 @@ std::vector<CvUnit*> CvDangerPlots::GetPossibleCapturers(const CvPlot& Plot) con
 	return vResult;
 }
 
+/// How often do plots that we cannot see count as a possible threat to this plot? The same hidden plot can count for several known enemies.
+int CvDangerPlots::GetFogCount(const CvPlot& Plot) const
+{
+	if (m_DangerPlots.empty())
+		return 0;
+
+	return m_DangerPlots[Plot.GetPlotIndex()].m_iFogCount;
+}
+
 bool CvDangerPlots::IsKnownAttacker(const CvUnit* pUnit) const
 {
 	if (m_DangerPlots.empty()  || !pUnit || !pUnit->IsCanAttack())
