@@ -143,6 +143,14 @@ DecisionStatus SimulatorNodeWalk::Begin(const LiveEngagement& request, DecisionF
             const CvUnit* unit = nativeEligibleUnits_[index];
             const SUnitStats* stats = root->getAvailableUnitStats(unit->GetID());
             keep[index] = stats == 0 || SearchAreaReach(unit, 0) || adapter_->HasLegalAction(unit);
+            // A fighter can defend the engagement without reaching the objective itself.
+            if (!keep[index] && MOD_VOX_TACTICAL_AIR_SEARCH && stats->eMoveStrategy == MS_AIR &&
+                root->isAirGroupLeader(stats->iUnitID) && unit->canAirPatrol(NULL))
+            {
+                std::vector<int> selected;
+                TacticalAIHelpers::ScoreAirPatrols(root->getPlayer(), root, {stats->iUnitID}, selected);
+                keep[index] = !selected.empty();
+            }
             if (keep[index] && stats != 0 && stats->eMoveStrategy == MS_AIR && stats->iAirGroup >= 0)
                 keptAirGroups.insert(stats->iAirGroup);
         }

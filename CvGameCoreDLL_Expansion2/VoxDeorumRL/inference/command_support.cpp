@@ -113,7 +113,7 @@ u32 AssignmentActionFamily(eUnitAssignmentType kind)
     if (kind == A_MELEEATTACK || kind == A_MELEEKILL || kind == A_MELEEKILL_NO_ADVANCE ||
         kind == A_RANGEATTACK || kind == A_RANGEKILL || kind == A_AIRSWEEP) return POLICY_ACTION_COMBAT;
     if (kind == A_PILLAGE) return POLICY_ACTION_PILLAGE;
-    if (kind == A_FINISH || kind == A_HEAL) return POLICY_ACTION_FINISH;
+    if (kind == A_FINISH || kind == A_AIRPATROL || kind == A_HEAL) return POLICY_ACTION_FINISH;
     if (kind == A_INITIAL || kind == A_RESTART || kind == A_FINISH_TEMP || kind == A_WAIT ||
         kind == A_BLOCKED) return 0U;
     return UINT_MAX;

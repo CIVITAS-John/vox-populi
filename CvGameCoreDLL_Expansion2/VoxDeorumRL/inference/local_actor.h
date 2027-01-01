@@ -34,7 +34,8 @@ inline bool KnownPlot(const CvPlot& plot, TeamTypes team)
 inline bool VisibleUnit(const CvUnit& unit, TeamTypes team)
 {
     return unit.plot() && !unit.isDelayedDeath() && unit.plot()->isVisible(team, false) &&
-        !unit.isInvisible(team, false, false);
+        (MOD_VOX_TACTICAL_AIR_SEARCH && unit.getDomainType() == DOMAIN_AIR
+            ? CvDangerPlots::IsAircraftDetected(&unit, team) : !unit.isInvisible(team, false, false));
 }
 
 // Answers whether a unit has any ability to intercept aircraft, whatever its activity, plot and spent interceptions.

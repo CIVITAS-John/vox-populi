@@ -920,7 +920,7 @@ DecisionStatus VoxTacticalCommandAdapter::BuildPillage(const PolicyCommand& comm
 
 // Scores a final plot as native does. The caller copies the row before scoring the next unit.
 DecisionStatus VoxTacticalCommandAdapter::ScoreFinish(const SUnitStats& stats, u32 commandIndex,
-    STacticalAssignment* row, DecisionFailure* failure)
+    STacticalAssignment* row, DecisionFailure* failure, const std::vector<int>* patrols)
 {
     const UnitRef actor = OwnUnit(static_cast<i8>(context_.Player()), stats.iUnitID);
     const CvTacticalPlot* plot = position_->getTactPlot(stats.iPlotIndex);
@@ -934,7 +934,7 @@ DecisionStatus VoxTacticalCommandAdapter::ScoreFinish(const SUnitStats& stats, u
         Fail(DECISION_CAPACITY, commandIndex, actor, kReasonAssignmentArena, failure);
         return DECISION_CAPACITY;
     }
-    *row = *ScorePlotForMove(stats, plot, *position_, EM_FINAL);
+    *row = *ScorePlotForMove(stats, plot, *position_, EM_FINAL, nullptr, patrols);
     row->eAssignmentType = A_FINISH;
     row->iRemainingMoves = static_cast<short>(stats.iMovesLeft);
     return DECISION_OK;
@@ -952,6 +952,52 @@ DecisionStatus VoxTacticalCommandAdapter::FinishExhausted(u32 commandIndex, Deci
         const DecisionStatus status = ScoreFinish(unit, commandIndex, &row, failure);
         if (status != DECISION_OK) return status;
         position_->getAssignmentsMutable().push_back(row);
+    }
+    if (!MOD_VOX_TACTICAL_AIR_SEARCH) return DECISION_OK;
+    // Unlike search, a provider may omit actors from its command stream. A
+    // handed-back or omitted fighter must not claim a sortie ahead of a hold.
+    std::vector<int> candidates, patrols;
+    const auto consider = [&](const SUnitStats& unit)
+    {
+        if (unit.eMoveStrategy == MS_AIR && unit.iMovesLeft > 0 && unit.eLastAssignment != A_BLOCKED &&
+            !handedBack_.count(unit.iUnitID) && !IsPredictedDead(OwnUnit(static_cast<i8>(context_.Player()), unit.iUnitID)) &&
+            unit.pUnit->canAirPatrol(NULL))
+            candidates.push_back(unit.iUnitID);
+    };
+    for (const SUnitStats& unit : position_->getFinishedUnits()) consider(unit);
+    if (position_->isEarlyFinish())
+        for (const SUnitStats& unit : position_->getAvailableUnits()) consider(unit);
+    TacticalAIHelpers::ScoreAirPatrols(position_->getPlayer(), position_, candidates, patrols);
+    if (patrols.empty()) return DECISION_OK;
+    // Refresh the finish evidence for ground and naval actors with the same
+    // final cover as native. Policy does not apply search's progress gates.
+    for (STacticalAssignment& row : position_->getAssignmentsMutable())
+    {
+        if (row.eAssignmentType != A_FINISH || row.eMoveType == MS_AIR) continue;
+        const SUnitStats* stats = FindPositionStats(*position_, row.iUnitID);
+        if (!stats) continue;
+        const DecisionStatus status = ScoreFinish(*stats, commandIndex, &row, failure, &patrols);
+        if (status != DECISION_OK) return status;
+    }
+    // Keep provenance even if the fighter's carrier moved after its hold.
+    for (int id : patrols)
+    {
+        const SUnitStats* stats = FindPositionStats(*position_, id);
+        if (!stats) continue;
+        if (position_->getAvailableUnitStats(id))
+        {
+            STacticalAssignment automatic(stats->iPlotIndex, stats->iPlotIndex, id, 0, MS_AIR, A_AIRPATROL, 0);
+            automatic.SetScore(0, 0, 0);
+            position_->getAssignmentsMutable().push_back(automatic);
+            continue;
+        }
+        for (auto* rows : { &position_->getAssignmentsMutable(), &produced_ })
+            for (STacticalAssignment& row : *rows)
+                if (row.iUnitID == id && row.eAssignmentType == A_FINISH)
+                {
+                    row.eAssignmentType = A_AIRPATROL;
+                    row.iFromPlotIndex = row.iToPlotIndex = stats->iPlotIndex;
+                }
     }
     return DECISION_OK;
 }

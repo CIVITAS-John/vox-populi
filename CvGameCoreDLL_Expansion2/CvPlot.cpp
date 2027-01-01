@@ -26,6 +26,7 @@
 #include "CvNotifications.h"
 #include "CvMinorCivAI.h"
 #include "CvUnitCombat.h"
+#include "CvDangerPlots.h"
 #if defined(VP64_RENDER_EVENTS)
 #include "VP64RenderEvents.h"
 #endif
@@ -12009,7 +12010,8 @@ PlotVisibilityChangeResult CvPlot::changeVisibilityCount(TeamTypes eTeam, int iC
 		for (int iUnitLoop = 0; iUnitLoop < getNumUnits(); iUnitLoop++)
 		{
 			CvUnit* loopUnit = getUnitByIndex(iUnitLoop);
-			if (!loopUnit || loopUnit->isInvisible(eTeam, false, false))
+			if (!loopUnit || (MOD_VOX_TACTICAL_AIR_SEARCH && loopUnit->getDomainType() == DOMAIN_AIR
+				? !CvDangerPlots::IsAircraftDetected(loopUnit, eTeam) : loopUnit->isInvisible(eTeam, false, false)))
 				continue;
 
 			// If it is an enemy unit, update the danger plots! 

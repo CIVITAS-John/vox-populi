@@ -665,7 +665,7 @@ bool AppendExposure(const PolicyContext& context, const TokenMap& map, i8 player
             if (!Lists(sources, capturer)) sources.push_back(capturer);
     for (const auto& attacker : sources)
     {
-        const CvUnit* source = GET_PLAYER(attacker.first).getUnit(attacker.second);
+        const CvUnit* source = contents->GetAttacker(attacker.first, attacker.second);
         if (source == 0 || source->isDelayedDeath() || source->IsDead()) continue;
         const UnitRef ref = { static_cast<i8>(attacker.first), attacker.second };
         const i16 token = map.UnitOf(ref);
@@ -1142,7 +1142,9 @@ bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std
     for (size_t token = 0; token < decision_.actor_units; ++token)
     {
         if (units_[token].owned) continue;
-        if (ConditionAt(node, *ActorUnit(units_[token].ref)).killed) destroyed.insert(units_[token].ref);
+        const CvUnit* source = ActorUnit(units_[token].ref);
+        if (ConditionAt(node, *source).killed || (source->getDomainType() == DOMAIN_AIR &&
+            node.isInterceptorBaseLost(source->GetID()))) destroyed.insert(units_[token].ref);
     }
     if (damage != exposureDamage_ || destroyed != exposureDestroyed_ || capturedCities_ != exposureCaptured_ ||
         !(node.getPlannedEnemies() == exposurePlanned_))

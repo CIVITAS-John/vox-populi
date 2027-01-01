@@ -136,6 +136,7 @@ struct CvDangerPlotContents
 	CvDangerPlotContents()
 	{
 		m_pPlot = NULL;
+		m_observerTeam = NO_TEAM;
 		reset();
 	}
 
@@ -178,6 +179,8 @@ struct CvDangerPlotContents
 	DangerCityVector m_apCities;
 	DangerUnitVector m_apCaptureUnits; //for civilians
 	bool m_bFlatPlotDamage;
+	signed char m_observerTeam;
+	CvUnit* GetAttacker(PlayerTypes owner, int id) const;
 
 private: // Vox Deorum: keeps the shared danger calculations internal.
 	friend class CvDangerPlots; // Vox Deorum: lets the danger map invoke traced calculations.
@@ -241,6 +244,8 @@ public:
 	std::vector<CvUnit*> GetPossibleCapturers(const CvPlot& Plot) const;
 	// how often plots that we cannot see count as a possible threat to this plot. each time adds a little danger
 	int GetFogCount(const CvPlot& Plot) const;
+	static bool IsAircraftDetected(const CvUnit* unit, TeamTypes team);
+	std::vector<const CvUnit*> GetKnownAircraft() const;
 	bool IsKnownAttacker(const CvUnit* pUnit) const;
 	bool AddKnownAttacker(const CvUnit* pUnit);
 	const UnitSet& GetVanishedUnits() const { return m_vanishedUnits; }
@@ -289,6 +294,7 @@ protected:
 	int m_iTurnLoaded; //the game turn of the last load, otherwise -1
 
 	vector<CvDangerPlotContents> m_DangerPlots; //not serialized!
+	UnitSet m_aircraft; // derived from the current danger map, including remembered aircraft
 	UnitSet m_knownUnits;
 	UnitSet m_vanishedUnits;
 };

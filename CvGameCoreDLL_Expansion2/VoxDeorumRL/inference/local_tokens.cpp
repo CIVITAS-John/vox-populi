@@ -1064,7 +1064,7 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
             for (const auto& source : *sources)
             {
                 const UnitRef ref = { static_cast<i8>(source.first), source.second };
-                const CvUnit* unit = ActorUnit(ref);
+                const CvUnit* unit = contents->GetAttacker(source.first, source.second);
                 if (unit == 0 || unit->plot() == 0 || unit->isDelayedDeath()) continue;
                 const bool remembered = !VisibleUnit(*unit, team);
                 if (unitRemembered.count(ref) == 0) unitRemembered[ref] = remembered;

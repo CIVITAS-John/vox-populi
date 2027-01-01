@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CvTacticalAI.h"
+#include "CvDangerPlots.h"
 #include "VoxTactical/CvTacticalSearchShared.h"
 #include "CvGameCoreUtils.h"
 #include "CvAStar.h"
@@ -80,7 +81,9 @@ inline bool HasVisibleEnemy(const LiveEngagement& request, int index)
     {
         const CvUnit* unit = plot->getUnitByIndex(n);
         if (unit && !unit->isDelayedDeath() && self.IsAtWarWith(unit->getOwner()) &&
-            !unit->isInvisible(self.getTeam(), false, false)) return true;
+            (MOD_VOX_TACTICAL_AIR_SEARCH && unit->getDomainType() == DOMAIN_AIR
+                ? CvDangerPlots::IsAircraftDetected(unit, self.getTeam()) : !unit->isInvisible(self.getTeam(), false, false)))
+            return true;
     }
     return false;
 }

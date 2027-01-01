@@ -4922,6 +4922,7 @@ void CvTacticalOperationalLoop::ExecuteFight(CvTacticalAI& kTactical, const SOpe
 	}
 	if (MOD_VOX_TACTICAL_AIR_SEARCH)
 	{
+		kTactical.AppendAirPatrolUnits(vUnits);
 		size_t nUnitsBeforeCarriers = vUnits.size();
 		for (size_t i = 0; i < nUnitsBeforeCarriers; i++)
 		{
@@ -5062,7 +5063,7 @@ void CvTacticalOperationalLoop::MarkDispositions(const SOperationalEngagementRep
 				if (row.iUnitID != iUnitID || row.eAssignmentType == A_INITIAL || row.eAssignmentType == A_RESTART ||
 					row.eAssignmentType == A_BLOCKED)
 					continue;
-				const bool bHold = row.eAssignmentType == A_FINISH || row.eAssignmentType == A_FINISH_TEMP ||
+				const bool bHold = row.eAssignmentType == A_AIRPATROL || row.eAssignmentType == A_FINISH || row.eAssignmentType == A_FINISH_TEMP ||
 					row.eAssignmentType == A_HEAL || row.eAssignmentType == A_WAIT;
 				if (!bHold || attempt.bCompleted)
 				{
@@ -6179,6 +6180,11 @@ void CvTacticalOperationalLoop::FilterRecruits(CvTacticalAI& kTactical, const ve
 	for (vector<CvTacticalUnit>::iterator it = kTactical.m_CurrentMoveUnits.begin(); it != kTactical.m_CurrentMoveUnits.end(); )
 		if (admitted.count(it->GetID()) == 0)
 			it = kTactical.m_CurrentMoveUnits.erase(it);
+		else
+			++it;
+	for (vector<CvTacticalUnit>::iterator it = kTactical.m_CurrentAirPatrolUnits.begin(); it != kTactical.m_CurrentAirPatrolUnits.end(); )
+		if (admitted.count(it->GetID()) == 0)
+			it = kTactical.m_CurrentAirPatrolUnits.erase(it);
 		else
 			++it;
 	for (vector<CvTacticalUnit>::iterator it = kTactical.m_CurrentAirSweepUnits.begin(); it != kTactical.m_CurrentAirSweepUnits.end(); )

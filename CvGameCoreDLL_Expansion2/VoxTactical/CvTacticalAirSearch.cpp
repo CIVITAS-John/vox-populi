@@ -10,6 +10,7 @@
 #include "CvTacticalAI.h"
 #include "CvTacticalSearchShared.h"
 #include "CvGameCoreUtils.h"
+#include "CvDangerPlots.h"
 #include "CvUnitCombat.h"
 #include "LintFree.h"
 
@@ -153,6 +154,9 @@ struct SIdleAirGroup
 // Vox Deorum: group ID of each idle aircraft group of the search to its best root strike rank and nearby interceptors
 // (see getUnitsToDropWithAircraft and IsAirGroupIdle)
 map<int, SIdleAirGroup> gIdleAirGroups;
+// The retained roster's marginal credits, in order of interception priority within a group.
+map<int, vector<int> > gPatrolHoldBonuses;
+int gStartingAirPatrolValue = 0;
 
 // Vox Deorum: several ground moves can leave every aircraft with the same choices.
 // One slot holds the unsorted positive options for all leaders scored in that air state.
@@ -231,6 +235,8 @@ void TacticalAIHelpers::ResetAirSearchCaches()
 	gInterceptionDamage.clear();
 	gInterceptorValues.clear();
 	gIdleAirGroups.clear();
+	gPatrolHoldBonuses.clear();
+	gStartingAirPatrolValue = 0;
 	gAirOptionCache.reset();
 }
 
@@ -1057,14 +1063,7 @@ void CvTacticalPosition::removeSpentAircraft(int iUnitID)
 // a ship that is predicted to die takes the aircraft it carries with it
 void CvTacticalPosition::removeCargoOfCarrier(int iCarrierID)
 {
-	vector<SUnitStats>& availableUnits_w = availableUnits.write();
-	for (vector<SUnitStats>::iterator it = availableUnits_w.begin(); it != availableUnits_w.end(); )
-	{
-		if (it->eMoveStrategy == MS_AIR && it->iCarrierID == iCarrierID)
-			it = availableUnits_w.erase(it);
-		else
-			++it;
-	}
+	moveCargoWithCarrier(iCarrierID, -1);
 }
 
 // Vox Deorum: counts the tracked aircraft aboard each carrier in one pass over the unit lists
@@ -1140,13 +1139,22 @@ void CvTacticalPosition::recordCarrierCargo() const
 	}
 }
 
-// the aircraft carried by a ship sail along when the ship is assigned to a new plot
+// A carrier takes held aircraft with it too. A lost carrier has no destination.
 void CvTacticalPosition::moveCargoWithCarrier(int iCarrierID, int iToPlotIndex)
 {
-	vector<SUnitStats>& availableUnits_w = availableUnits.write();
-	for (size_t i = 0; i < availableUnits_w.size(); i++)
-		if (availableUnits_w[i].eMoveStrategy == MS_AIR && availableUnits_w[i].iCarrierID == iCarrierID)
-			availableUnits_w[i].iPlotIndex = iToPlotIndex;
+	SCoWField<vector<SUnitStats> >* lists[] = { &availableUnits, &notQuiteFinishedUnits };
+	for (size_t j = 0; j < 2; ++j)
+		for (size_t i = lists[j]->read().size(); i-- > 0; )
+		{
+			const SUnitStats& unit = lists[j]->read()[i];
+			if (unit.eMoveStrategy != MS_AIR || unit.iCarrierID != iCarrierID)
+				continue;
+			vector<SUnitStats>& units = lists[j]->write();
+			if (iToPlotIndex < 0)
+				units.erase(units.begin() + i);
+			else
+				units[i].iPlotIndex = iToPlotIndex;
+		}
 }
 
 // the visible enemy aircraft in a captured city, or carried by a ship the plan sank, have lost their base and no longer intercept
@@ -1160,7 +1168,7 @@ void CvTacticalPosition::markAircraftBasesLost(const CvPlot* pPlot, const CvUnit
 	for (int i = 0; i < pBasePlot->getNumUnits(); i++)
 	{
 		const CvUnit* pAircraft = pBasePlot->getUnitByIndex(i);
-		if (!pAircraft || pAircraft->getDomainType() != DOMAIN_AIR || pAircraft->isDelayedDeath() || pAircraft->isInvisible(eTeam, false, false))
+		if (!pAircraft || pAircraft->getDomainType() != DOMAIN_AIR || pAircraft->isDelayedDeath() || !CvDangerPlots::IsAircraftDetected(pAircraft, eTeam))
 			continue;
 		if (!GET_PLAYER(ePlayer).IsAtWarWith(pAircraft->getOwner()))
 			continue;
@@ -1257,6 +1265,537 @@ static int GetAirRemainingMovesAfterAttack(const SUnitStats& unit)
 	return unit.iMovesLeft - min(unit.iMovesLeft, (int)GD_INT_GET(MOVE_DENOMINATOR));
 }
 
+// Project aircraft healing at the starting base. canHeal() rejects an undamaged live
+// unit, so also handle a plane wounded for the first time in this position.
+static int GetAirHealing(const CvUnit* pUnit, int iDamage, bool bAttacked)
+{
+	if (iDamage <= 0 || iDamage >= pUnit->GetMaxHitPoints())
+		return 0;
+
+	const CvPlot* pBase = pUnit->plot();
+	if (pUnit->getDamage() > 0 ? !pUnit->canHeal(pBase) :
+		pUnit->IsCannotHeal(true) || pUnit->isBarbarian() || (pBase->isCity() && pBase->getPlotCity()->IsBlockadedWaterAndLand()))
+		return 0;
+
+	int iHeal = pUnit->GetFlatHealRate() + pUnit->GetTerrainHeal(pBase->getTerrainType()) +
+		GET_PLAYER(pUnit->getOwner()).GetAreaEffectModifier(AE_PASSIVE_HEAL, DOMAIN_AIR, pBase);
+	if (pUnit->isAlwaysHeal() || (!bAttacked && !pUnit->hasMoved() && !pUnit->getMadeInterceptionCount() && !pUnit->getNumAttacksMadeThisTurn()))
+		iHeal += max(0, pUnit->healRate(pBase));
+	return min(iDamage, iHeal);
+}
+
+// A strike or sweep leaves its group even if it spends no attack. Only the first one costs healing.
+static int GetAirHealingCost(const SUnitStats& unit)
+{
+	const CvUnit* pUnit = unit.pUnit;
+	if (unit.iAirGroup < 0 || pUnit->hasMoved() || pUnit->getMadeInterceptionCount() ||
+		pUnit->getNumAttacksMadeThisTurn() || pUnit->isAlwaysHeal())
+		return 0;
+
+	const int iDamage = pUnit->getDamage() + unit.iSelfDamage;
+	return GetAirHealing(pUnit, iDamage, false) - GetAirHealing(pUnit, iDamage, true);
+}
+
+// Total damage at the start of the enemy turn. The safety check and the patrol score use the same HP.
+int TacticalAIHelpers::GetPatrolDamage(const CvUnit* pUnit, const CvTacticalPosition* pPosition)
+{
+	const SUnitStats* pStats = pPosition ? pPosition->GetUnitStats(pUnit->GetID()) : NULL;
+	const int iDamage = pUnit->getDamage() + (pStats ? pStats->iSelfDamage : 0);
+	return iDamage - GetAirHealing(pUnit, iDamage, pStats && pStats->iAirGroup < 0);
+}
+
+// Forecasts here belong to one board. Adding another patrol changes which interceptor
+// answers a sweep and which strikes are left, but never the damage of a given exchange.
+struct SPatrolBoard
+{
+	struct Defender
+	{
+		const CvUnit* unit;
+		const CvPlot* base;
+		int extraDamage;
+		int priority;
+		bool active;
+
+		// Try the strongest fighter first. Ties between responders over a tile also use distance.
+		bool operator<(const Defender& other) const
+		{
+			return priority != other.priority ? priority > other.priority : unit->GetID() < other.unit->GetID();
+		}
+	};
+
+	struct Target
+	{
+		const CvPlot* plot;
+		int damage;
+		int retaliation;
+	};
+
+	struct Exchange
+	{
+		double strike;
+		int distance;
+		int gain;
+		int cost;
+		bool lethal;
+	};
+
+	struct Aircraft
+	{
+		const CvUnit* unit;
+		double flight;
+		int bestStrike;
+		vector<Exchange> exchanges;
+		// Tiles with the same order of responders only need the lowest plot index.
+		map<vector<int>, int> sweepTiles;
+	};
+
+	struct Sortie
+	{
+		int aircraft;
+		int responder;
+		int gain;
+		double sweep;
+		int id;
+		// Sweepers with the most to gain go first. Break ties by ID, then sortie order.
+		bool operator<(const Sortie& other) const { return gain != other.gain ? gain > other.gain : id < other.id; }
+	};
+
+	vector<Defender> defenders;
+	vector<Aircraft> aircraft;
+	typedef map<int, vector<SPlacedUnit> > Targets;
+
+	// Use planned bases for all cargo, including patrols the search does not control.
+	void collect(PlayerTypes ePlayer, const CvTacticalPosition* position, const vector<int>& candidates, Targets& targets)
+	{
+		const SUnitIDValueContainer empty;
+		const SUnitIDValueContainer& damage = position ? position->GetUnitDamageDealt() : empty;
+		int iter;
+		for (const CvCity* city = GET_PLAYER(ePlayer).firstCity(&iter); city; city = GET_PLAYER(ePlayer).nextCity(&iter))
+			targets[city->plot()->GetPlotIndex()];
+
+		for (const CvUnit* unit = GET_PLAYER(ePlayer).firstUnit(&iter); unit; unit = GET_PLAYER(ePlayer).nextUnit(&iter))
+		{
+			if (unit->isDelayedDeath() || !unit->plot())
+				continue;
+			const bool air = unit->getDomainType() == DOMAIN_AIR;
+			const bool candidate = air && std::find(candidates.begin(), candidates.end(), unit->GetID()) != candidates.end();
+			if (air && !candidate && !unit->canIntercept())
+				continue;
+
+			const SUnitStats* stats = position ? position->GetUnitStats(unit->GetID()) : NULL;
+			const CvPlot* plot = stats ? GC.getMap().plotByIndexUnchecked(stats->iPlotIndex) : unit->plot();
+			int extra = stats ? stats->iSelfDamage : 0;
+			if (air)
+			{
+				const CvUnit* ship = unit->getTransportUnit();
+				const SUnitStats* carrier = position && ship ? position->GetUnitStats(ship->GetID()) : NULL;
+				if (ship && (ship->isDelayedDeath() || (carrier && carrier->iSelfDamage >= ship->GetCurrHitPoints())))
+					continue;
+				if (carrier)
+					plot = GC.getMap().plotByIndexUnchecked(carrier->iPlotIndex);
+				extra = TacticalAIHelpers::GetPatrolDamage(unit, position) - unit->getDamage();
+			}
+			if (extra >= unit->GetCurrHitPoints())
+				continue;
+
+			if (!air && !unit->isCargo())
+			{
+				SPlacedUnit placed(unit, plot, stats ? stats->iMovesLeft : unit->getMoves(),
+					plot == unit->plot() ? unit->isEmbarked() : plot->needsEmbarkation(unit));
+				placed.iExtraDamage = extra;
+				targets[plot->GetPlotIndex()].push_back(placed);
+			}
+			if (unit->GetAirInterceptRange() <= 0 || unit->GetNumInterceptions() <= 0 ||
+				(candidate ? !unit->canAirPatrol(plot) : !unit->GetInterceptChanceAt(*plot, damage, extra)))
+				continue;
+			Defender defender = {unit, plot, extra, unit->GetAirInterceptionValue(extra), !candidate || unit->canIntercept()};
+			defenders.push_back(defender);
+		}
+		std::sort(defenders.begin(), defenders.end());
+	}
+
+	// Price one strike on the city or the defender the attack would actually hit. A missile
+	// targets a unit even in a city and never earns extra damage for destroying the missile.
+	static Target strike(const CvUnit* enemy, int extra, const CvPlot* plot, const vector<SPlacedUnit>& occupants)
+	{
+		Target result = {plot, 0, 0};
+		int shared = 0;
+		const CvCity* city = plot->getPlotCity();
+		if (city && enemy->AI_getUnitAIType() != UNITAI_MISSILE_AIR)
+		{
+			const CvUnit* garrison = NULL;
+			int hp = 0;
+			for (size_t j = 0; j < occupants.size(); ++j)
+			{
+				const CvUnit* unit = occupants[j].pUnit;
+				if (unit->getDomainType() == DOMAIN_LAND && unit->CanGarrison())
+				{
+					garrison = unit;
+					hp = unit->GetCurrHitPoints() - occupants[j].iExtraDamage;
+					break;
+				}
+			}
+			const int dealt = enemy->GetAirCombatDamage(NULL, city, garrison ? garrison->GetMaxHitPoints() : 0,
+				shared, false, extra, 0, plot, enemy->plot(), false, true, garrison);
+			result.damage = min(dealt, max(0, city->GetMaxHitPoints() - city->getDamage() - 1)) + min(hp, shared);
+			result.retaliation = (city->GetAirStrikeDefenseDamage(enemy, false) + city->GetAirStrikeDefenseDamage(enemy, false, 9)) / 2;
+		}
+		else
+		{
+			vector<SPlacedUnit> eligible;
+			for (size_t i = 0; i < occupants.size(); ++i)
+				if (!occupants[i].pUnit->isInvisible(enemy->getTeam(), false))
+					eligible.push_back(occupants[i]);
+			if (eligible.empty())
+				return result;
+			const CvUnit* unit = plot->getBestDefender(NO_PLAYER, NO_PLAYER, enemy, false, false, false, true, NULL, &eligible);
+			if (!unit)
+				return result;
+			int self = 0;
+			for (size_t i = 0; i < eligible.size(); ++i)
+				if (eligible[i].pUnit == unit)
+					self = eligible[i].iExtraDamage;
+			result.damage = min(unit->GetCurrHitPoints() - self,
+				enemy->GetAirCombatDamage(unit, NULL, 0, shared, false, extra, self, plot));
+			result.retaliation = (unit->GetAirStrikeDefenseDamage(enemy, false, plot) +
+				unit->GetAirStrikeDefenseDamage(enemy, false, plot, unit->GetAirStrikeDefenseRolls(enemy) - 1)) / 2;
+		}
+		result.retaliation = min(enemy->GetCurrHitPoints() - extra, max(1, result.retaliation));
+		return result;
+	}
+
+	// A strike that is intercepted does not reach the target and gets no retaliation from it.
+	static void priceStrike(const CvUnit* enemy, int extra, const vector<Target>& strikes, const Defender& defender, Exchange& exchange)
+	{
+		const Target* covered = NULL;
+		int uncovered = 0;
+		for (size_t i = 0; i < strikes.size(); ++i)
+		{
+			const int distance = plotDistance(*strikes[i].plot, *defender.base);
+			if (distance > defender.unit->GetAirInterceptRange())
+				uncovered = max(uncovered, strikes[i].damage);
+			else if (!covered || strikes[i].damage > covered->damage)
+			{
+				covered = &strikes[i];
+				exchange.distance = distance;
+			}
+		}
+		if (!covered)
+			return;
+		const int hit = min(enemy->GetCurrHitPoints() - extra,
+			defender.unit->GetInterceptionDamage(enemy, false, covered->plot, defender.extraDamage, extra));
+		if (hit <= 0)
+			return;
+		const double share = double(covered->damage) / (covered->damage + uncovered);
+		const int added = enemy->isSuicide() ? 0 : hit - covered->retaliation;
+		const int exchangeWeight = 5;
+		exchange.strike = share * (GetAirInterceptionChance(defender.unit, enemy, defender.extraDamage) / 10000.0) *
+			(covered->damage + exchangeWeight * added);
+	}
+
+	// Cache all possible responses in game order. Ground AA can shield a fighter from
+	// a sweep, but a sweep against ground AA itself has no positive gain.
+	void priceSweeps(Aircraft& plane, int extra)
+	{
+		const CvUnit* enemy = plane.unit;
+		if (!enemy->IsAirSweepCapable())
+			return;
+
+		const int radius = enemy->GetRange();
+		const CvPlot* origin = enemy->plot();
+		const PlayerTypes player = defenders.front().unit->getOwner();
+		for (int dx = -radius; dx <= radius; ++dx)
+			for (int dy = -radius; dy <= radius; ++dy)
+			{
+				const CvPlot* tile = plotXYWithRangeCheck(origin->getX(), origin->getY(), dx, dy, radius);
+				if (!tile || (tile->isOwned() && !GET_PLAYER(player).IsAtWarWith(tile->getOwner()) && !tile->IsFriendlyTerritory(player)))
+					continue;
+				vector<int> order;
+				for (int i = 0; i < (int)defenders.size(); ++i)
+				{
+					const int distance = plotDistance(*tile, *defenders[i].base);
+					if (distance > defenders[i].unit->GetAirInterceptRange())
+						continue;
+					vector<int>::iterator at = order.end();
+					while (at != order.begin() && defenders[*(at - 1)].priority == defenders[i].priority &&
+						plotDistance(*tile, *defenders[*(at - 1)].base) > distance)
+						--at;
+					order.insert(at, i);
+				}
+				if (order.empty())
+					continue;
+				const int index = tile->GetPlotIndex();
+				pair<map<vector<int>, int>::iterator, bool> inserted = plane.sweepTiles.insert(make_pair(order, index));
+				if (!inserted.second)
+					inserted.first->second = min(inserted.first->second, index);
+			}
+
+		for (size_t i = 0; i < defenders.size(); ++i)
+		{
+			const Defender& defender = defenders[i];
+			if (defender.unit->getDomainType() != DOMAIN_AIR ||
+				plotDistance(*origin, *defender.base) > radius + defender.unit->GetAirInterceptRange())
+				continue;
+			int loss = 0, dealt = 0;
+			TacticalAIHelpers::GetSimulatedAirSweepDamage(enemy, defender.unit, origin, defender.base, extra,
+				defender.extraDamage, loss, dealt);
+			Exchange& exchange = plane.exchanges[i];
+			exchange.gain = max(0, loss - dealt);
+			exchange.lethal = loss >= defender.unit->GetCurrHitPoints() - defender.extraDamage;
+			exchange.cost = 10 * ((exchange.lethal ? defender.unit->GetMaxHitPoints() : loss) - dealt);
+		}
+	}
+
+	// Assume a fresh attack budget next turn. Wounded aircraft are less likely to fly.
+	void forecast(const CvUnit* enemy, const CvTacticalPosition* position, const Targets& targets)
+	{
+		if ((position && position->isInterceptorBaseLost(enemy->GetID())) || enemy->isDelayedDeath() ||
+			!enemy->IsCanAttackRanged() || enemy->getNumAttacks() <= 0)
+			return;
+		const int extra = position ? position->GetUnitDamage(enemy->GetID()) : 0;
+		const int hp = enemy->GetCurrHitPoints() - extra;
+		if (hp <= 0)
+			return;
+
+		aircraft.push_back(Aircraft());
+		Aircraft& plane = aircraft.back();
+		plane.unit = enemy;
+		const double health = double(hp) / enemy->GetMaxHitPoints();
+		const int flightExponent = 2;
+		plane.flight = pow(health, flightExponent);
+		plane.bestStrike = 0;
+		vector<Target> strikes;
+		for (Targets::const_iterator it = targets.begin(); it != targets.end(); ++it)
+		{
+			const CvPlot* plot = GC.getMap().plotByIndexUnchecked(it->first);
+			if (plot == enemy->plot() || !enemy->canEverRangeStrikeAt(plot->getX(), plot->getY(), enemy->plot(), true))
+				continue;
+			const Target target = strike(enemy, extra, plot, it->second);
+			if (target.damage > 0)
+			{
+				plane.bestStrike = max(plane.bestStrike, target.damage);
+				strikes.push_back(target);
+			}
+		}
+		plane.exchanges.resize(defenders.size(), Exchange());
+		for (size_t i = 0; i < defenders.size(); ++i)
+			priceStrike(enemy, extra, strikes, defenders[i], plane.exchanges[i]);
+		priceSweeps(plane, extra);
+	}
+
+	// One choice per sortie: sweep the most profitable active defender, strike, or stay home.
+	void chooseSorties(vector<Sortie>& sorties) const
+	{
+		for (int a = 0; a < (int)aircraft.size(); ++a)
+		{
+			const Aircraft& plane = aircraft[a];
+			Sortie sortie = {a, -1, 0, 0.0, plane.unit->GetID()};
+			int bestTile = INT_MAX;
+			for (map<vector<int>, int>::const_iterator it = plane.sweepTiles.begin(); it != plane.sweepTiles.end(); ++it)
+			{
+				for (size_t j = 0; j < it->first.size(); ++j)
+				{
+					const int i = it->first[j];
+					if (!defenders[i].active)
+						continue;
+					const int gain = plane.exchanges[i].gain;
+					if (gain > 0 && (gain > sortie.gain || (gain == sortie.gain && it->second < bestTile)))
+					{
+						sortie.responder = i;
+						sortie.gain = gain;
+						sortie.sweep = plane.flight * gain / (gain + plane.bestStrike);
+						bestTile = it->second;
+					}
+					break;
+				}
+			}
+			sorties.insert(sorties.end(), plane.unit->getNumAttacks(), sortie);
+		}
+		std::stable_sort(sorties.begin(), sorties.end());
+	}
+
+	// slots[k] is the probability of exactly k remaining interceptions. Process counts
+	// from low to high so the probability just moved cannot answer the same sweep twice.
+	double answerSweeps(int i, const vector<Sortie>& sorties, int omit, vector<double>& slots) const
+	{
+		slots.assign(defenders[i].unit->GetNumInterceptions() + 1, 0.0);
+		slots.back() = 1.0;
+		double cost = 0;
+		for (int s = 0; s < (int)sorties.size(); ++s)
+		{
+			const Sortie& sortie = sorties[s];
+			if (s == omit || sortie.responder != i)
+				continue;
+			const Exchange& exchange = aircraft[sortie.aircraft].exchanges[i];
+			for (size_t k = 1; k < slots.size(); ++k)
+			{
+				const double used = slots[k] * sortie.sweep;
+				cost += used * exchange.cost;
+				slots[k] -= used;
+				slots[exchange.lethal ? 0 : k - 1] += used;
+			}
+		}
+		return cost;
+	}
+
+	// An interceptor claims a sortie once, even when the interception can fail. At equal
+	// priority, the closer responder has first choice over each strike.
+	double score() const
+	{
+		vector<Sortie> sorties;
+		chooseSorties(sorties);
+		vector<bool> taken(sorties.size(), false);
+		double total = 0;
+		for (int first = 0, end; first < (int)defenders.size(); first = end)
+		{
+			end = first + 1;
+			while (end < (int)defenders.size() && defenders[end].priority == defenders[first].priority)
+				++end;
+
+			vector<vector<double> > slots(end - first);
+			vector<int> assigned(end - first, 0);
+			for (int i = first; i < end; ++i)
+				if (defenders[i].active)
+					total -= answerSweeps(i, sorties, -1, slots[i - first]);
+
+			for (;;)
+			{
+				int best = -1, responder = -1;
+				double value = 0;
+				for (int s = 0; s < (int)sorties.size(); ++s)
+				{
+					if (taken[s])
+						continue;
+					const Sortie& sortie = sorties[s];
+					const Aircraft& plane = aircraft[sortie.aircraft];
+					const double strike = plane.flight - sortie.sweep;
+					if (strike <= 0)
+						continue;
+					int nearest = INT_MAX;
+					int chosen = -1;
+					double credit = 0;
+					for (int i = first; i < end; ++i)
+					{
+						const Exchange& exchange = plane.exchanges[i];
+						const int k = assigned[i - first] + 1;
+						if (!defenders[i].active || exchange.strike == 0 || exchange.distance >= nearest ||
+							k > defenders[i].unit->GetNumInterceptions())
+							continue;
+						// Conditional on this sortie striking, it cannot have swept us.
+						vector<double> conditional;
+						if (sortie.responder == i)
+							answerSweeps(i, sorties, s, conditional);
+						const vector<double>& left = conditional.empty() ? slots[i - first] : conditional;
+						double available = 0;
+						for (size_t j = k; j < left.size(); ++j)
+							available += left[j];
+						if (available <= 0)
+							continue;
+						nearest = exchange.distance;
+						chosen = i;
+						credit = available * strike * exchange.strike;
+					}
+					if (chosen >= 0 && (best < 0 || credit > value))
+					{
+						best = s;
+						responder = chosen;
+						value = credit;
+					}
+				}
+				if (best < 0)
+					break;
+				taken[best] = true;
+				++assigned[responder - first];
+				total += value;
+			}
+		}
+		return total;
+	}
+};
+
+// Compare each candidate against all previously accepted ones and existing cover.
+// A rejected candidate never consumes an enemy sortie or a slot in a later trial.
+int TacticalAIHelpers::ScoreAirPatrols(PlayerTypes ePlayer, const CvTacticalPosition* pPosition,
+	const vector<int>& candidates, vector<int>& selected, map<int, double>* pCredits)
+{
+	selected.clear();
+	if (pCredits)
+		pCredits->clear();
+	if (candidates.empty() || !MOD_VOX_TACTICAL_AIR_SEARCH)
+		return 0;
+	const vector<const CvUnit*> enemies = GET_PLAYER(ePlayer).GetDangerPlots()->GetKnownAircraft();
+	if (enemies.empty())
+		return 0;
+
+	SPatrolBoard board;
+	SPatrolBoard::Targets targets;
+	board.collect(ePlayer, pPosition, candidates, targets);
+	if (board.defenders.empty())
+		return 0;
+	ForecastRollScope average(100);
+	for (size_t i = 0; i < enemies.size(); ++i)
+		board.forecast(enemies[i], pPosition, targets);
+
+	const double baseline = board.score();
+	double previous = baseline;
+	for (size_t i = 0; i < board.defenders.size(); ++i)
+	{
+		SPatrolBoard::Defender& defender = board.defenders[i];
+		if (defender.active)
+			continue;
+		defender.active = true;
+		const double value = board.score();
+		if (value <= previous)
+		{
+			defender.active = false;
+			continue;
+		}
+
+		const int id = defender.unit->GetID();
+		selected.push_back(id);
+		if (pCredits)
+			(*pCredits)[id] = value - previous;
+		previous = value;
+	}
+	return int(previous - baseline + 0.5);
+}
+
+// Compute one joint allocation after trimming. Index the credits by remaining group
+// size, so spending a fighter first gives up the last interchangeable fighter's share.
+void TacticalAIHelpers::InitAirPatrolEstimates(const CvTacticalPosition& position)
+{
+	gPatrolHoldBonuses.clear();
+	const vector<SUnitStats>& available = position.getAvailableUnits();
+	vector<int> candidates, selected;
+	for (size_t i = 0; i < available.size(); ++i)
+		if (available[i].iAirGroup >= 0 && available[i].iMovesLeft > 0 && available[i].pUnit->canAirPatrol(NULL))
+			candidates.push_back(available[i].iUnitID);
+
+	map<int, double> credits;
+	gStartingAirPatrolValue = ScoreAirPatrols(position.getPlayer(), &position, candidates, selected, &credits);
+	std::sort(candidates.begin(), candidates.end());
+	for (size_t i = 0; i < candidates.size(); ++i)
+	{
+		const SUnitStats* stats = position.getAvailableUnitStats(candidates[i]);
+		gPatrolHoldBonuses[stats->iAirGroup].push_back(int(credits[candidates[i]] + 0.5));
+	}
+}
+
+// Remove the value of standing patrols from both sides of the no-progress comparison.
+int TacticalAIHelpers::GetStartingAirPatrolValue()
+{
+	return gStartingAirPatrolValue;
+}
+
+// Return a rank estimate only. The actual hold scores zero until the board is final.
+static int GetPatrolHoldBonus(int iGroup, int nRemaining)
+{
+	map<int, vector<int> >::const_iterator it = gPatrolHoldBonuses.find(iGroup);
+	if (it == gPatrolHoldBonuses.end() || nRemaining <= 0 || nRemaining > (int)it->second.size())
+		return 0;
+	return it->second[nRemaining - 1];
+}
+
 // Vox Deorum: an aircraft strike from its base, scored into the given row. ScoreAttackDamage weights the damage once by the
 // chance the strike lands past the interceptors the position has left. A strike an interceptor may stop stays A_RANGEATTACK,
 // even when it would kill, and scores its expected damage only. Not static, so the VDRL policy readers can call it through
@@ -1282,6 +1821,7 @@ void ScorePlotForAirStrike(const SUnitStats& unit, const CvTacticalPlot* assumed
 	//a missile whose base is about to be lost would be wasted, so firing it is a gain of its own
 	if (unit.bBaseEndangered)
 		result.AddScore(0, TACTSIM_ENDANGERED_MISSILE_BONUS, 0);
+	result.AddScore(0, -GetAirHealingCost(unit), 0);
 }
 
 // Vox Deorum: apply the melee survival margin to planned strikes and sweeps, including damage from earlier
@@ -1491,6 +2031,7 @@ static int GetAirSweepRankBonus(const SUnitStats& sweeper, const CvUnit* pInterc
 
 	//the sweeper's own next attack, with the attack, moves and damage the sweep leaves it, if it survives the sweep
 	SUnitStats sweeperAfter = sweeper;
+	sweeperAfter.iAirGroup = -1;
 	sweeperAfter.iAttacksLeft--;
 	sweeperAfter.iMovesLeft = sweep->iRemainingMoves;
 	sweeperAfter.iSelfDamage += sweep->iSelfDamage;
@@ -1543,7 +2084,7 @@ static void ScorePlotForUnopposedSweep(const SUnitStats& unit, const CvPlot* pTa
 	}
 
 	result.iRemainingMoves = pUnit->canMoveAfterAttacking() ? unit.iMovesLeft - min(unit.iMovesLeft, (int)GD_INT_GET(MOVE_DENOMINATOR)) : 0;
-	result.SetScore(0, 0, max(1, iTotalDamage * (pUnit->GetCurrHitPoints() - unit.iSelfDamage) / pUnit->GetMaxHitPoints()));
+	result.SetScore(0, -GetAirHealingCost(unit), max(1, iTotalDamage * (pUnit->GetCurrHitPoints() - unit.iSelfDamage) / pUnit->GetMaxHitPoints()));
 }
 
 // Vox Deorum: an air sweep against the best interceptor over the target plot, scored into the given row. The score is the
@@ -1580,7 +2121,7 @@ void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedU
 		result.unitDamage.ChangeValue(pInterceptor->GetID(), iDamageToInterceptor);
 
 	result.iRemainingMoves = GetAirRemainingMovesAfterAttack(unit);
-	result.SetScore(0, 0, iDamageToInterceptor - iDamageToAttacker);
+	result.SetScore(0, -GetAirHealingCost(unit), iDamageToInterceptor - iDamageToAttacker);
 
 	// Vox Deorum: a legal-command trial reads only the score, so it skips the ranking bonus
 	if (gVoxSkipSweepRankBonus)
@@ -1603,6 +2144,15 @@ STacticalAssignment* ScorePlotForAirUnitMove(const SUnitStats& unit, const CvTac
 		result->eAssignmentType = A_FINISH;
 
 	result->SetScore(0, 0, 0);
+	if (result->eAssignmentType == A_FINISH_TEMP && unit.iAirGroup >= 0 && !gPatrolHoldBonuses.empty())
+	{
+		int nRemaining = 0;
+		const vector<SUnitStats>& available = assumedPosition.getAvailableUnits();
+		for (size_t i = 0; i < available.size(); ++i)
+			if (available[i].iAirGroup == unit.iAirGroup)
+				++nRemaining;
+		result->SetRankBonus(GetPatrolHoldBonus(unit.iAirGroup, nRemaining));
+	}
 	return result;
 }
 
@@ -1665,6 +2215,7 @@ void CvTacticalPosition::standDownAirGroup(int iGroup)
 		STacticalAssignment standDown;
 		standDown.init(pStats->iPlotIndex, pStats->iPlotIndex, pStats->iUnitID, pStats->iMovesLeft, MS_AIR, A_FINISH_TEMP, GetPrevPlotScore(pStats->iUnitID, *this));
 		standDown.SetScore(0, 0, 0);
+		standDown.SetRankBonus(GetPatrolHoldBonus(iGroup, (int)(memberIds.size() - i)));
 		addAssignment(standDown);
 	}
 }
@@ -1733,7 +2284,8 @@ static size_t ScoreAirOptions(const SUnitStats& unit, const CvUnit* pUnit, const
 			if (&position == gAirExpansion)
 				gExpansionStrikeValues[make_pair(unit.iUnitID, targets[i])] = bKeep ? max(0, strike.Score()) : 0;
 			if (piBestStrikeRank && strike.IsAcceptable())
-				*piBestStrikeRank = max(*piBestStrikeRank, strike.RankScore());
+				// The idle cutoff measures combat alone. A wounded plane may still find a better target later.
+				*piBestStrikeRank = max(*piBestStrikeRank, strike.RankScore() + 10 * GetAirHealingCost(unit));
 			if (bKeep && strike.RankScore() > 0)
 				nOptions++;
 		}
@@ -1997,7 +2549,7 @@ void CvTacticalPosition::getPreferredAssignmentsForAirUnit(const SUnitStats& uni
 
 // Vox Deorum: score units in search order. Each aircraft group shares its leader's importance.
 // Keep the leader's strike rank separately to identify idle groups before applying the cap.
-void CvTacticalPosition::rankUnitGroups(vector<SUnitStats>& availableUnits_w, int iMaxUnitsToKeep, map<int, int>& bestStrikeRanks) const
+void CvTacticalPosition::rankUnitGroups(vector<SUnitStats>& availableUnits_w, int iMaxUnitsToKeep, map<int, int>& bestStrikeRanks, map<int, int>& patrolRanks) const
 {
 	map<int, int> groupImportance;
 	for (size_t i = 0; i < availableUnits_w.size() && iMaxUnitsToKeep>0; i++)
@@ -2018,7 +2570,16 @@ void CvTacticalPosition::rankUnitGroups(vector<SUnitStats>& availableUnits_w, in
 		gAssignmentStorage.reset(false);
 
 		if (bAirGroup)
-			groupImportance[availableUnits_w[i].iAirGroup] = availableUnits_w[i].iImportanceScore;
+		{
+			const SUnitStats& unit = availableUnits_w[i];
+			groupImportance[unit.iAirGroup] = unit.iImportanceScore;
+			// A useful attack always competes on its own rank. Only the other fighters need a patrol estimate here.
+			if (unit.iImportanceScore <= 0 && unit.pUnit->canAirPatrol(NULL))
+			{
+				vector<int> selected;
+				patrolRanks[unit.iAirGroup] = TacticalAIHelpers::ScoreAirPatrols(getPlayer(), this, vector<int>(1, unit.iUnitID), selected);
+			}
+		}
 	}
 	if (MOD_VOX_TACTICAL_AIR_SEARCH)
 		for (size_t i = 0; i < availableUnits_w.size(); i++)
@@ -2032,7 +2593,7 @@ void CvTacticalPosition::rankUnitGroups(vector<SUnitStats>& availableUnits_w, in
 // Record groups without a positive option during the importance pass. A moving carrier can change
 // strike targets and sweep bonuses; a moving jammer can change which interceptors defend them.
 // In those searches keep only the original deep-loss shortcut. Never park ship-based groups.
-vector<SUnitStats> CvTacticalPosition::getUnitsToDropWithAircraft(int iMaxUnitsToKeep, const map<int, int>& bestStrikeRanks) const
+vector<SUnitStats> CvTacticalPosition::getUnitsToDropWithAircraft(int iMaxUnitsToKeep, const map<int, int>& bestStrikeRanks, const map<int, int>& patrolRanks) const
 {
 	const vector<SUnitStats>& availableUnits_r = availableUnits.read();
 
@@ -2046,16 +2607,28 @@ vector<SUnitStats> CvTacticalPosition::getUnitsToDropWithAircraft(int iMaxUnitsT
 			bFixedCoverage = false;
 
 	set<int> presentIds;
+	set<int> unproductive;
 	gIdleAirGroups.clear();
 	for (size_t i = 0; i < availableUnits_r.size(); i++)
 	{
 		const SUnitStats& unit = availableUnits_r[i];
 		presentIds.insert(unit.iUnitID);
-		if (unit.eMoveStrategy != MS_AIR || unit.iImportanceScore > 0 || unit.iCarrierID >= 0 || !isAirGroupLeader(unit.iUnitID))
+		if (unit.eMoveStrategy != MS_AIR || unit.iImportanceScore > 0 || !isAirGroupLeader(unit.iUnitID))
 			continue;
 
 		map<int, int>::const_iterator itRank = bestStrikeRanks.find(unit.iUnitID);
-		if (itRank != bestStrikeRanks.end() && (itRank->second < TACTSIM_AIR_HOPELESS_RANK || (bFixedCoverage && itRank->second <= 0)))
+		if (itRank == bestStrikeRanks.end())
+			continue;
+		const bool bHopeless = itRank->second < TACTSIM_AIR_HOPELESS_RANK;
+		map<int, int>::const_iterator patrol = patrolRanks.find(unit.iAirGroup);
+		// Keep marginal strikes and groups that can wake after a carrier move or a change of interceptors.
+		if (patrol != patrolRanks.end() && patrol->second <= 0 && bHopeless && !unit.bNeedsCarrierMove &&
+			GetAirGroupInterceptors(unit, *this).empty())
+		{
+			unproductive.insert(unit.iAirGroup);
+			continue;
+		}
+		if (unit.iCarrierID < 0 && (bHopeless || (bFixedCoverage && itRank->second <= 0)))
 		{
 			SIdleAirGroup& idle = gIdleAirGroups[unit.iAirGroup];
 			idle.iBestStrikeRank = itRank->second;
@@ -2063,14 +2636,30 @@ vector<SUnitStats> CvTacticalPosition::getUnitsToDropWithAircraft(int iMaxUnitsT
 		}
 	}
 
-	//keep units in order of importance until the cap is reached
+	// Reserve slots for ordinary participants and their ships before considering patrol-only groups.
+	vector<size_t> order;
+	vector<pair<int, size_t> > spare;
+	for (size_t i = 0; i < availableUnits_r.size(); ++i)
+	{
+		const SUnitStats& unit = availableUnits_r[i];
+		if (unproductive.count(unit.iAirGroup))
+			continue;
+		map<int, int>::const_iterator patrol = patrolRanks.find(unit.iAirGroup);
+		if (patrol != patrolRanks.end() && patrol->second > 0)
+			spare.push_back(make_pair(-patrol->second, i));
+		else
+			order.push_back(i);
+	}
+	std::sort(spare.begin(), spare.end());
+	for (size_t i = 0; i < spare.size(); ++i)
+		order.push_back(spare[i].second);
+
 	set<int> keptIds;
 	map<int, bool> groupKept;
 	int iKept = 0;
-	vector<SUnitStats> unitsToDrop;
-	for (size_t i = 0; i < availableUnits_r.size(); i++)
+	for (size_t i = 0; i < order.size(); i++)
 	{
-		const SUnitStats& unit = availableUnits_r[i];
+		const SUnitStats& unit = availableUnits_r[order[i]];
 		bool bKeep = false;
 
 		if (unit.eMoveStrategy == MS_AIR)
@@ -2111,10 +2700,12 @@ vector<SUnitStats> CvTacticalPosition::getUnitsToDropWithAircraft(int iMaxUnitsT
 
 		if (bKeep)
 			keptIds.insert(unit.iUnitID);
-		else
-			unitsToDrop.push_back(unit);
 	}
 
+	vector<SUnitStats> unitsToDrop;
+	for (size_t i = 0; i < availableUnits_r.size(); ++i)
+		if (!keptIds.count(availableUnits_r[i].iUnitID))
+			unitsToDrop.push_back(availableUnits_r[i]);
 	return unitsToDrop;
 }
 
@@ -2154,6 +2745,7 @@ void CvTacticalPosition::initAircraftStats(SUnitStats& unit) const
 	groupKey.push_back(unit.pUnit->GetCurrHitPoints());
 	groupKey.push_back(unit.pUnit->getMoves());
 	groupKey.push_back(unit.pUnit->getNumAttacksMadeThisTurn());
+	groupKey.push_back(unit.pUnit->hasMoved() || unit.pUnit->getMadeInterceptionCount() > 0);
 	for (int iPromotion = 0; iPromotion < GC.getNumPromotionInfos(); iPromotion++)
 		if (unit.pUnit->isHasPromotion((PromotionTypes)iPromotion))
 			groupKey.push_back(iPromotion);

@@ -519,6 +519,7 @@ private:
 	int GetRecruitRange() const;
 
 	void FindAirUnitsToAirSweep(CvPlot* pTarget);
+	void AppendAirPatrolUnits(vector<CvUnit*>& units) const;
 
 	// piGarrisonDamage, when given, receives the garrison damage of every counted attack on a city target
 	int ComputeTotalExpectedDamage(const CvTacticalTarget& target, int* piGarrisonDamage = NULL);
@@ -546,6 +547,7 @@ private:
 	// Vox Deorum: units UnitProcessed upgraded this turn, from the old unit's ID to its replacement's
 	std::map<int, int> m_UpgradedUnits;
 	std::vector<CvTacticalUnit> m_CurrentAirSweepUnits;
+	std::vector<CvTacticalUnit> m_CurrentAirPatrolUnits;
 	CTacticalUnitArray m_CurrentMoveUnits;
 	std::vector<CvTacticalCity> m_CurrentMoveCities;
 
@@ -580,7 +582,7 @@ enum CLOSED_ENUM eUnitMovementStrategy { MS_NONE,MS_FIRSTLINE,MS_SECONDLINE,MS_T
 // around it when none does (VOX_TACTICAL_AIR_SEARCH)
 enum CLOSED_ENUM eUnitAssignmentType { A_INITIAL, A_MOVE, A_MELEEATTACK, A_MELEEKILL, A_RANGEATTACK, A_RANGEKILL, A_FINISH,
 							A_BLOCKED, A_PILLAGE, A_CAPTURE, A_MOVE_FORCED, A_RESTART, A_MELEEKILL_NO_ADVANCE, A_MOVE_SWAP,
-							A_MOVE_SWAP_REVERSE, A_MOVE_DOUBLE, A_USE_POWER, A_FINISH_TEMP, A_HEAL, A_WAIT, A_AIRSWEEP };
+							A_MOVE_SWAP_REVERSE, A_MOVE_DOUBLE, A_USE_POWER, A_FINISH_TEMP, A_HEAL, A_WAIT, A_AIRSWEEP, A_AIRPATROL };
 
 struct STacticalAssignment
 {
@@ -700,11 +702,9 @@ public:
 	}
 
 	int Score() const { return iTotalScore; }
-	// The score plus the exploration value of an air sweep. Every pruning and ordering stage
-	// ranks by this; a position's own score and the final plan choice never include the bonus.
-	// The bonus is kept in damage points, like iDamageDelta, so it scales by 10 here as damage does in iTotalScore,
-	// and enters the heap's last-round score (also in damage points) as it is.
-	int RankScore() const { return iTotalScore + iRankBonus * 10; }
+	// Hold estimates are already in score points. Sweep and trade bonuses use damage points.
+	// Rank bonuses guide exploration and never enter the plan score.
+	int RankScore() const { return iTotalScore + iRankBonus * (eAssignmentType == A_FINISH_TEMP && eMoveType == MS_AIR ? 1 : 10); }
 	int GetRankBonus() const { return iRankBonus; }
 	void SetRankBonus(int iBonus) { iRankBonus = ClampShort(iBonus); }
 	bool IsAcceptable() const { return iDamageDelta != TACTICAL_COMBAT_IMPOSSIBLE_SCORE; }
@@ -1934,6 +1934,8 @@ public:
 
 	bool isEarlyFinish(bool bExtraKill = false) const;
 	bool haveEnemies() const;
+	// Selects the aircraft still able to patrol the final board and returns their added value.
+	int selectAirPatrols(vector<int>& selected) const;
 	bool addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBadUnitID, int* piBestNoProgressScore = NULL);
 	bool isKillOrImprovedPosition(int iDangerReduction = 0, bool bAddsGarrison = false) const;
 	void countEnemiesAndCheckVisibility();
@@ -1958,10 +1960,10 @@ public:
 	int getGroundAttritionWeight() const { return nGroundAttritionWeight; }
 
 	// Rank ground units and aircraft groups before applying the search cap.
-	void rankUnitGroups(vector<SUnitStats>& availableUnits_w, int iMaxUnitsToKeep, map<int, int>& bestStrikeRanks) const;
+	void rankUnitGroups(vector<SUnitStats>& availableUnits_w, int iMaxUnitsToKeep, map<int, int>& bestStrikeRanks, map<int, int>& patrolRanks) const;
 	// The units over the cap under the air search, where aircraft groups count once and carriers stay with the cargo
 	// that depends on them. Also records the idle groups from the best strike rank of each group leader (unit ID to rank).
-	vector<SUnitStats> getUnitsToDropWithAircraft(int iMaxUnitsToKeep, const map<int, int>& bestStrikeRanks) const;
+	vector<SUnitStats> getUnitsToDropWithAircraft(int iMaxUnitsToKeep, const map<int, int>& bestStrikeRanks, const map<int, int>& patrolRanks) const;
 	void addInitialAssignments();
 	bool makeNextAssignments(int iMaxBranches, int iMaxChoicesPerUnit, CvTactPosStorage& storage, 
 		vector<CvTacticalPosition*>& openPositionsHeap, vector<CvTacticalPosition*>& completedPositions,
@@ -2068,6 +2070,15 @@ public:
 	const vector<SInterceptorState>& getInterceptorStates() const { return interceptorStates.read(); }
 	int getInterceptionsUsed(int iUnitID) const;
 	bool isInterceptorBaseLost(int iUnitID) const;
+	// The danger cache does not include lost bases in its key.
+	bool hasLostInterceptorBases() const
+	{
+		const vector<SInterceptorState>& states = interceptorStates.read();
+		for (size_t i = 0; i < states.size(); ++i)
+			if (states[i].bBaseLost)
+				return true;
+		return false;
+	}
 	// Checks whether a teammate is jamming this interceptor on the planned board.
 	bool isInterceptorJammed(const CvUnit* pInterceptor, PlayerTypes eAttackingPlayer) const;
 	void changeInterceptionsUsed(int iUnitID, int iChange);

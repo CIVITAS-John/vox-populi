@@ -171,7 +171,8 @@ private:
     DecisionStatus BuildPillage(const PolicyCommand& command, u32 commandIndex, Transition* transition, DecisionFailure* failure);
 
     // Scores a final plot and copies the native closing row out of the scorer's scratch slot.
-    DecisionStatus ScoreFinish(const SUnitStats& stats, u32 commandIndex, STacticalAssignment* row, DecisionFailure* failure);
+    DecisionStatus ScoreFinish(const SUnitStats& stats, u32 commandIndex, STacticalAssignment* row,
+        DecisionFailure* failure, const std::vector<int>* patrols = nullptr);
 
     // Builds the explicit finish transition for a unit with movement left.
     DecisionStatus BuildFinish(const PolicyCommand& command, u32 commandIndex, Transition* transition, DecisionFailure* failure);

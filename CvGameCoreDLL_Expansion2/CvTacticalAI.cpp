@@ -2020,6 +2020,25 @@ void CvTacticalAI::PlotGuardImprovementMoves(int iNumTurnsAway)
 void CvTacticalAI::PlotAirPatrolMoves()
 {
 	ClearCurrentMoveUnits(AI_TACTICAL_AIRPATROL);
+	if (MOD_VOX_TACTICAL_AIR_SEARCH)
+	{
+		vector<int> candidates, selected;
+		for (list<int>::const_iterator it = m_CurrentTurnUnits.begin(); it != m_CurrentTurnUnits.end(); ++it)
+		{
+			CvUnit* unit = m_pPlayer->getUnit(*it);
+			if (unit && unit->canUseForTacticalAI() && unit->canAirPatrol(NULL))
+				candidates.push_back(*it);
+		}
+		if (!candidates.empty())
+		{
+			m_pPlayer->UpdateDangerPlotsIfDirty();
+			TacticalAIHelpers::ScoreAirPatrols(m_pPlayer->GetID(), NULL, candidates, selected);
+			for (size_t i = 0; i < selected.size(); ++i)
+				m_CurrentMoveUnits.push_back(CvTacticalUnit(selected[i]));
+			ExecuteAirPatrolMoves();
+		}
+		return;
+	}
 	std::vector<CvPlot*> checkedPlotList;
 
 	// Loop through all recruited units
@@ -3149,6 +3168,7 @@ void CvTacticalAI::SortTargetListAndDropUselessTargets()
 void CvTacticalAI::ClearCurrentMoveUnits(AITacticalMove eNewMove)
 {
 	m_CurrentAirSweepUnits.clear();
+	m_CurrentAirPatrolUnits.clear();
 	m_CurrentMoveCities.clear();
 	m_CurrentMoveUnits.clear();
 	m_CurrentMoveUnits.setCurrentTacticalMove(eNewMove);
@@ -3727,6 +3747,7 @@ bool CvTacticalAI::ExecuteAttackWithUnits(CvPlot* pTargetPlot, eAggressionLevel 
 			if (pSweeper && std::find(vUnits.begin(), vUnits.end(), pSweeper) == vUnits.end())
 				vUnits.push_back(pSweeper);
 		}
+		AppendAirPatrolUnits(vUnits);
 		size_t nUnitsBeforeCarriers = vUnits.size();
 		for (size_t i = 0; i < nUnitsBeforeCarriers; i++)
 		{
@@ -4877,10 +4898,53 @@ static bool IsExcludedArmyUnit(const CvUnit& unit, const vector<int>* pExtraUnit
 		std::find(pExtraUnits->begin(), pExtraUnits->end(), unit.GetID()) == pExtraUnits->end();
 }
 
+// Find friendly targets under air threat in this engagement once for all potential patrols.
+static void FindPatrolTargets(CvPlayer& player, const CvPlot* objective, vector<const CvPlot*>& targets)
+{
+	player.UpdateDangerPlotsIfDirty();
+	if (player.GetDangerPlots()->GetKnownAircraft().empty())
+		return;
+	for (int i = 0; i < RING_PLOTS[TACTICAL_COMBAT_MAX_TARGET_DISTANCE]; ++i)
+	{
+		const CvPlot* plot = iterateRingPlots(objective, i);
+		if (!plot)
+			continue;
+		bool friendly = plot->isCity() && plot->getOwner() == player.GetID();
+		for (int j = 0; !friendly && j < plot->getNumUnits(); ++j)
+		{
+			const CvUnit* unit = plot->getUnitByIndex(j);
+			friendly = unit && unit->getOwner() == player.GetID() && unit->getDomainType() != DOMAIN_AIR && !unit->isCargo();
+		}
+		if (!friendly)
+			continue;
+		const vector<CvUnit*> attackers = player.GetPossibleAttackers(*plot, NO_TEAM);
+		for (size_t j = 0; j < attackers.size(); ++j)
+			if (attackers[j]->getDomainType() == DOMAIN_AIR)
+			{
+				targets.push_back(plot);
+				break;
+			}
+	}
+}
+
+// Add defenders only after committing to an attack and choosing its potential spotters.
+void CvTacticalAI::AppendAirPatrolUnits(vector<CvUnit*>& units) const
+{
+	for (size_t i = 0; i < m_CurrentAirPatrolUnits.size(); ++i)
+	{
+		CvUnit* fighter = m_pPlayer->getUnit(m_CurrentAirPatrolUnits[i].GetID());
+		if (fighter && std::find(units.begin(), units.end(), fighter) == units.end())
+			units.push_back(fighter);
+	}
+}
+
 /// Fills m_CurrentMoveUnits with all units within X turns of a target (returns TRUE if 1 or more found)
 bool CvTacticalAI::FindUnitsWithinStrikingDistance(CvPlot* pTarget, const vector<int>* pExtraUnits)
 {
 	m_CurrentMoveUnits.clear();
+	m_CurrentAirPatrolUnits.clear();
+	vector<const CvPlot*> patrolTargets;
+	bool checkedPatrolTargets = false;
 	// The air caches, carrier reach among them, are rebuilt for every recruitment, as earlier combat may have
 	// opened or closed routes and moved interceptors
 	TacticalAIHelpers::ResetAirSearchCaches();
@@ -4903,6 +4967,21 @@ bool CvTacticalAI::FindUnitsWithinStrikingDistance(CvPlot* pTarget, const vector
 		// Don't pull barbarian units out of camps to attack.
 		if(pLoopUnit->isBarbarian() && (pLoopUnit->plot()->getImprovementType() == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT)))
 			continue;
+
+		if (MOD_VOX_TACTICAL_AIR_SEARCH && pLoopUnit->canAirPatrol(NULL))
+		{
+			if (!checkedPatrolTargets)
+			{
+				FindPatrolTargets(*m_pPlayer, pTarget, patrolTargets);
+				checkedPatrolTargets = true;
+			}
+			for (size_t i = 0; i < patrolTargets.size(); ++i)
+				if (plotDistance(*pLoopUnit->plot(), *patrolTargets[i]) <= pLoopUnit->GetAirInterceptRange())
+				{
+					m_CurrentAirPatrolUnits.push_back(CvTacticalUnit(pLoopUnit->GetID()));
+					break;
+				}
+		}
 
 		// Some units can't enter cities
 		if (pLoopUnit->isNoCapture() && bIsCityTarget)
@@ -8513,6 +8592,13 @@ static const CvPlot* GetPlannedInterceptorPlot(const CvTacticalPosition& positio
 {
 	iDamage = 0;
 	const SUnitStats* pStats = position.GetUnitStats(pUnit->GetID());
+	// A fighter already on duty is not a participant, but its carrier can still sail or sink.
+	if (MOD_VOX_TACTICAL_AIR_SEARCH && !pStats && pUnit->getDomainType() == DOMAIN_AIR && pUnit->getTransportUnit())
+	{
+		const SUnitStats* pCarrier = position.GetUnitStats(pUnit->getTransportUnit()->GetID());
+		if (pCarrier)
+			return pCarrier->iSelfDamage < pCarrier->pUnit->GetCurrHitPoints() ? GC.getMap().plotByIndexUnchecked(pCarrier->iPlotIndex) : NULL;
+	}
 	if (!pStats)
 		return pUnit->plot();
 	if (pStats->iSelfDamage >= pUnit->GetCurrHitPoints())
@@ -8525,7 +8611,7 @@ static const CvPlot* GetPlannedInterceptorPlot(const CvTacticalPosition& positio
 // The chance that our interceptors stop an aircraft striking a plot, with each of them where the plan puts it, or where it stands now if
 // bStartingCover is set. The defender, if any, counts as if it stood on the plot with the given damage. Jammers that the plan kills are
 // ignored either way.
-static int GetSearchAirCover(const CvTacticalPosition& position, const CvUnit* pDefender, int iDefenderDamage, const CvPlot* pPlot, bool bStartingCover)
+static int GetSearchAirCover(const CvTacticalPosition& position, const CvUnit* pDefender, int iDefenderDamage, const CvPlot* pPlot, bool bStartingCover, const vector<int>* pPatrols = NULL)
 {
 	const int iMaxChance = CvDangerPlots::MAX_AIR_COVER_CHANCE;
 	const vector<SNeighborhoodCache::SInterceptor>& interceptors = gTactPosStorage.getNeighborhoodCache().getInterceptors(position.getPlayer());
@@ -8549,19 +8635,30 @@ static int GetSearchAirCover(const CvTacticalPosition& position, const CvUnit* p
 			iBest = max(iBest, interceptor.pUnit->GetInterceptChanceAt(*pFrom, position.GetUnitDamageDealt(), iDamage));
 	}
 
+	// GetInterceptChanceAt requires an active patrol. These fighters take up duty only after the plan runs.
+	for (size_t i = 0; pPatrols && i < pPatrols->size() && iBest < iMaxChance; ++i)
+	{
+		const SUnitStats* pStats = position.GetUnitStats((*pPatrols)[i]);
+		if (!pStats || pStats->pUnit->GetNumInterceptions() <= 0)
+			continue;
+		const CvUnit* pFighter = pStats->pUnit;
+		if (plotDistance(*GC.getMap().plotByIndexUnchecked(pStats->iPlotIndex), *pPlot) <= pFighter->GetAirInterceptRange())
+			iBest = max(iBest, pFighter->interceptionProbability(TacticalAIHelpers::GetPatrolDamage(pFighter, &position) - pFighter->getDamage()));
+	}
 	return min(iBest, iMaxChance);
 }
 
 // The danger to a unit ending its turn on a plot. The shared cache holds the danger without our interceptors, because their cover depends on
 // where this plan moves them. bStartingCover reads the cover before the plan moved anything.
-static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iSelfDamage, const CvTacticalPosition& assumedPosition, bool bStartingCover = false)
+static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iSelfDamage, const CvTacticalPosition& assumedPosition, bool bStartingCover = false, const vector<int>* pPatrols = NULL)
 {
 	int iDanger = 0;
 	int iAirDamage = 0;
 
 	// A civilian lookup with an unpredicted escape sees the vacated plot through the plan, but that escape does not
 	// change plannedEnemies, so keep it out of the shared cache.
-	const bool bCache = !(pUnit->IsCivilianUnit() && HasUnpredictedEscapeAt(assumedPosition, pPlot->GetPlotIndex()));
+	const bool bLostBases = assumedPosition.hasLostInterceptorBases();
+	const bool bCache = !bLostBases && !(pUnit->IsCivilianUnit() && HasUnpredictedEscapeAt(assumedPosition, pPlot->GetPlotIndex()));
 	//first try the cache
 	CDangerCache& cache = gTactPosStorage.getDangerCache();
 	if (!bCache || !cache.findDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), assumedPosition.getPlannedEnemies(), iDanger, iAirDamage))
@@ -8569,7 +8666,7 @@ static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iS
 		// Vox Deorum: a cached pair holds average rolls, and would hide damage calls from a probe.
 		const bool bCacheAttacks = gForecastRolls.IsAverage();
 		//predicted retreats change where the threats come from, and can vacate the plot a civilian would stand on
-		iDanger = assumedPosition.getPlannedEnemies().empty() && !(assumedPosition.hasEscape() && pUnit->IsCivilianUnit())
+		iDanger = !bLostBases && assumedPosition.getPlannedEnemies().empty() && !(assumedPosition.hasEscape() && pUnit->IsCivilianUnit())
 			? pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, bCacheAttacks ? &cache : NULL, &iAirDamage)
 			: GET_PLAYER(pUnit->getOwner()).GetPlannedPlotDanger(*pPlot, pUnit, assumedPosition, iSelfDamage, cache, bCacheAttacks, &iAirDamage);
 		//can happen with garrisons, catch this case as it messes up the math
@@ -8581,7 +8678,7 @@ static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iS
 	}
 
 	if (iAirDamage > 0)
-		iDanger = CvDangerPlots::ApplyAirCover(iDanger, iAirDamage, GetSearchAirCover(assumedPosition, pUnit, iSelfDamage, pPlot, bStartingCover));
+		iDanger = CvDangerPlots::ApplyAirCover(iDanger, iAirDamage, GetSearchAirCover(assumedPosition, pUnit, iSelfDamage, pPlot, bStartingCover, pPatrols));
 
 	//live danger skips a unit on its own plot, but after withdrawing it can attack back from the adjacent range.
 	//this correction stays outside the shared cache. a predicted retreat moves the defender, so it needs none
@@ -10524,7 +10621,7 @@ static int CivilianCaptureValue(const CvUnit* pCivilian)
 // Both starting scores must come from this unit in assumedPosition. Only intermediate moves use the trade score.
 static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode,
 	int iPrevPlotScore, int iFromTradeScore, int* piMoveDanger = NULL, SCargoCountSnapshot* pCargoSnapshot = NULL,
-	int* piPlacementScore = NULL, int* piDangerPenalty = NULL, const SPlacementNeighbors* pNeighbors = NULL, bool bStartingCover = false)
+	int* piPlacementScore = NULL, int* piDangerPenalty = NULL, const SPlacementNeighbors* pNeighbors = NULL, bool bStartingCover = false, const vector<int>* pPatrols = NULL)
 {
 	//default action is do nothing and invalid score (not -INT_MAX, to prevent overflows!)
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
@@ -10789,7 +10886,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 		DamageAdjacentUnits(result->unitDamage, iDamageDelta, pTestPlot, pUnit->getAoEDamageOnMove(), assumedPosition);
 
 	// assume difference in danger from AoE damage on move is negligible (it's definitely not worth the CPU time)
-	int iDanger = GetUnitDangerForPlot(pUnit, pTestPlot, unit.iSelfDamage + iSelfDamage, assumedPosition, bStartingCover);
+	int iDanger = GetUnitDangerForPlot(pUnit, pTestPlot, unit.iSelfDamage + iSelfDamage, assumedPosition, bStartingCover, pPatrols);
 
 	// A Withdraw heal credit is full on a plot with zero danger and halved on a plot with danger
 	if (iHealCredit > 0 && assumedPosition.isWithdraw() && iDanger > 0)
@@ -10944,7 +11041,7 @@ static STacticalAssignment* ScorePlotForNonFightingUnitMove(const SUnitStats& un
 		{
 			const int iSelfDamage = piDangerPenalty ? unit.iSelfDamage : 0;
 			int iDanger = 0;
-			if (assumedPosition.hasEscape())
+			if (assumedPosition.hasEscape() || assumedPosition.hasLostInterceptorBases())
 				iDanger = GetUnitDangerForPlot(pUnit, pTestPlot, iSelfDamage, assumedPosition, bStartingCover);
 			else
 			{
@@ -11698,7 +11795,7 @@ bool IsCombatUnit(const SUnitStats& unit)
 
 // Dispatches a unit's move score, passing the optional cargo snapshot to the combat scorer.
 // Vox Deorum: not static, so the VDRL policy readers can call it. CvTacticalSearchShared.h declares it with the snapshot's NULL default.
-STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode, SCargoCountSnapshot* pCargoSnapshot)
+STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode, SCargoCountSnapshot* pCargoSnapshot, const vector<int>* pPatrols)
 {
 	if (unit.eMoveStrategy == MS_AIR)
 		return ScorePlotForAirUnitMove(unit, testPlot, assumedPosition, evalMode);
@@ -11708,7 +11805,7 @@ STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPl
 	{
 		const int iFromTradeScore = evalMode == EM_INTERMEDIATE
 			? GetTradeStepScore(unit.pUnit, assumedPosition.getTactPlot(unit.iPlotIndex), assumedPosition) : 0;
-		return ScorePlotForCombatUnitMove(unit, testPlot, assumedPosition, evalMode, iPrevPlotScore, iFromTradeScore, NULL, pCargoSnapshot);
+		return ScorePlotForCombatUnitMove(unit, testPlot, assumedPosition, evalMode, iPrevPlotScore, iFromTradeScore, NULL, pCargoSnapshot, NULL, NULL, NULL, false, pPatrols);
 	}
 	return ScorePlotForNonFightingUnitMove(unit, testPlot, assumedPosition, evalMode, iPrevPlotScore);
 }
@@ -12031,8 +12128,9 @@ void CvTacticalPosition::dropSuperfluousUnits(int iMaxUnitsToKeep)
 	//get the best move for each unit
 	// Ranking changes only importance scores, so all units share one placement index.
 	map<int, int> bestStrikeRanks;
+	map<int, int> patrolRanks;
 	gTactPosStorage.holdPlacement(*this);
-	rankUnitGroups(availableUnits_w, iMaxUnitsToKeep, bestStrikeRanks);
+	rankUnitGroups(availableUnits_w, iMaxUnitsToKeep, bestStrikeRanks, patrolRanks);
 	gTactPosStorage.releasePlacement();
 
 	//reset aggression to the original value
@@ -12043,7 +12141,7 @@ void CvTacticalPosition::dropSuperfluousUnits(int iMaxUnitsToKeep)
 	//simply consider those extra units as blocked.
 	//since addAssignment will modify availableUnits, we copy the relevant units first
 	// The air search picks the units over its cap by group and carrier
-	vector<SUnitStats> unitsToDrop = MOD_VOX_TACTICAL_AIR_SEARCH ? getUnitsToDropWithAircraft(iMaxUnitsToKeep, bestStrikeRanks) :
+	vector<SUnitStats> unitsToDrop = MOD_VOX_TACTICAL_AIR_SEARCH ? getUnitsToDropWithAircraft(iMaxUnitsToKeep, bestStrikeRanks, patrolRanks) :
 		vector<SUnitStats>(availableUnits_w.begin()+iMaxUnitsToKeep, availableUnits_w.end() );
 	if (!unitsToDrop.empty())
 	{
@@ -12058,6 +12156,9 @@ void CvTacticalPosition::dropSuperfluousUnits(int iMaxUnitsToKeep)
 			assignedMoves_w.push_back(blocked);
 		}
 	}
+	// Allocate sorties together only after we know which groups can actually hold.
+	if (MOD_VOX_TACTICAL_AIR_SEARCH)
+		TacticalAIHelpers::InitAirPatrolEstimates(*this);
 }
 
 void CvTacticalPosition::addInitialAssignments()
@@ -12833,6 +12934,27 @@ static int RelativeUnitPlacement(const SUnitStats& unit, const CvTacticalPositio
 	return RelativePlacementScore(iEndScore, iStartScore, iEndDanger, iStartDanger, unit.bCommitsToTurnEnd ? 0 : unit.iMovesLeft);
 }
 
+// A held fighter still has its moves. At an early finish other aircraft can also have moves left after an attack.
+int CvTacticalPosition::selectAirPatrols(vector<int>& selected) const
+{
+	selected.clear();
+	if (!MOD_VOX_TACTICAL_AIR_SEARCH)
+		return 0;
+
+	vector<int> candidates;
+	const vector<SUnitStats>* lists[3];
+	getTrackedUnitLists(lists);
+	for (int j = 0; j < 3; ++j)
+		for (size_t i = 0; i < lists[j]->size(); ++i)
+		{
+			const SUnitStats& unit = (*lists[j])[i];
+			if (unit.eMoveStrategy == MS_AIR && unit.iMovesLeft > 0 && unit.eLastAssignment != A_BLOCKED &&
+				unit.iSelfDamage < unit.pUnit->GetCurrHitPoints() && unit.pUnit->canAirPatrol(NULL))
+				candidates.push_back(unit.iUnitID);
+		}
+	return candidates.empty() ? 0 : TacticalAIHelpers::ScoreAirPatrols(getPlayer(), this, candidates, selected);
+}
+
 //see if all the plots where our units would end their turn are acceptable
 //this is a deferred check because in the beginning it's not clear how many enemy units we can eliminate
 bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBadUnitID, int* piBestNoProgressScore)
@@ -12846,7 +12968,19 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 
 	const vector<SUnitStats>& notQuiteFinishedUnits_r = notQuiteFinishedUnits.read();
 
-	//only units which have exhausted their moves are in this array! if the sim was aborted, somebody else will hopefully pick up the pieces
+	// Reject broken movement commitments before forecasting every aircraft on the board.
+	if (MOD_VOX_TACTICAL_AIR_SEARCH && (bReturnToStartPositions || nSaveMovement > 0))
+		for (size_t i = 0; i < notQuiteFinishedUnits_r.size(); ++i)
+		{
+			const SUnitStats& unit = notQuiteFinishedUnits_r[i];
+			if (unit.eMoveStrategy == MS_AIR || (unit.eLastAssignment == A_BLOCKED && unit.iMovesLeft > 0))
+				continue;
+			if (unit.iMovesLeft < nSaveMovement || (bReturnToStartPositions && unit.pUnit->plot()->GetPlotIndex() != unit.iPlotIndex))
+				return false;
+		}
+
+	vector<int> patrols;
+	const int iPatrolScore = selectAirPatrols(patrols);
 	for (size_t i=0; i < notQuiteFinishedUnits_r.size(); i++)
 	{
 		const SUnitStats& unit = notQuiteFinishedUnits_r[i];
@@ -12860,13 +12994,11 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 
 		//make sure we don't leave a unit in an impossible position
 		const CvTacticalPlot* tactPlot = getTactPlot(unit.iPlotIndex);
-		STacticalAssignment* nextAssignment = ScorePlotForMove(unit, tactPlot, *this, EM_FINAL, &cargoSnapshot);
+		STacticalAssignment* nextAssignment = ScorePlotForMove(unit, tactPlot, *this, EM_FINAL, &cargoSnapshot, &patrols);
 
-		// Aircraft act from their base and may sail along with their carrier, so neither rule applies to them
-		if (unit.eMoveStrategy != MS_AIR && bReturnToStartPositions && unit.pUnit->plot()->GetPlotIndex() != tactPlot->getPlotIndex())
-			return false;
-
-		if (unit.eMoveStrategy != MS_AIR && unit.iMovesLeft < nSaveMovement)
+		// Without patrols retain the original order of movement and safety failures for retries.
+		if (!MOD_VOX_TACTICAL_AIR_SEARCH && unit.eMoveStrategy != MS_AIR &&
+			(unit.iMovesLeft < nSaveMovement || (bReturnToStartPositions && unit.pUnit->plot()->GetPlotIndex() != unit.iPlotIndex)))
 			return false;
 
 		bool bAccept = nextAssignment->IsAcceptable();
@@ -12887,7 +13019,8 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 			if (unit.eLastAssignment != A_BLOCKED)
 			{
 				nextAssignment->iRemainingMoves = unit.iMovesLeft;
-				nextAssignment->eAssignmentType = A_FINISH;
+				nextAssignment->eAssignmentType = unit.eMoveStrategy == MS_AIR && std::find(patrols.begin(), patrols.end(), unit.iUnitID) != patrols.end()
+					? A_AIRPATROL : A_FINISH;
 				assignedMoves.write().push_back(*nextAssignment);
 			}
 		}
@@ -12948,7 +13081,7 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 	}
 
 	// Rank the completed plan and the no-progress floor on the same positioning values.
-	iFinalPlotAdjustment = iPlotAdjustment;
+	iFinalPlotAdjustment = iPlotAdjustment + iPatrolScore;
 	// The gains a Withdraw search tests for progress
 	iWithdrawPlacementGain = iPlacementGain;
 	//scores look good and target was killed, we're done
@@ -12956,6 +13089,17 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 	//order is important here, need to add finish moves first!
 	if (bEarlyFinish || isKillOrImprovedPosition(iDangerReduction, bAddsGarrison))
 	{
+		// A fighter still available at an early finish has no finish row to replace.
+		// Zero remaining moves identifies this automatic order in the recorded plan.
+		for (size_t i = 0; i < patrols.size(); ++i)
+		{
+			const SUnitStats* pUnit = getAvailableUnitStats(patrols[i]);
+			if (!pUnit)
+				continue;
+			STacticalAssignment patrol(pUnit->iPlotIndex, pUnit->iPlotIndex, pUnit->iUnitID, 0, MS_AIR, A_AIRPATROL, 0);
+			patrol.SetScore(0, 0, 0);
+			assignedMoves.write().push_back(patrol);
+		}
 		vector<SUnitStats>& finishedUnits_w = finishedUnits.write();
 		finishedUnits_w.insert(finishedUnits_w.end(), notQuiteFinishedUnits_r.begin(), notQuiteFinishedUnits_r.end());
 		notQuiteFinishedUnits.write().clear();
@@ -14353,11 +14497,9 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		iScoreOverParent += iTradeChange;
 		UpdateScore(modifiedAssignment);
 
-		// The ranking value of an air sweep orders the heap but never enters the plan score. It is in damage
-		// points, the same unit as the damage delta in iScoreOverParent. Any other row's rank bonus is its trade gain, which
-		// the measured trade change above replaces.
+		// The heap counts damage points. Hold estimates use ten score points per damage point.
 		if (itUnit->eMoveStrategy == MS_AIR)
-			addRankBonusLastRound(newAssignment.GetRankBonus());
+			addRankBonusLastRound(newAssignment.eAssignmentType == A_FINISH_TEMP ? newAssignment.GetRankBonus() / 10 : newAssignment.GetRankBonus());
 	}
 
 	// An aircraft that has acted leaves its group of interchangeable aircraft. A fired missile, or an aircraft whose
@@ -16508,7 +16650,12 @@ static void YieldGameCoreLock()
 // No progress rejection leaves no floor, and otherwise the plan must reach 80% of the highest rejected score.
 static bool ReachesNoProgressFloor(int iScore, int iBestNoProgressScore)
 {
-	return iBestNoProgressScore == INT_MIN || iScore >= (iBestNoProgressScore < 0 ? iBestNoProgressScore : 0.8 * iBestNoProgressScore);
+	if (iBestNoProgressScore == INT_MIN)
+		return true;
+	// Judge progress relative to what the same roster earns by staying put.
+	const int iAllowance = MOD_VOX_TACTICAL_AIR_SEARCH ? TacticalAIHelpers::GetStartingAirPatrolValue() : 0;
+	iBestNoProgressScore -= iAllowance;
+	return iScore - iAllowance >= (iBestNoProgressScore < 0 ? iBestNoProgressScore : 0.8 * iBestNoProgressScore);
 }
 
 // Adds the support moves to a finished plan that has any support unit or city support.
@@ -16598,6 +16745,8 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	gCheckedPositions = 0;
 
 	PlayerTypes ePlayer = vUnits.front()->getOwner();
+	if (MOD_VOX_TACTICAL_AIR_SEARCH)
+		GET_PLAYER(ePlayer).UpdateDangerPlotsIfDirty();
 	TeamTypes ourTeam = GET_PLAYER(ePlayer).getTeam();
 
 	static vector<CvTacticalPosition*> openPositionsHeap;
@@ -17136,6 +17285,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 	//may fail if a melee kill unexpectedly happens or does not happen
 
 	vector<int> heldUnits; // A later attack can delete a unit, so keep IDs.
+	vector<int> patrols;
 	vector<int> finishedUnits;
 	vector<int> partialFinishes; // only a formation refusal commits earlier finishes
 
@@ -17203,7 +17353,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		const eUnitAssignmentType type = vAssignments[i].eAssignmentType;
 		const bool observe = pReport && type != A_INITIAL && type != A_FINISH_TEMP && type != A_MOVE_DOUBLE &&
 			type != A_WAIT && type != A_MOVE_SWAP_REVERSE && type != A_HEAL && type != A_FINISH &&
-			type != A_BLOCKED && type != A_RESTART;
+			type != A_BLOCKED && type != A_RESTART && type != A_AIRPATROL;
 		if (observe)
 		{
 			before = GetUnitSnapshot(*pUnit);
@@ -17421,6 +17571,10 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			else
 				bPrecondition = false;
 			break;
+		case A_AIRPATROL:
+			// Leave the fighter available if any later action interrupts the plan.
+			patrols.push_back(pUnit->GetID());
+			continue;
 		case A_HEAL:
 		case A_FINISH:
 			if (vAssignments[i].eMoveType == MS_AIR)
@@ -17544,6 +17698,15 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			GET_PLAYER(ePlayer).GetTacticalAI()->MarkDeferredGarrisonHeld(*it);
 	}
 
+	// Combat may have killed a fighter or used its remaining moves.
+	for (size_t i = 0; i < patrols.size(); ++i)
+	{
+		CvUnit* pFighter = GET_PLAYER(ePlayer).getUnit(patrols[i]);
+		if (!pFighter || !pFighter->canUseNow() || pFighter->IsDead() || !pFighter->plot() || !pFighter->canAirPatrol(NULL))
+			continue;
+		pFighter->PushMission(CvTypes::getMISSION_AIRPATROL());
+		finishedUnits.push_back(patrols[i]);
+	}
 	if (pReport)
 		pReport->processedUnits = finishedUnits;
 	FinishTacticalAssignments(ePlayer, finishedUnits);
@@ -17916,5 +18079,6 @@ const char* assignmentTypeNames[] =
 	"FINISHTEMP",
 	"HEAL",
 	"WAIT",
-	"AIRSWEEP"
+	"AIRSWEEP",
+	"AIRPATROL"
 };
