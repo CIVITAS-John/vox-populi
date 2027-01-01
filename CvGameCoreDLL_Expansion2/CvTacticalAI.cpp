@@ -5304,6 +5304,9 @@ int CvTacticalAI::ComputeTotalExpectedDamage(const CvTacticalTarget& kTarget, in
 	int iTotalGarrisonDamage = 0;
 
 	CvUnit* pCurrentGarrison = kTarget.GetTargetType() == AI_TACTICAL_TARGET_ENEMY_CITY ? pTargetPlot->getPlotCity()->GetGarrisonedUnit() : NULL;
+	// A garrison that just died stays listed until cleanup
+	if (pCurrentGarrison && (pCurrentGarrison->isDelayedDeath() || pCurrentGarrison->IsDead()))
+		pCurrentGarrison = NULL;
 	int iCurrentGarrisonHealth = pCurrentGarrison ? pCurrentGarrison->GetCurrHitPoints() : 0;
 	PlayerTypes eOwner = pTargetPlot->getOwner();
 
@@ -5411,7 +5414,8 @@ bool CvTacticalAI::IsExpectedToDamageWithRangedAttack(CvUnit* pAttacker, CvPlot*
 		{
 			iGarrisonMaxHP = pCity->GetGarrisonedUnit()->GetMaxHitPoints();
 		}
-		iExpectedDamage = pAttacker->GetRangeCombatDamage(NULL, pCity, iGarrisonMaxHP, iGarrisonDamage, /*bIncludeRand*/ false, 0, 0, NULL, pSourcePlot, true, true);
+		iExpectedDamage = pAttacker->GetRangeCombatDamage(NULL, pCity, iGarrisonMaxHP, iGarrisonDamage, /*bIncludeRand*/ false, 0, 0, NULL, pSourcePlot, true, true,
+			NULL, iGarrisonMaxHP == 0);
 	}
 	else
 	{
@@ -6901,20 +6905,22 @@ int TacticalAIHelpers::GetSimulatedDamageFromAttackOnCity(const CvCity* pCity, c
 		
 	int iDamage = 0;
 	const CvUnit* pGarrison = bOverrideGarrison ? pGarrisonOverride : pCity->GetGarrisonedUnit();
-	int iGarrisonMaxHP = (pGarrison != NULL && pGarrison->GetMaxHitPoints() > pGarrison->getDamage() + iExtraGarrisonDamage) ? pGarrison->GetMaxHitPoints() : 0;
+	int iGarrisonMaxHP = (pGarrison != NULL && !pGarrison->isDelayedDeath() && pGarrison->GetMaxHitPoints() > pGarrison->getDamage() + iExtraGarrisonDamage) ? pGarrison->GetMaxHitPoints() : 0;
 	if (pAttacker->IsCanAttackRanged())
 	{
 		if (pAttacker->getDomainType() == DOMAIN_AIR)
 		{
 			// Strike from the given plot, which is the launch plot after a simulated carrier move
-			iDamage = pAttacker->GetAirCombatDamage(NULL, pCity, iGarrisonMaxHP, iGarrisonDamage, false, iExtraSelfDamage, iExtraCityDamage, pCity->plot(), pAttackerPlot);
+			iDamage = pAttacker->GetAirCombatDamage(NULL, pCity, iGarrisonMaxHP, iGarrisonDamage, false, iExtraSelfDamage, iExtraCityDamage, pCity->plot(), pAttackerPlot,
+				false, iGarrisonMaxHP == 0, pGarrisonOverride);
 			iAttackerDamage = pCity->GetAirStrikeDefenseDamage(pAttacker, false);
 			if (!bQuickAndDirty)
 				AdjustAirAttackDamageForInterception(pAttacker, pCity->plot(), iDamage, iAttackerDamage, iGarrisonDamage, iExtraSelfDamage);
 		}
 		else
 		{
-			iDamage = pAttacker->GetRangeCombatDamage(NULL, pCity, iGarrisonMaxHP, iGarrisonDamage, false, iExtraSelfDamage, iExtraCityDamage, NULL, pAttackerPlot, bIgnoreUnitAdjacencyBoni, bQuickAndDirty, pNeighborhood);
+			iDamage = pAttacker->GetRangeCombatDamage(NULL, pCity, iGarrisonMaxHP, iGarrisonDamage, false, iExtraSelfDamage, iExtraCityDamage, NULL, pAttackerPlot, bIgnoreUnitAdjacencyBoni, bQuickAndDirty, pNeighborhood,
+				iGarrisonMaxHP == 0, pGarrisonOverride);
 			iAttackerDamage = 0;
 		}
 	}

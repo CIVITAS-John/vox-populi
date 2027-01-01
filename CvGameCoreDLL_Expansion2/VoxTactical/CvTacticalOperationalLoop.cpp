@@ -6385,7 +6385,8 @@ int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kCont
 					}
 					continue;
 				}
-				int iDamage = pUnit->GetAirCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iInterceptDamage + iExtraAttackerDamage, iExtraSelfDamage, kContents.m_pPlot);
+				int iDamage = pUnit->GetAirCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iInterceptDamage + iExtraAttackerDamage, iExtraSelfDamage, kContents.m_pPlot,
+					NULL, false, iGarrisonHPLeft <= 0);
 				iPlotDamage += iDamage;
 				if (pThreats)
 				{
@@ -6398,7 +6399,8 @@ int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kCont
 			else
 			{
 				ForecastRollScope roll(EnemyRollPer200(iRisk));
-				int iDamage = pUnit->GetRangeCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iExtraAttackerDamage, iExtraSelfDamage, kContents.m_pPlot);
+				int iDamage = pUnit->GetRangeCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iExtraAttackerDamage, iExtraSelfDamage, kContents.m_pPlot,
+					NULL, false, false, NULL, iGarrisonHPLeft <= 0);
 				iPlotDamage += iDamage;
 				if (pThreats)
 				{

@@ -1232,12 +1232,14 @@ public:
 									int iAssumeExtraDamage = 0, int iAssumeExtraOtherDamage = 0, const SCombatNeighborhood* pNeighborhood = NULL) const;
 	int GetAirCombatDamage(const CvUnit* pDefender, const CvCity* pCity, int iGarrisonMaxHP, int& iGarrisonDamage, bool bIncludeRand,
 									int iAssumeSelfDamage = 0, int iAssumeExtraDefenderDamage = 0,
-									const CvPlot* pTargetPlot = NULL, const CvPlot* pFromPlot = NULL, bool bQuickAndDirty = false) const;
+									const CvPlot* pTargetPlot = NULL, const CvPlot* pFromPlot = NULL, bool bQuickAndDirty = false,
+									bool bOverrideGarrison = false, const CvUnit* pGarrisonOverride = NULL) const;
 	int GetRangeCombatDamage(const CvUnit* pDefender, const CvCity* pCity, int iGarrisonMaxHP, int& iGarrisonDamage, bool bIncludeRand,
 									int iAssumeSelfDamage = 0, int iAssumeExtraDefenderDamage = 0,
 									const CvPlot* pTargetPlot = NULL, const CvPlot* pFromPlot = NULL, 
 									bool bIgnoreUnitAdjacencyBoni = false, bool bQuickAndDirty = false,
-									const SCombatNeighborhood* pNeighborhood = NULL) const;
+									const SCombatNeighborhood* pNeighborhood = NULL,
+									bool bOverrideGarrison = false, const CvUnit* pGarrisonOverride = NULL) const;
 	int GetRangeCombatSplashDamage(const CvPlot* pTargetPlot) const;
 
 	int EstimatePlagueDamage(const CvUnit* pEnemy) const;

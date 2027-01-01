@@ -1166,14 +1166,16 @@ int CvDangerPlotContents::GetDanger(const CvCity* pCity, const CvUnit* pPretendG
 						pGarrisonHits->push_back(std::make_pair(pUnit, iMissileDamage));
 					continue;
 				}
-				int iDamage = pUnit->GetAirCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iInterceptDamage + iExtraAttackerDamage, iExtraSelfDamage, m_pPlot);
+				int iDamage = pUnit->GetAirCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iInterceptDamage + iExtraAttackerDamage, iExtraSelfDamage, m_pPlot,
+					NULL, false, iGarrisonHPLeft <= 0);
 				iPlotDamage += iDamage;
 				iExtraSelfDamage += iDamage;
 				iGarrisonHPLeft -= iGarrisonDamage;
 			}
 			else
 			{
-				int iDamage = pUnit->GetRangeCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iExtraAttackerDamage, iExtraSelfDamage, m_pPlot, plan ? DangerOrigin(pUnit, plan) : NULL);
+				int iDamage = pUnit->GetRangeCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iExtraAttackerDamage, iExtraSelfDamage, m_pPlot, plan ? DangerOrigin(pUnit, plan) : NULL,
+					false, false, NULL, iGarrisonHPLeft <= 0);
 				iPlotDamage += iDamage;
 				iExtraSelfDamage += iDamage;
 				iGarrisonHPLeft -= iGarrisonDamage;

@@ -27895,12 +27895,13 @@ int CvCity::getStrengthValue(bool bForRangeStrike, bool bIgnoreBuildings, const 
 			CvUnit* pGarrisonedUnit = m_hGarrison > -1 ? GET_PLAYER(getOwner()).getUnit(m_hGarrison) : NULL;
 			if (pGarrisonedUnit != pGarrisonOverride)
 			{
+				int iGarrisonChange = 0;
 				if (pGarrisonedUnit)
 				{
 					int iStrengthFromGarrisonRaw = max(pGarrisonedUnit->GetBaseCombatStrength(), pGarrisonedUnit->GetBaseRangedCombatStrength());
 					int iStrengthFromGarrison = (iStrengthFromGarrisonRaw * 100) /
 						(pGarrisonedUnit->getDomainType() == DOMAIN_LAND ? /*500 in CP, 200 in VP*/ GD_INT_GET(CITY_STRENGTH_LAND_UNIT_DIVISOR) : /*500 in CP, 400 in VP*/ GD_INT_GET(CITY_STRENGTH_NAVAL_UNIT_DIVISOR));
-					iValue -= (iStrengthFromGarrison * 100);
+					iGarrisonChange -= (iStrengthFromGarrison * 100);
 				}
 
 				if (pGarrisonOverride)
@@ -27908,8 +27909,16 @@ int CvCity::getStrengthValue(bool bForRangeStrike, bool bIgnoreBuildings, const 
 					int iStrengthFromGarrisonRaw = max(pGarrisonOverride->GetBaseCombatStrength(), pGarrisonOverride->GetBaseRangedCombatStrength());
 					int iStrengthFromGarrison = (iStrengthFromGarrisonRaw * 100) /
 						(pGarrisonOverride->getDomainType() == DOMAIN_LAND ? /*500 in CP, 200 in VP*/ GD_INT_GET(CITY_STRENGTH_LAND_UNIT_DIVISOR) : /*500 in CP, 400 in VP*/ GD_INT_GET(CITY_STRENGTH_NAVAL_UNIT_DIVISOR));
-					iValue += (iStrengthFromGarrison * 100);
+					iGarrisonChange += (iStrengthFromGarrison * 100);
 				}
+
+				// Adjacent units raise the whole strength by a percentage, the garrison's part included. The ranged value is the same strength before that.
+				if (m_iStrengthValueRanged > 0 && m_iStrengthValue > m_iStrengthValueRanged)
+				{
+					int iAdjacentUnitsDefenseMod = ((m_iStrengthValue - m_iStrengthValueRanged) * 100 + m_iStrengthValueRanged / 2) / m_iStrengthValueRanged;
+					iGarrisonChange = iGarrisonChange * (100 + iAdjacentUnitsDefenseMod) / 100;
+				}
+				iValue += iGarrisonChange;
 			}
 		}
 
