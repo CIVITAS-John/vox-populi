@@ -18157,9 +18157,10 @@ bool CvUnit::canAirDefend(const CvPlot* pPlot) const
 
 
 int CvUnit::GetAirCombatDamage(const CvUnit* pDefender, const CvCity* pCity, int iGarrisonMaxHP, int& iGarrisonDamage, bool bIncludeRand, int iAssumeExtraSelfDamage, int iAssumeExtraDefenderDamage,
-						const CvPlot* pTargetPlot, const CvPlot* pFromPlot, bool bQuickAndDirty) const
+						const CvPlot* pTargetPlot, const CvPlot* pFromPlot, bool bQuickAndDirty, bool bOverrideGarrison, const CvUnit* pGarrisonOverride) const
 {
-	return GetRangeCombatDamage(pDefender,pCity, iGarrisonMaxHP,iGarrisonDamage,bIncludeRand,iAssumeExtraSelfDamage,iAssumeExtraDefenderDamage,pTargetPlot,pFromPlot,false,bQuickAndDirty);
+	return GetRangeCombatDamage(pDefender,pCity, iGarrisonMaxHP,iGarrisonDamage,bIncludeRand,iAssumeExtraSelfDamage,iAssumeExtraDefenderDamage,pTargetPlot,pFromPlot,false,bQuickAndDirty,
+		NULL, bOverrideGarrison, pGarrisonOverride);
 }
 
 
@@ -18168,7 +18169,8 @@ int CvUnit::GetAirCombatDamage(const CvUnit* pDefender, const CvCity* pCity, int
 
 
 int CvUnit::GetRangeCombatDamage(const CvUnit* pDefender, const CvCity* pCity, int iGarrisonMaxHP, int& iGarrisonDamage, bool bIncludeRand, int iAssumeExtraSelfDamage, int iAssumeExtraDefenderDamage,
-	const CvPlot* pTargetPlot, const CvPlot* pFromPlot, bool bIgnoreUnitAdjacencyBoni, bool bQuickAndDirty, const SCombatNeighborhood* pNeighborhood) const
+	const CvPlot* pTargetPlot, const CvPlot* pFromPlot, bool bIgnoreUnitAdjacencyBoni, bool bQuickAndDirty, const SCombatNeighborhood* pNeighborhood,
+	bool bOverrideGarrison, const CvUnit* pGarrisonOverride) const
 {
 	VALIDATE_OBJECT();
 	iGarrisonDamage = 0;
@@ -18207,7 +18209,8 @@ int CvUnit::GetRangeCombatDamage(const CvUnit* pDefender, const CvCity* pCity, i
 	// City is Defender - unless it's a missile
 	if (pCity != NULL && AI_getUnitAIType() != UNITAI_MISSILE_AIR)
 	{
-		iDefenderStrength = pCity->getStrengthValue(false,ignoreBuildingDefense());
+		// Forecasts replace the garrison's strength once it is expected to be dead
+		iDefenderStrength = pCity->getStrengthValue(false, ignoreBuildingDefense(), NULL, bOverrideGarrison, pGarrisonOverride);
 		//note: extra damage doesn't affect city strength
 	}
 	// Unit is Defender
