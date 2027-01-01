@@ -249,7 +249,6 @@ void CvDangerPlots::UpdateDangerInternal(const PlotIndexContainer& plotsToIgnore
 		m_DangerPlots[i].reset();
 
 	//it's fair to call this function with both turnChange and warChange false! this would be the reload case
-	//then the saved units count, not those that are visible by now
 	bool bRestore = !bTurnChange && !bWarChange && m_iStateFromSave != -1;
 	m_bVanishedUnitsPlaced = bTurnChange || (bRestore && (m_iStateFromSave & 2) != 0);
 	UnitSet knownUnitsPrevUpdate = m_knownUnits;
@@ -284,10 +283,12 @@ void CvDangerPlots::UpdateDangerInternal(const PlotIndexContainer& plotsToIgnore
 		int iLoop = 0;
 		for (CvUnit* pLoopUnit = loopPlayer.firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = loopPlayer.nextUnit(&iLoop))
 		{
-			if (bRestore && m_knownUnits.find(std::make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID())) == m_knownUnits.end())
+			//with a saved state, use the saved units and those we guess at, not the ones that are visible by now
+			bool bSaved = bRestore && m_knownUnits.find(std::make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID())) != m_knownUnits.end();
+			if (bRestore && !bSaved && pLoopUnit->plot() && pLoopUnit->plot()->isVisible(thisTeam))
 				continue;
 
-			if (UpdateDangerSingleUnit(pLoopUnit, bRestore, plotsToIgnoreForZOC))
+			if (UpdateDangerSingleUnit(pLoopUnit, bSaved, plotsToIgnoreForZOC))
 			{
 				if (bTurnChange || bWarChange)
 					m_knownUnits.insert(std::make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID()));
