@@ -142,7 +142,9 @@ struct CvDangerPlotContents
 	// a tactical position, when given, supplies the tiles that predicted withdrawals moved enemy units to
 	// the result never counts our interceptors. piAirDamage receives the part of it that they could stop
 	int GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, class CDangerCache* pCache = NULL, const CvTacticalPosition* plan = NULL, int* piAirDamage = NULL);
-	int GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage = 0, const CvTacticalPosition* plan = NULL);
+	// missiles never damage the city. pGarrisonHits lists their hits on the pretend garrison
+	int GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage = 0, const CvTacticalPosition* plan = NULL,
+		std::vector<std::pair<const CvUnit*, int> >* pGarrisonHits = NULL);
 	std::vector<CvUnit*> GetPossibleAttackers(TeamTypes eTeamForVisibilityCheck) const;
 
 	// should not normally be used if a city or unit is known, primarily for compatibility

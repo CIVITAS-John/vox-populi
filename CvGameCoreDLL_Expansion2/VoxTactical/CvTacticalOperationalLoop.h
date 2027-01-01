@@ -1058,8 +1058,10 @@ public:
 		int iExtraDamage, AirActionType eAirAction, vector<SOperationalThreatDamage>& threats, int iRisk);
 
 	// Copy of the city overload of CvDangerPlotContents::GetDanger with optional per-attacker damage and scoped enemy rolls.
+	// Missiles damage only the garrison: piGarrisonDamage sums the hits on the pretend garrison, and pThreats lists them if the city survives.
 	static int GetCityDangerByThreat(CvDangerPlotContents& kContents, const CvCity* pCity, const CvUnit* pPretendGarrison,
-		const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage, vector<SOperationalThreatDamage>* pThreats, int iRisk);
+		const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage, vector<SOperationalThreatDamage>* pThreats, int iRisk,
+		int* piGarrisonDamage = NULL);
 	// Computes standard city danger and its attacker list once per city plot on the current board.
 	static const SOperationalCityDanger& CachedCityDanger(const SOperationalTurn& turn, const CvCity& kCity);
 

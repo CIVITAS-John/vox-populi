@@ -27891,7 +27891,8 @@ int CvCity::getStrengthValue(bool bForRangeStrike, bool bIgnoreBuildings, const 
 
 		if (bOverrideGarrison)
 		{
-			CvUnit* pGarrisonedUnit = GetGarrisonedUnit();
+			// m_iStrengthValue includes the real garrison, never a pretend one
+			CvUnit* pGarrisonedUnit = m_hGarrison > -1 ? GET_PLAYER(getOwner()).getUnit(m_hGarrison) : NULL;
 			if (pGarrisonedUnit != pGarrisonOverride)
 			{
 				if (pGarrisonedUnit)

@@ -939,13 +939,18 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 	// Capturing a city with a garrisoned unit destroys the garrisoned unit
 	if (pFriendlyCity)
 	{
-		int iCityDanger = GetDanger(pFriendlyCity, pUnit, extraUnitDamage, 0, plan);
+		std::vector<std::pair<const CvUnit*, int> > garrisonHits;
+		int iCityDanger = GetDanger(pFriendlyCity, pUnit, extraUnitDamage, 0, plan, &garrisonHits);
 		if (iCityDanger + pFriendlyCity->getDamage() < pFriendlyCity->GetMaxHitPoints() + 50) //add a margin for error
 		{
 			if (pUnit->CanGarrison())
 			{
 				// Reconstruct the amount of damage the garrison would absorb for the city
 				int iUnitShare = (iCityDanger*2*pUnit->GetMaxHitPoints()) / pFriendlyCity->GetMaxHitPoints();
+
+				// Missiles hit the garrison directly, so it takes their full damage
+				for (size_t i = 0; i < garrisonHits.size(); ++i)
+					iUnitShare += garrisonHits[i].second;
 
 				// Damage from features
 				return iUnitShare + m_iImprovementDamage;
@@ -1043,7 +1048,8 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 }
 
 // Get the maximum damage city could receive this turn if it were in this plot
-int CvDangerPlotContents::GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage, const CvTacticalPosition* plan)
+int CvDangerPlotContents::GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage, const CvTacticalPosition* plan,
+	std::vector<std::pair<const CvUnit*, int> >* pGarrisonHits)
 {
 	if (!m_pPlot || !pCity)
 		return 0;
@@ -1082,6 +1088,21 @@ int CvDangerPlotContents::GetDanger(const CvCity* pCity, const CvUnit* pPretendG
 				{
 					// Always assume interception is successful
 					iInterceptDamage = pInterceptor->GetInterceptionDamage(pUnit, false, m_pPlot);
+				}
+				// Missiles always attack the unit in the city
+				if (pUnit->AI_getUnitAIType() == UNITAI_MISSILE_AIR)
+				{
+					const CvUnit* pGarrison = pCity->GetGarrisonedUnit();
+					if (pGarrison && !pGarrison->isDelayedDeath() && iGarrisonHPLeft > 0)
+					{
+						int iUnusedReferenceVariable = 0;
+						int iMissileDamage = pUnit->GetAirCombatDamage(pGarrison, NULL, 0, iUnusedReferenceVariable, false, iInterceptDamage + iExtraAttackerDamage,
+							pGarrison->GetCurrHitPoints() - iGarrisonHPLeft, m_pPlot);
+						if (pGarrisonHits && pGarrison == pPretendGarrison)
+							pGarrisonHits->push_back(std::make_pair(pUnit, iMissileDamage));
+						iGarrisonHPLeft -= iMissileDamage;
+					}
+					continue;
 				}
 				int iDamage = pUnit->GetAirCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iInterceptDamage + iExtraAttackerDamage, iExtraSelfDamage, m_pPlot);
 				iPlotDamage += iDamage;
