@@ -4718,7 +4718,7 @@ bool CvTacticalOperationalLoop::HasExpectedFightDamage(CvTacticalAI& kTactical, 
 	for (size_t i = 0; i < kTactical.m_CurrentMoveUnits.size(); i++)
 	{
 		CvUnit* pUnit = kPlayer.getUnit(kTactical.m_CurrentMoveUnits[i].GetID());
-		if (pUnit && pUnit->getDomainType() == DOMAIN_AIR)
+		if (pUnit && pUnit->getDomainType() == DOMAIN_AIR && TacticalAIHelpers::CanAircraftStrikeThisTurn(pUnit, &kPlot))
 			air.vDamage.push_back(pUnit);
 	}
 	for (size_t i = 0; i < kTactical.m_CurrentAirSweepUnits.size(); i++)
@@ -6896,14 +6896,14 @@ void CvTacticalOperationalLoop::MoveArmyUnitsToSafety(const vector<CvUnit*>& vUn
 // Takes the damage our interceptors stop off an aircraft's threat to a unit. The live cover of the unit's plot is looked up once, for its
 // first aircraft; iCoverChance starts at -1.
 static void ApplyAirCoverToThreat(const CvPlot& kPlot, const CvUnit* pUnit, const CvUnit* pAttacker, const SUnitIDValueContainer& unitDamageDealt,
-	int& iCoverChance, int& iDamage, int& iAreaDamage)
+	int iExtraDamage, int& iCoverChance, int& iDamage, int& iAreaDamage)
 {
 	const int iAirDamage = CvDangerPlots::GetInterceptableDamage(pAttacker, iDamage);
 	if (iAirDamage <= 0)
 		return;
 
 	if (iCoverChance < 0)
-		iCoverChance = kPlot.GetAirCoverChance(pUnit->getOwner(), pUnit, CvDangerPlots::MAX_AIR_COVER_CHANCE, unitDamageDealt);
+		iCoverChance = kPlot.GetAirCoverChance(pUnit->getOwner(), pUnit, CvDangerPlots::MAX_AIR_COVER_CHANCE, unitDamageDealt, iExtraDamage);
 	iAreaDamage = CvDangerPlots::ApplyAirCover(iAreaDamage, CvDangerPlots::GetInterceptableDamage(pAttacker, iAreaDamage), iCoverChance);
 	iDamage = CvDangerPlots::ApplyAirCover(iDamage, iAirDamage, iCoverChance);
 }
@@ -6964,7 +6964,7 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 				if (!pPlot->IsKnownVisibleToTeam(pAttacker->getTeam()))
 					iDamage = (iDamage * 80) / 100; //there's a chance they won't spot us
 				int iAreaDamage = 0;
-				ApplyAirCoverToThreat(*pPlot, pUnit, pAttacker, extraUnitDamage, iCoverChance, iDamage, iAreaDamage);
+				ApplyAirCoverToThreat(*pPlot, pUnit, pAttacker, extraUnitDamage, iExtraDamage, iCoverChance, iDamage, iAreaDamage);
 				iPlotDamage += iDamage;
 				SOperationalThreatDamage threat = { it->first, it->second, false, iDamage, 0 };
 				threats.push_back(threat);
@@ -7068,7 +7068,7 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 				iDamage /= 2; //suicide attack with non suicide unit is unlikely
 				iAreaDamage /= 2;
 			}
-			ApplyAirCoverToThreat(*pPlot, pUnit, pAttacker, extraUnitDamage, iCoverChance, iDamage, iAreaDamage);
+			ApplyAirCoverToThreat(*pPlot, pUnit, pAttacker, extraUnitDamage, iExtraDamage, iCoverChance, iDamage, iAreaDamage);
 
 			iPlotDamage += iDamage;
 			SOperationalThreatDamage threat = { it->first, it->second, false, iDamage - iAreaDamage, iAreaDamage };

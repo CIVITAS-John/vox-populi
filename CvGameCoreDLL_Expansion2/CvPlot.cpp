@@ -3709,14 +3709,14 @@ CvUnit* CvPlot::getBestDefender(PlayerTypes eOwner, PlayerTypes eAttackingPlayer
 
 //	--------------------------------------------------------------------------------
 /// The best chance that one of the player's interceptors stops an aircraft striking this plot on the enemy's next turn, up to a limit.
-/// A defender counts as if it stood on this plot.
-int CvPlot::GetAirCoverChance(PlayerTypes ePlayer, const CvUnit* pDefender, int iMaxChance, const SUnitIDValueContainer& unitDamageDealt) const
+/// A defender counts as if it stood on this plot and had already taken the given damage.
+int CvPlot::GetAirCoverChance(PlayerTypes ePlayer, const CvUnit* pDefender, int iMaxChance, const SUnitIDValueContainer& unitDamageDealt, int iDefenderDamage) const
 {
 	if (ePlayer == NO_PLAYER)
 		return 0;
 
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
-	int iBest = pDefender && pDefender->getOwner() == ePlayer ? pDefender->GetInterceptChanceAt(*this, unitDamageDealt) : 0;
+	int iBest = pDefender && pDefender->getOwner() == ePlayer ? pDefender->GetInterceptChanceAt(*this, unitDamageDealt, iDefenderDamage) : 0;
 	const vector<SAreaEffectUnitInfo>& vAreaEffectUnits = kPlayer.GetAreaEffectUnits();
 	for (vector<SAreaEffectUnitInfo>::const_iterator it = vAreaEffectUnits.begin(); it != vAreaEffectUnits.end() && iBest < iMaxChance; ++it)
 	{

@@ -19377,8 +19377,8 @@ bool CvUnit::canIntercept() const
 //	--------------------------------------------------------------------------------
 /// The chance that this unit stops an aircraft on the enemy's next turn if it stands on the given plot by then, or 0 if it cannot intercept
 /// from there. Interceptions already made do not matter because they reset before the enemy moves. The planned damage tells which jammers
-/// will be gone.
-int CvUnit::GetInterceptChanceAt(const CvPlot& kPlot, const SUnitIDValueContainer& unitDamageDealt) const
+/// will be gone. The assumed extra damage is what this unit loses before then, which lowers its chance.
+int CvUnit::GetInterceptChanceAt(const CvPlot& kPlot, const SUnitIDValueContainer& unitDamageDealt, int iAssumedExtraDamage) const
 {
 	if (GetAirInterceptRange() <= 0 || GetNumInterceptions() <= 0 || getInterceptChance() <= 0)
 		return 0;
@@ -19393,7 +19393,7 @@ int CvUnit::GetInterceptChanceAt(const CvPlot& kPlot, const SUnitIDValueContaine
 	else if (getDomainType() == DOMAIN_LAND && kPlot.IsKnownJammed(getOwner(), unitDamageDealt))
 		return 0;
 
-	return interceptionProbability();
+	return interceptionProbability(iAssumedExtraDamage);
 }
 
 //	--------------------------------------------------------------------------------
@@ -20213,9 +20213,9 @@ int CvUnit::getNoRevealMapCount() const
 }
 
 //	--------------------------------------------------------------------------------
-int CvUnit::interceptionProbability() const
+int CvUnit::interceptionProbability(int iAssumedExtraDamage) const
 {
-	return (getInterceptChance() * GetCurrHitPoints()) / GetMaxHitPoints();
+	return (getInterceptChance() * max(0, GetCurrHitPoints() - iAssumedExtraDamage)) / GetMaxHitPoints();
 }
 
 //	--------------------------------------------------------------------------------
@@ -35723,7 +35723,7 @@ const std::vector<SNeighborhoodCache::SInterceptor>& SNeighborhoodCache::getInte
 		if (pUnit->isDelayedDeath() || !pUnit->plot() || (pUnit->getDomainType() == DOMAIN_AIR && pUnit->GetActivityType() != ACTIVITY_INTERCEPT))
 			continue;
 
-		SInterceptor interceptor = { pUnit, pUnit->GetAirInterceptRange(), pUnit->interceptionProbability() };
+		SInterceptor interceptor = { pUnit, pUnit->GetAirInterceptRange(), pUnit->getInterceptChance() };
 		if (interceptor.iRange > 0 && interceptor.iChance > 0 && pUnit->GetNumInterceptions() > 0)
 			interceptors.push_back(interceptor);
 	}

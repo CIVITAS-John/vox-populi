@@ -426,6 +426,13 @@ const CvPlot* TacticalAIHelpers::GetFirstAirLaunchPlot(const CvUnit* pUnit, cons
 	return NULL;
 }
 
+// Vox Deorum: true if the aircraft can strike the target this turn, from where it stands or, with air search on, from a plot its carrier can reach.
+bool TacticalAIHelpers::CanAircraftStrikeThisTurn(const CvUnit* pUnit, const CvPlot* pTarget)
+{
+	return pUnit->canRangeStrikeAt(pTarget->getX(), pTarget->getY()) ||
+		(MOD_VOX_TACTICAL_AIR_SEARCH && GetFirstAirLaunchPlot(pUnit, pTarget, true, false));
+}
+
 // Vox Deorum: true if the aircraft's base is about to be lost, by the rule CvTacticalAI::ShouldRebase uses: a city in
 // danger of falling, or a carrying ship projected to die next turn.
 bool TacticalAIHelpers::IsAirBaseEndangered(const CvUnit* pUnit)

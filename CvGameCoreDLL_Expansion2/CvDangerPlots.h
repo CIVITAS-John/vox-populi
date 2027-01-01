@@ -262,7 +262,7 @@ protected:
 	// the build turn and flags of the plots as one number for the savegame, or -1 if they were never built
 	int GetStateForSave() const;
 
-	int FinishUnitDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iDanger, int iAirDamage, int* piAirDamage) const;
+	int FinishUnitDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, int iDanger, int iAirDamage, int* piAirDamage) const;
 
 	bool ShouldIgnorePlayer(PlayerTypes ePlayer);
 	bool ShouldIgnoreUnit(const CvUnit* pUnit, bool bIgnoreVisibility = false);
