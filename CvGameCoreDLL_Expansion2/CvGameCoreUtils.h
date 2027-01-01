@@ -548,6 +548,8 @@ inline CvString GetLocalizedText(const char* szString, const T1& arg1, const T2&
 //take value and map it linearly to [0;100]. if outside of given thresholds, map to min/max. 
 int MapToPercent(int iValue, int iZeroAt, int iHundredAt);
 
+//sorts the highest score first: front() has the highest score, back() the lowest.
+//SPlotWithScore sorts the other way round. todo: unify the two
 template<class T>
 struct OptionWithScore
 {
@@ -563,11 +565,15 @@ T PseudoRandomChoiceByWeight(vector<OptionWithScore<T>>& candidates, const T& de
 	if (candidates.empty())
 		return defaultChoice;
 
-	if (candidates.size() == 1 || maxCandidatesToConsider == 1)
+	if (candidates.size() == 1)
 		return candidates[0].option;
 
 	size_t maxCandidates = min(candidates.size(), (size_t)maxCandidatesToConsider);
 	std::stable_sort(candidates.begin(), candidates.end());
+
+	//no need to roll the dice, the best one comes first
+	if (maxCandidatesToConsider == 1)
+		return candidates[0].option;
 
 	int totalWeight = 0;
 	for (size_t i = 0; i < maxCandidates; i++)

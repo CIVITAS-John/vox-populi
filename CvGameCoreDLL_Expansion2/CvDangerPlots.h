@@ -204,6 +204,8 @@ public:
 	std::vector<CvUnit*> GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const;
 	// the known enemy units that can move onto the plot this turn, melee or ranged (the capture list)
 	std::vector<CvUnit*> GetPossibleCapturers(const CvPlot& Plot) const;
+	// how often plots that we cannot see count as a possible threat to this plot. each time adds a little danger
+	int GetFogCount(const CvPlot& Plot) const;
 	bool IsKnownAttacker(const CvUnit* pUnit) const;
 	bool AddKnownAttacker(const CvUnit* pUnit);
 	const UnitSet& GetVanishedUnits() const { return m_vanishedUnits; }

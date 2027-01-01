@@ -1035,6 +1035,8 @@ struct PrSortByPlotIndex
 	bool operator()(const CvPlot* lhs, const CvPlot* rhs) const { return lhs->GetPlotIndex() < rhs->GetPlotIndex(); }
 };
 
+//sorts the lowest score first: front() has the lowest score, back() the highest.
+//OptionWithScore sorts the other way round. todo: unify the two
 struct SPlotWithScore
 {
 	SPlotWithScore() {}

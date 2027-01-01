@@ -6083,10 +6083,10 @@ void CvTacticalOperationalLoop::MoveArmyUnitsToSafety(const vector<CvUnit*>& vUn
 		//only flee if we're in danger, and not too far ideally
 		if (pUnit->GetDanger() > pUnit->ActualHealRate(pUnit->plot()) || (!pUnit->IsCombatUnit() && pUnit->plot()->getNumDefenders(pUnit->getOwner()) == 0))
 		{
-			CvPlot* pPlot = TacticalAIHelpers::FindClosestSafePlotForHealing(pUnit, false).first;
+			CvPlot* pPlot = TacticalAIHelpers::FindClosestSafePlotForHealing(pUnit).first;
 			//second chance for emergencies
 			if (!pPlot)
-				pPlot = TacticalAIHelpers::FindSafestPlotInReach(pUnit, false, false).first;
+				pPlot = TacticalAIHelpers::FindSafestPlotInReach(pUnit, true).first;
 			if (pPlot)
 				pUnit->PushMission(CvTypes::getMISSION_MOVE_TO(), pPlot->getX(), pPlot->getY(), 0, false, false, MISSIONAI_TACTMOVE);
 		}

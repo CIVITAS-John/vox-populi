@@ -2395,13 +2395,14 @@ namespace TacticalAIHelpers
 	bool PerformRangedOpportunityAttack(CvUnit* pUnit, bool bAllowMovement = false, int iSaveMovement = 0);
 	bool PerformOpportunityAttack(CvUnit* pUnit, bool bAllowMovement = false);
 	bool IsAttackNetPositive(CvUnit* pUnit, const CvPlot* pTarget, int iSelfDamage);
+	int GetHitPointsBeforeEnemyTurn(const CvUnit* pUnit, const CvPlot* pPlot);
 	pair<CvPlot*, int> FindSafestPlotInReach(const CvUnit* pUnit, bool bAllowEmbark, bool bConsiderPush = false);
 	// Garrison helpers shared by the garrison passes, withdraw moves and the search's hold bonus
 	bool CanEnemyCaptureCity(PlayerTypes ePlayer, const CvPlot* pCityPlot, const SUnitIDValueContainer& unitDamageDealt, const CvTacticalPosition* plan = NULL);
 	bool IsCityFallingWithGarrison(const CvUnit* pUnit);
 	bool IsHeldGarrison(const CvUnit* pUnit);
 	int GetGarrisonStrengthScore(const CvUnit* pUnit, const CvCity* pCity);
-	pair<CvPlot*, int> FindClosestSafePlotForHealing(CvUnit* pUnit, bool bConservative = true);
+	pair<CvPlot*, int> FindClosestSafePlotForHealing(CvUnit* pUnit, bool bConservative = true, bool bConsiderPush = false);
 	bool IsGoodPlotForStaging(CvPlayer* pPlayer, CvPlot* pCandidate, DomainTypes eDomain);
 	bool IsCloseToContestedBorder(CvPlayer* pPlayer, CvPlot* pPlot);
 
