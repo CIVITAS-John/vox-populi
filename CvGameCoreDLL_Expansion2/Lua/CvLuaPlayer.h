@@ -44,6 +44,7 @@ protected:
 	static int lGetHistoricEventTourism(lua_State* L);
 	static int lGetNumHistoricEvents(lua_State* L);
 	static int lGetResourceMonopolyPlayer(lua_State* L);
+	static int lGetMonopolyCounts(lua_State* L); // Vox Deorum: owner resource readings
 	static int lGetMonopolyPercent(lua_State* L);
 	static int lHasGlobalMonopoly(lua_State* L);
 	static int lHasStrategicMonopoly(lua_State* L);
@@ -718,6 +719,8 @@ protected:
 	static int lGetCultureBombTimer(lua_State* L);
 	static int lGetConversionTimer(lua_State* L);
 
+	// Vox Deorum: check whether route flags still describe this capital.
+	static int lHasCurrentConnectionCapital(lua_State* L);
 	static int lGetCapitalCity(lua_State* L);
 	static int lIsHasLostCapital(lua_State* L);
 	static int lGetCitiesLost(lua_State* L);

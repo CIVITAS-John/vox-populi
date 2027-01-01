@@ -34,6 +34,8 @@ public:
 	void Write(FDataStream& kStream) const;
 
 	void Update(void);
+	// Vox Deorum: identify the capital the cached city flags refer to without rebuilding routes.
+	int GetConnectionCapitalID() const { return m_iConnectionCapitalID; }
 	void SetDirty(void);
 
 	//we don't only connect or own cities but also some others (eg for quests)
@@ -85,6 +87,8 @@ protected:
 	std::vector<BuildingTypes> m_aBuildingsAllowIndustrialWaterRoutes; //this is not about trade routes but city connections
 	std::vector<BuildingTypes> m_aBuildingsAllowAirRoutes;
 	CvPlayer* m_pPlayer;
+	// Vox Deorum: transient cache provenance, unknown on load until routes are counted.
+	int m_iConnectionCapitalID;
 	bool m_bDirty;
 	//saved as the last entry of m_plotIdsToConnect when the lists were counted (no plot has a negative index)
 	// Vox Deorum: an enum needs no definition outside the class. push_back() takes a reference, so VP64's static const int might not link.

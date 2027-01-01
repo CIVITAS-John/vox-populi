@@ -71,6 +71,7 @@ void CvCityConnections::Reset(void)
 	m_plotsWithIndustrialConnectionToCapital.clear();
 	m_connectionState.clear();
 	m_plotIdsToConnect.clear();
+	m_iConnectionCapitalID = -1; // Vox Deorum: no observed route origin yet
 	m_bDirty = true;
 }
 
@@ -92,6 +93,7 @@ void CvCityConnections::Read(FDataStream& kStream)
 
 	//the last entry may be no plot but the note that the lists were counted when the game was saved, see Write(). older saves do not have it
 	//without it the lists are counted again at the first question, as before
+	m_iConnectionCapitalID = -1; // Vox Deorum: no observed route origin yet
 	m_bDirty = true;
 	if (!m_plotIdsToConnect.empty() && m_plotIdsToConnect.back() == SAVED_AS_COUNTED)
 	{
@@ -564,6 +566,8 @@ void CvCityConnections::UpdateRouteInfo(void)
 	m_plotsWithConnectionToCapital.clear();
 	m_plotsWithIndustrialConnectionToCapital.clear();
 
+	// Vox Deorum: a capital can move before the next route update.
+	m_iConnectionCapitalID = m_pPlayer->getCapitalCityID();
 	CvCity* pCapital = m_pPlayer->getCapitalCity();
 	if (pCapital)
 	{

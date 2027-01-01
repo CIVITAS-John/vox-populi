@@ -39814,6 +39814,22 @@ void CvPlayer::SetHasStrategicMonopoly(ResourceTypes eResource, bool bNewValue)
 	}
 }
 
+// Vox Deorum: Copies of a resource the game counts toward this player's monopoly
+int CvPlayer::GetNumResourceCountedForMonopoly(ResourceTypes eResource) const
+{
+	int iOwnedNumResource = getNumResourceTotal(eResource, false) + getResourceExport(eResource);
+	if (IsCSResourcesCountMonopolies())
+	{
+		iOwnedNumResource += getResourceFromMinors(eResource);
+	}
+
+	if (GetPlayerTraits()->IsImportsCountTowardsMonopolies())
+	{
+		iOwnedNumResource += getResourceImportFromMajor(eResource);
+	}
+	return iOwnedNumResource;
+}
+
 void CvPlayer::CheckForMonopoly(ResourceTypes eResource)
 {
 	const CvResourceInfo* pkResourceInfo = GC.getResourceInfo(eResource);
@@ -39828,16 +39844,7 @@ void CvPlayer::CheckForMonopoly(ResourceTypes eResource)
 			int iTotalNumResource = GC.getMap().getNumResources(eResource);
 			if (iTotalNumResource > 0)
 			{
-				int iOwnedNumResource = getNumResourceTotal(eResource, false) + getResourceExport(eResource);
-				if (IsCSResourcesCountMonopolies())
-				{
-					iOwnedNumResource += getResourceFromMinors(eResource);
-				}
-
-				if (GetPlayerTraits()->IsImportsCountTowardsMonopolies())
-				{
-					iOwnedNumResource += getResourceImportFromMajor(eResource);
-				}
+				int iOwnedNumResource = GetNumResourceCountedForMonopoly(eResource);
 
 				if (pkResourceInfo->getResourceUsage() == RESOURCEUSAGE_LUXURY && !GC.getGame().GetGameLeagues()->IsLuxuryHappinessBanned(GetID(), eResource))
 				{
@@ -40042,16 +40049,7 @@ void CvPlayer::CheckForMonopoly(ResourceTypes eResource)
 /// Get the monopoly percentage owned for eResource.
 int CvPlayer::GetMonopolyPercent(ResourceTypes eResource) const
 {
-	int iOwnedNumResource = getNumResourceTotal(eResource, false) + getResourceExport(eResource);
-	if (IsCSResourcesCountMonopolies())
-	{
-		iOwnedNumResource += getResourceFromMinors(eResource);
-	}
-
-	if (GetPlayerTraits()->IsImportsCountTowardsMonopolies())
-	{
-		iOwnedNumResource += getResourceImportFromMajor(eResource);
-	}
+	int iOwnedNumResource = GetNumResourceCountedForMonopoly(eResource);
 	int iTotalNumResource = GC.getMap().getNumResources(eResource);
 
 	if (iTotalNumResource <= 0)

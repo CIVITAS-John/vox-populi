@@ -2243,6 +2243,8 @@ public:
 	bool HasStrategicMonopoly(ResourceTypes eResource) const;
 	void SetHasStrategicMonopoly(ResourceTypes eResource, bool bNewValue);
 	void CheckForMonopoly(ResourceTypes eResource);
+	// Vox Deorum: Copies of a resource the game counts toward this player's monopoly
+	int GetNumResourceCountedForMonopoly(ResourceTypes eResource) const;
 	const std::vector<ResourceTypes>& GetStrategicMonopolies() const { return m_vResourcesWStrategicMonopoly; }
 	const std::vector<ResourceTypes>& GetGlobalMonopolies() const { return m_vResourcesWGlobalMonopoly; }
 

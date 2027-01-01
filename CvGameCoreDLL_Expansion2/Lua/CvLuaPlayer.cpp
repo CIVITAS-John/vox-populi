@@ -14,6 +14,7 @@
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 #include "CvGameCoreDLLPCH.h"
 #include "../CvGameCoreDLLPCH.h"
+#include "../CvCityConnections.h" // Vox Deorum: cached route origin
 #include "CvLuaPlayer.h"
 #include "CvLuaMajorCivIndex.h"
 #include "CvLuaSupport.h"
@@ -71,6 +72,7 @@ void CvLuaPlayer::Register(ScriptingApiCollection::Object& kType)
 	Method(GetHistoricEventTourism);
 	Method(GetNumHistoricEvents);
 	Method(GetResourceMonopolyPlayer);
+	Method(GetMonopolyCounts); // Vox Deorum: owner resource readings
 	Method(GetMonopolyPercent);
 	Method(HasGlobalMonopoly);
 	Method(HasStrategicMonopoly);
@@ -673,6 +675,7 @@ void CvLuaPlayer::Register(ScriptingApiCollection::Object& kType)
 	Method(GetCultureBombTimer);
 	Method(GetConversionTimer);
 
+	Method(HasCurrentConnectionCapital); // Vox Deorum: city checkpoint validity
 	Method(GetCapitalCity);
 	Method(IsHasLostCapital);
 	Method(GetCitiesLost);
@@ -1817,6 +1820,19 @@ int CvLuaPlayer::lGetResourceMonopolyPlayer(lua_State* L)
 	return 1;
 }
 // -----------------------------------------------------------------------------
+// Vox Deorum: Return the counts used for monopoly awards on eligible resources.
+int CvLuaPlayer::lGetMonopolyCounts(lua_State* L)
+{
+	const ResourceTypes eResource = (ResourceTypes)lua_tointeger(L, 2);
+	const CvResourceInfo* info = GC.getResourceInfo(eResource);
+	if (!MOD_BALANCE_RESOURCE_MONOPOLIES || !info || !info->isMonopoly())
+		return 0;
+
+	lua_pushinteger(L, GetInstance(L)->GetNumResourceCountedForMonopoly(eResource));
+	lua_pushinteger(L, GC.getMap().getNumResources(eResource));
+	return 2;
+}
+
 // int CvPlayer::GetMonopolyPercent(ResourceTypes eResource)
 int CvLuaPlayer::lGetMonopolyPercent(lua_State* L)
 {
@@ -8814,6 +8830,15 @@ int CvLuaPlayer::lGetConversionTimer(lua_State* L)
 	return BasicLuaMethod(L, &CvPlayerAI::getConversionTimer);
 }
 //------------------------------------------------------------------------------
+// Vox Deorum: omit stale links from city checkpoints after the capital moves.
+int CvLuaPlayer::lHasCurrentConnectionCapital(lua_State* L)
+{
+	CvPlayerAI* player = GetInstance(L);
+	const int capital = player->getCapitalCityID();
+	lua_pushboolean(L, capital >= 0 && player->GetCityConnections()->GetConnectionCapitalID() == capital);
+	return 1;
+}
+
 //CvCity* getCapitalCity()
 int CvLuaPlayer::lGetCapitalCity(lua_State* L)
 {
