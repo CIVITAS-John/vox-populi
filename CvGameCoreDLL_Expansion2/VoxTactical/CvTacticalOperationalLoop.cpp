@@ -6998,7 +6998,8 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 	// Capturing a city with a garrisoned unit destroys the garrisoned unit
 	if (pFriendlyCity)
 	{
-		int iCityDanger = GetCityDangerByThreat(kContents, pFriendlyCity, pUnit, extraUnitDamage, 0, NULL, iRisk);
+		int iMissileDamage = 0;
+		int iCityDanger = GetCityDangerByThreat(kContents, pFriendlyCity, pUnit, extraUnitDamage, 0, NULL, iRisk, &iMissileDamage);
 		// A falling city destroys its garrison at the same threshold used by f_def.
 		if (iCityDanger + pFriendlyCity->getDamage() < pFriendlyCity->GetMaxHitPoints())
 		{
@@ -7007,8 +7008,8 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 				// Reconstruct the amount of damage the garrison would absorb for the city
 				int iUnitShare = (iCityDanger*2*pUnit->GetMaxHitPoints()) / pFriendlyCity->GetMaxHitPoints();
 
-				// Damage from features
-				return iUnitShare + kContents.m_iImprovementDamage;
+				// Damage from missiles, which hit the garrison directly, and from features
+				return iUnitShare + iMissileDamage + kContents.m_iImprovementDamage;
 			}
 			else
 				return 0;
@@ -7112,10 +7113,12 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 // Copy of CvDangerPlotContents::GetDanger(const CvCity*, ...), preserving native hit order and absorption.
 // Optionally lists attacker contributions and scopes enemy rolls around damage only, after cache-filling lookups.
 int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kContents, const CvCity* pCity, const CvUnit* pPretendGarrison,
-	const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage, vector<SOperationalThreatDamage>* pThreats, int iRisk)
+	const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage, vector<SOperationalThreatDamage>* pThreats, int iRisk, int* piGarrisonDamage)
 {
 	if (pThreats)
 		pThreats->clear();
+	if (piGarrisonDamage)
+		*piGarrisonDamage = 0;
 	if (!kContents.m_pPlot || !pCity)
 		return 0;
 
@@ -7128,6 +7131,7 @@ int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kCont
 	int iGarrisonMaxHP = pCity->GetGarrisonedUnit() ? pCity->GetGarrisonedUnit()->GetMaxHitPoints() : 0;
 	int iGarrisonHPLeft = pCity->GetGarrisonedUnit() ? pCity->GetGarrisonedUnit()->GetCurrHitPoints() : 0;
 	int iGarrisonDamage = 0; // called by reference
+	vector<SOperationalThreatDamage> garrisonHits;
 
 	for (DangerUnitVector::iterator it = kContents.m_apUnits.begin(); it < kContents.m_apUnits.end(); ++it)
 	{
@@ -7157,6 +7161,27 @@ int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kCont
 					iInterceptDamage = pInterceptor->GetInterceptionDamage(pUnit, false, kContents.m_pPlot);
 				}
 				ForecastRollScope roll(EnemyRollPer200(iRisk));
+				// Missiles always attack the unit in the city
+				if (pUnit->AI_getUnitAIType() == UNITAI_MISSILE_AIR)
+				{
+					const CvUnit* pGarrison = pCity->GetGarrisonedUnit();
+					if (pGarrison && !pGarrison->isDelayedDeath() && iGarrisonHPLeft > 0)
+					{
+						int iUnusedReferenceVariable = 0;
+						int iMissileDamage = pUnit->GetAirCombatDamage(pGarrison, NULL, 0, iUnusedReferenceVariable, false, iInterceptDamage + iExtraAttackerDamage,
+							pGarrison->GetCurrHitPoints() - iGarrisonHPLeft, kContents.m_pPlot);
+						// Another unit can be the garrison, such as a land unit beside a ship
+						if (pGarrison == pPretendGarrison)
+						{
+							SOperationalThreatDamage hit = { it->first, it->second, false, iMissileDamage, 0 };
+							garrisonHits.push_back(hit);
+							if (piGarrisonDamage)
+								*piGarrisonDamage += iMissileDamage;
+						}
+						iGarrisonHPLeft -= iMissileDamage;
+					}
+					continue;
+				}
 				int iDamage = pUnit->GetAirCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iInterceptDamage + iExtraAttackerDamage, iExtraSelfDamage, kContents.m_pPlot);
 				iPlotDamage += iDamage;
 				if (pThreats)
@@ -7200,6 +7225,16 @@ int CvTacticalOperationalLoop::GetCityDangerByThreat(CvDangerPlotContents& kCont
 			}
 			iExtraSelfDamage += iDamage;
 			iGarrisonHPLeft -= iGarrisonDamage;
+		}
+	}
+
+	// Threats are in city damage, of which a garrison takes a share. Convert its direct hits so their weight stays right.
+	if (pThreats && pPretendGarrison && pPretendGarrison->CanGarrison() && iPlotDamage + pCity->getDamage() < pCity->GetMaxHitPoints())
+	{
+		for (size_t i = 0; i < garrisonHits.size(); i++)
+		{
+			garrisonHits[i].iDirectDamage = garrisonHits[i].iDirectDamage * pCity->GetMaxHitPoints() / (2 * pPretendGarrison->GetMaxHitPoints());
+			pThreats->push_back(garrisonHits[i]);
 		}
 	}
 

@@ -188,7 +188,8 @@ private: // Vox Deorum: keeps the shared danger calculations internal.
 	// Vox Deorum: keeps attacker contributions from the city calculation used for a garrison.
 	template<bool Trace>
 	int GetCityDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage,
-		int iExtraSelfDamage, VoxRlStartingDangerTrace* pTrace, const CvTacticalPosition* plan = NULL);
+		int iExtraSelfDamage, VoxRlStartingDangerTrace* pTrace, const CvTacticalPosition* plan = NULL,
+		std::vector<std::pair<const CvUnit*, int> >* pGarrisonHits = NULL);
 	// Vox Deorum: identifies the one attacker that contributes interception or air sweep damage.
 	template<bool Trace>
 	int GetAirDanger(const CvUnit* pUnit, AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace);
