@@ -448,6 +448,15 @@ i32 LastAssignedPlot(const CvTacticalPosition& node, int unitId, i32 fallback)
     return latest->iToPlotIndex;
 }
 
+// Returns the plot of one of our units the node tracks. An aircraft aboard our ship is where the ship is, since the
+// search moves only the aircraft that can still act along with it. A plan never rebases aircraft.
+i32 ActorPlot(const CvTacticalPosition& node, const CvUnit& unit, const SUnitStats& stats)
+{
+    const CvUnit* ship = unit.getTransportUnit();
+    const SUnitStats* shipStats = ship != 0 && ship->getOwner() == unit.getOwner() ? node.GetUnitStats(ship->GetID()) : 0;
+    return shipStats != 0 ? shipStats->iPlotIndex : stats.iPlotIndex;
+}
+
 // Answers whether an assignment type ends with its unit standing on its destination plot: a move of any kind, a
 // melee kill that advances, or a civilian capture.
 bool EntersPlot(eUnitAssignmentType type)
@@ -469,22 +478,6 @@ std::set<i32> SpentPlots(const CvTacticalPosition& node)
 bool EntryRewardPlot(const CvPlot& plot, TeamTypes team)
 {
     return plot.getRevealedImprovementType(team) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT);
-}
-
-// Returns the speculative damage the node's plan dealt to one enemy unit. The node keys damage by unit ID alone,
-// and IDs are unique only per owner, so the unit reads it only when an assignment damaged that ID on its plot or
-// next to it, as far as native splash reaches.
-int UnitDamageAt(const CvTacticalPosition& node, int unitId, i32 plot)
-{
-    const CvPlot* at = GC.getMap().plotByIndex(plot);
-    const std::vector<STacticalAssignment>& assignments = node.getAssignments();
-    for (size_t index = 0; at != 0 && index < assignments.size(); ++index)
-    {
-        if (assignments[index].unitDamage.GetValue(unitId) == 0) continue;
-        const CvPlot* target = GC.getMap().plotByIndex(assignments[index].iToPlotIndex);
-        if (target != 0 && plotDistance(*at, *target) <= 1) return node.GetUnitDamage(unitId);
-    }
-    return 0;
 }
 
 // Returns the speculative damage the node's plan dealt to one enemy city: an assignment attacked that city ID on
@@ -647,8 +640,11 @@ void AddUnitArea(const PolicyContext& staged, const CvTacticalPosition& root, co
             const CvPlot* base = GC.getMap().plotByIndex(launches[launch]);
             const std::vector<int> targets = TacticalAIHelpers::GetAirTargetPlots(unit, base, root);
             struck.insert(targets.begin(), targets.end());
-            const std::vector<std::pair<int, const CvUnit*> > sweeps = TacticalAIHelpers::GetAirSweepPlots(unit, base, root);
+            std::vector<std::pair<int, const CvUnit*> > sweeps;
+            std::vector<int> unopposed;
+            TacticalAIHelpers::GetAirSweepPlotLists(unit, base, root, sweeps, unopposed);
             for (size_t sweep = 0; sweep < sweeps.size(); ++sweep) struck.insert(sweeps[sweep].first);
+            struck.insert(unopposed.begin(), unopposed.end());
         }
         area->insert(struck.begin(), struck.end());
         if (airTargets != 0) airTargets->insert(struck.begin(), struck.end());
@@ -823,6 +819,9 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
     planGold_.clear();
     stepGold_.clear();
     interceptGold_.clear();
+    interceptions_.clear();
+    capturedCities_.clear();
+    conditions_.clear();
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     tradeClaims_.clear();
     actorPlots_.clear();
@@ -841,6 +840,7 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
     reachRows_.clear();
     exposureRows_.clear();
     exposureDamage_.clear();
+    exposureDestroyed_.clear();
     exposureCaptured_.clear();
     exposurePlanned_.clear();
     coverage_.clear();
@@ -1391,8 +1391,6 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
 #endif
             facts.army = facts.owned && unit->getArmyID() != -1;
             facts.trade = false;
-            facts.enemyCivilian = !facts.owned && acting.IsAtWarWith(unit->getOwner()) &&
-                unit->IsCivilianUnit() && !unit->isTrade();
             // Both views price founders with our rules, just as the grade does.
             double worth;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
@@ -1597,6 +1595,12 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
             if (row.generic != 0 || row.attack != 0 || row.defense != 0) adjacencyModifiers_.push_back(row);
         }
     }
+    StartNode(root);
+    for (size_t token = 0; token < units_.size(); ++token)
+    {
+        const CvUnit& unit = *ActorUnit(units_[token].ref);
+        units_[token].rootHp = unit.GetCurrHitPoints() - ConditionAt(root, unit).damage;
+    }
     return true;
 }
 
@@ -1755,19 +1759,19 @@ void LocalTokenAdapter::RootGround(const TileFacts& facts, bool truth, double* w
         plot.isCity(), *weight);
 }
 
-// Builds one unit row at a node. Participants read the node's stats; enemies read the node's damage;
-// every other unit keeps its root values. The truth row sees every unit with its stats and value.
-bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node, const std::set<i32>& capturedCities,
-    bool truth, UnitRow* row, std::string* reason, bool project) const
+// Builds one unit row at a node. Hit points and position come from the unit's condition there, and a participant's
+// moves and attacks from the node's stats. The truth row sees every unit with its stats and value.
+bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node, bool truth, UnitRow* row,
+    std::string* reason, bool project) const
 {
     const UnitFacts& facts = units_[token];
     const CvUnit& unit = *ActorUnit(facts.ref);
     const bool visible = truth || facts.visible;
     const bool remembered = !truth && facts.remembered;
     std::memset(row, 0, sizeof(*row));
-    u32 flags = 0;
-    i32 plot = facts.rootPlot;
-    int hp = unit.GetCurrHitPoints();
+    const UnitCondition& now = ConditionAt(node, unit);
+    const i32 plot = now.plot;
+    u32 flags = now.killed ? UNIT_KILLED : 0;
     int moves = unit.getMoves();
     int attacks = unit.getNumAttacks() - unit.getNumAttacksMadeThisTurn();
     bool moved = false;
@@ -1779,52 +1783,23 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     if (facts.rootStats)
     {
         const SUnitStats* stats = node.GetUnitStats(facts.ref.id);
-        if (stats == 0)
+        if (stats != 0)
         {
-            flags |= UNIT_KILLED;
-            plot = LastAssignedPlot(node, facts.ref.id, facts.rootPlot);
-            hp = 0;
-        }
-        else
-        {
-            plot = stats->iPlotIndex;
-            hp = unit.GetCurrHitPoints() - stats->iSelfDamage;
             moves = stats->iMovesLeft;
             attacks = stats->iAttacksLeft;
-            moved = stats->iPlotIndex != facts.rootPlot || stats->iMovesLeft != unit.getMoves();
+            moved = plot != facts.rootPlot || stats->iMovesLeft != unit.getMoves();
             if (node.getAvailableUnitStats(facts.ref.id) == 0) flags |= UNIT_FINISHED;
-            if (hp <= 0) flags |= UNIT_KILLED;
         }
     }
     else if (facts.participant)
         flags |= UNIT_FINISHED;
-    // A planned escape spends an enemy's withdrawal; a predicted one also puts it on its retreat plot.
-    bool escaped = false;
-    if (!facts.owned && !facts.rootStats)
-    {
-        for (const STacticalAssignment& step : node.getAssignments())
-        {
-            // Entry removes an enemy civilian even if the captor later leaves the plot.
-            if (facts.enemyCivilian && step.iToPlotIndex == facts.rootPlot && EntersPlot(step.eAssignmentType))
-                flags |= UNIT_KILLED;
-            if (step.escape == STacticalAssignment::NONE || step.escapeID != facts.ref.id ||
-                static_cast<i8>(step.escapeOwner) != facts.ref.owner) continue;
-            escaped = true;
-            if (step.iEscapePlotIndex >= 0) plot = step.iEscapePlotIndex;
-        }
-        hp = unit.GetCurrHitPoints() - (plot != facts.rootPlot ? node.GetUnitDamage(facts.ref.id)
-            : UnitDamageAt(node, facts.ref.id, facts.rootPlot));
-        if (hp <= 0 || capturedCities.count(plot) != 0) flags |= UNIT_KILLED;
-    }
-    hp = std::max(0, std::min(unit.GetMaxHitPoints(), hp));
-    if ((flags & UNIT_KILLED) != 0) hp = 0;
     row->tile = map_.TileOf(plot);
     if (row->tile < 0)
     {
         if (reason != 0) *reason = "local-tokens-unit-outside-tiles";
         return false;
     }
-    row->hp = ClampUnsigned<u16>(hp, 65535);
+    row->hp = ClampUnsigned<u16>(std::min(unit.GetMaxHitPoints(), unit.GetCurrHitPoints() - now.damage), 65535);
     // The full movement allowance is public for every unit.
     row->max_moves = ClampUnsigned<u16>(unit.maxMoves(), 65535);
     if (facts.owned)
@@ -1842,15 +1817,7 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     row->side = facts.side;
     row->combat_class = CategoryCode(unit.getUnitCombatType());
     row->domain = CategoryCode(unit.getDomainType());
-    int rootHp = unit.GetCurrHitPoints();
-    if (facts.rootStats)
-    {
-        const SUnitStats* stats = root_->GetUnitStats(facts.ref.id);
-        rootHp = stats ? rootHp - stats->iSelfDamage : 0;
-    }
-    else if (!facts.owned)
-        rootHp -= UnitDamageAt(*root_, facts.ref.id, facts.rootPlot);
-    row->root_hp = ClampUnsigned<u16>(std::min(unit.GetMaxHitPoints(), rootHp), 65535);
+    row->root_hp = ClampUnsigned<u16>(std::min(unit.GetMaxHitPoints(), facts.rootHp), 65535);
     row->max_hp = ClampUnsigned<u16>(unit.GetMaxHitPoints(), 65535);
     if (facts.owned || visible) flags |= UNIT_VISIBLE;
     if (remembered) flags |= UNIT_REMEMBERED;
@@ -1901,6 +1868,8 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
         if (unit.isSetUpForRangedAttack() && !moved) flags |= UNIT_SET_UP_RANGED;
         if (unit.IsFortified() && !moved) flags |= UNIT_FORTIFIED;
     }
+    row->flags = flags;
+    flags |= EncodeAntiAir(node, facts, facts.owned || visible, row);
     if (facts.valueKnown)
     {
         flags |= UNIT_VALUE_KNOWN;
@@ -1912,7 +1881,7 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     row->level = ClampUnsigned<u8>(unit.getLevel(), 255);
     row->abilities = AbilityBits(unit);
     // VP allows one withdrawal a turn, spent live or by an escape the plan has taken.
-    const bool spent = unit.getHasWithdrawnThisTurn() || (MOD_BALANCE_VP && escaped);
+    const bool spent = unit.getHasWithdrawnThisTurn() || (MOD_BALANCE_VP && now.escaped);
     row->withdraw_prob = spent ? 0 : ClampUnsigned<u8>(unit.getExtraWithdrawal(), 100);
     row->unit_capture = CaptureChance(unit);
     // With the air search, an aircraft shows its carrier's token, and a participating one the
@@ -1949,16 +1918,52 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     return true;
 }
 
+// Fills one unit row's anti-air columns. Abilities follow the level's boundary, so remembered units show them too.
+// Duty follows native canIntercept with the plan's plot and hit points: alive, not embarked, and for an aircraft already
+// patrolling. A strike or sweep of our own aircraft ends its patrol, and a sweep that meets no interceptor spends only a move.
+u32 LocalTokenAdapter::EncodeAntiAir(const CvTacticalPosition& node, const UnitFacts& facts, bool visible,
+    UnitRow* row) const
+{
+    const CvUnit& unit = *ActorUnit(facts.ref);
+    const bool air = unit.getDomainType() == DOMAIN_AIR;
+    // Without the air rules option every unit answers a strike with the same native base value.
+    row->base_air_defense_damage = ClampUnsigned<u8>(MOD_BALANCE_AIR_UNIT_CHANGES
+        ? unit.getUnitInfo().GetBaseLandAirDefense() + unit.getLandAirDefenseValue() : 10, 255);
+    if (air)
+    {
+        row->intercept_evasion_chance = ClampUnsigned<u8>(unit.evasionProbability(), 100);
+        row->anti_air_damage_taken_modifier = ClampI16(unit.GetInterceptionDefenseDamageModifier());
+    }
+    if (!HasInterception(unit)) return 0;
+    row->intercept_chance = static_cast<u8>(InterceptionChance(unit, row->hp));
+    row->intercept_range = ClampUnsigned<u8>(unit.GetAirInterceptRange(), 255);
+    row->interceptions_per_turn = ClampUnsigned<u8>(unit.GetNumInterceptions(), 255);
+    row->intercept_strength_bonus = ClampI16(unit.GetInterceptionCombatModifier() + unit.domainModifier(DOMAIN_AIR));
+    if (!visible || row->hp == 0) return 0;
+    const std::map<UnitRef, InterceptionTally>::const_iterator tally = interceptions_.find(facts.ref);
+    row->interceptions_left = ClampUnsigned<u8>(
+        InterceptionsLeft(unit, tally != interceptions_.end() ? tally->second.used : 0), 255);
+    if ((row->flags & UNIT_EMBARKED) != 0) return 0;
+    if (!air) return UNIT_INTERCEPT_ON_DUTY;
+    if (unit.GetActivityType() != ACTIVITY_INTERCEPT) return 0;
+    if (facts.rootStats)
+    {
+        const SUnitStats* before = root_->GetUnitStats(facts.ref.id);
+        const SUnitStats* now = node.GetUnitStats(facts.ref.id);
+        if (now->iAttacksLeft != before->iAttacksLeft || now->iMovesLeft != before->iMovesLeft) return 0;
+    }
+    return UNIT_INTERCEPT_ON_DUTY;
+}
+
 // Builds one city row at a node: native hit points less the node's damage, and the acting side once a
 // planned melee kill captures it. The truth row sees every city with its stats and value.
-CityRow LocalTokenAdapter::EncodeCity(size_t token, const CvTacticalPosition& node, const std::set<i32>& capturedCities,
-    bool truth) const
+CityRow LocalTokenAdapter::EncodeCity(size_t token, const CvTacticalPosition& node, bool truth) const
 {
     const CityFacts& facts = cities_[token];
     CityRow row;
     std::memset(&row, 0, sizeof(row));
     row.tile = map_.TileOf(facts.plot);
-    row.side = capturedCities.count(facts.plot) != 0 ? 0 : facts.side;
+    row.side = capturedCities_.count(facts.plot) != 0 ? 0 : facts.side;
     row.root_side = facts.side;
     u8 flags = 0;
     if (facts.owned || truth || facts.visible) flags |= CITY_VISIBLE;
@@ -1983,7 +1988,7 @@ CityRow LocalTokenAdapter::EncodeCity(size_t token, const CvTacticalPosition& no
         row.value = truth ? facts.truthValue : facts.value;
     }
     // A remembered city's population is unknown, and a city the plan has taken pays nothing more.
-    if ((truth || facts.visible) && goldScale_ > 0.0 && capturedCities.count(facts.plot) == 0)
+    if ((truth || facts.visible) && goldScale_ > 0.0 && capturedCities_.count(facts.plot) == 0)
         row.capture_gold = static_cast<f32>(facts.captureGold / goldScale_);
     row.flags = flags;
     return row;
@@ -2001,13 +2006,14 @@ bool LocalTokenAdapter::EncodeReach(size_t participant, const CvTacticalPosition
     const SUnitStats* stats = node.GetUnitStats(facts.ref.id);
     const CvUnit& unit = *ActorUnit(facts.ref);
     if (stats == 0 || unit.GetCurrHitPoints() - stats->iSelfDamage <= 0) return true;
+    const i32 current = ActorPlot(node, unit, *stats);
     std::map<i32, int> reached;
-    reached[stats->iPlotIndex] = stats->iMovesLeft;
+    reached[current] = stats->iMovesLeft;
     if (node.getAvailableUnitStats(facts.ref.id) != 0)
     {
         const ReachablePlots& reach = VoxLocalTokenAccess::Reach(node, *stats);
         for (ReachablePlots::const_iterator plot = reach.begin(); plot != reach.end(); ++plot)
-            if (plot->iPlotIndex != stats->iPlotIndex && node.getTactPlotForMove(plot->iPlotIndex, &unit))
+            if (plot->iPlotIndex != current && node.getTactPlotForMove(plot->iPlotIndex, &unit))
                 reached[plot->iPlotIndex] = plot->iMovesLeft;
     }
     const std::set<i32> spentPlots = SpentPlots(node);
@@ -2063,8 +2069,7 @@ bool LocalTokenAdapter::EncodeReach(size_t participant, const CvTacticalPosition
 
 // Appends the truth rows of the actor's tokens whose reward view row differs from the base row. The
 // reward view's own tokens already store the truth in their base rows.
-bool LocalTokenAdapter::EncodeTruth(const CvTacticalPosition& node, const std::set<i32>& capturedCities, TokenState* state,
-    std::string* reason) const
+bool LocalTokenAdapter::EncodeTruth(const CvTacticalPosition& node, TokenState* state, std::string* reason) const
 {
     for (size_t token = 0; token < decision_.actor_tiles; ++token)
     {
@@ -2078,7 +2083,7 @@ bool LocalTokenAdapter::EncodeTruth(const CvTacticalPosition& node, const std::s
     for (size_t token = 0; token < decision_.actor_units; ++token)
     {
         UnitRow row;
-        if (!EncodeUnit(token, node, capturedCities, true, &row, reason)) return false;
+        if (!EncodeUnit(token, node, true, &row, reason)) return false;
         if (std::memcmp(&row, &state->units[token], sizeof(UnitRow)) == 0) continue;
         UnitTruthRow truthRow;
         truthRow.unit = static_cast<i16>(token);
@@ -2087,7 +2092,7 @@ bool LocalTokenAdapter::EncodeTruth(const CvTacticalPosition& node, const std::s
     }
     for (size_t token = 0; token < decision_.actor_cities; ++token)
     {
-        const CityRow row = EncodeCity(token, node, capturedCities, true);
+        const CityRow row = EncodeCity(token, node, true);
         if (std::memcmp(&row, &state->cities[token], sizeof(CityRow)) == 0) continue;
         CityTruthRow truthRow;
         truthRow.city = static_cast<i16>(token);
@@ -2233,7 +2238,7 @@ f32 LocalTokenAdapter::StepGold(const CvTacticalPosition& parent, const STactica
         return 0.0f;
     }
     EncodeAttackOptions(parent, BuildReachSpans(scratch.reach, units_.size()), &scratch, token);
-    const i16 origin = map_.TileOf(assignment.iFromPlotIndex);
+    const i16 origin = assignment.eMoveType == MS_AIR ? -1 : map_.TileOf(assignment.iFromPlotIndex);
     for (size_t index = 0; index < scratch.attackOptions.size(); ++index)
     {
         const AttackOptionRow& row = scratch.attackOptions[index];
@@ -2283,27 +2288,92 @@ void LocalTokenAdapter::FillPlanGold(const CvTacticalPosition& node) const
     }
 }
 
-// Locates potential trade defenders. Civilian captures do not affect who can defend a trade step.
-bool LocalTokenAdapter::NodeUnitPlot(size_t token, const CvTacticalPosition& node, const std::set<i32>& capturedCities,
-    i32* plot) const
+// Walks the plan's strikes and sweeps by aircraft. Each uses up one interception of the interceptor the search picks on
+// the position before it, as native applyAirInterception does, and a sweep's damage goes to that same interceptor. A sweep
+// that met none uses up nothing, and its damage goes to each of its victims on the ground.
+void LocalTokenAdapter::FillInterceptions(const CvTacticalPosition& node) const
 {
-    const UnitFacts& facts = units_[token];
-    const CvUnit& unit = *ActorUnit(facts.ref);
-    *plot = facts.rootPlot;
-    if (facts.rootStats)
+    interceptions_.clear();
+    if (!MOD_VOX_TACTICAL_AIR_SEARCH) return;
+    for (const CvTacticalPosition* child = &node; child != root_ && child->getParent() != 0; child = child->getParent())
     {
-        const SUnitStats* stats = node.GetUnitStats(facts.ref.id);
-        if (stats == 0)
+        const CvTacticalPosition& parent = *child->getParent();
+        const std::vector<STacticalAssignment>& history = child->getAssignments();
+        for (size_t index = parent.getAssignments().size(); index < history.size(); ++index)
         {
-            *plot = LastAssignedPlot(node, facts.ref.id, facts.rootPlot);
-            return false;
+            const STacticalAssignment& step = history[index];
+            const bool sweep = step.eAssignmentType == A_AIRSWEEP;
+            if (!sweep && !(step.eMoveType == MS_AIR &&
+                (step.eAssignmentType == A_RANGEATTACK || step.eAssignmentType == A_RANGEKILL))) continue;
+            const CvUnit* aircraft = ActorUnit(UnitRef{ player_, step.iUnitID });
+            if (aircraft == 0) continue;
+            const CvPlot* target = GC.getMap().plotByIndex(step.iToPlotIndex);
+            const CvUnit* interceptor = TacticalAIHelpers::GetBestInterceptorInPosition(target, aircraft, parent);
+            if (interceptor == 0)
+            {
+                std::vector<std::pair<const CvUnit*, int> > victims;
+                if (sweep) TacticalAIHelpers::GetUnopposedSweepVictims(aircraft, target, parent, victims);
+                for (size_t hit = 0; hit < victims.size(); ++hit)
+                {
+                    const CvUnit& victim = *victims[hit].first;
+                    interceptions_[UnitRef{ static_cast<i8>(victim.getOwner()), victim.GetID() }].damage +=
+                        step.unitDamage.GetValue(victim.GetID());
+                }
+                continue;
+            }
+            InterceptionTally& tally = interceptions_[UnitRef{ static_cast<i8>(interceptor->getOwner()), interceptor->GetID() }];
+            ++tally.used;
+            if (sweep) tally.damage += step.unitDamage.GetValue(interceptor->GetID());
         }
-        *plot = stats->iPlotIndex;
-        return unit.GetCurrHitPoints() - stats->iSelfDamage > 0;
     }
-    if (facts.owned) return true;
-    return unit.GetCurrHitPoints() - UnitDamageAt(node, facts.ref.id, facts.rootPlot) > 0 &&
-        capturedCities.count(facts.rootPlot) == 0;
+}
+
+// Our participants read the node's stats, and one the node has lost is dead. An enemy follows the plan's steps: it takes
+// the damage of every certain strike on or next to its plot, as far as native splash reaches, and of the sweeps that hit
+// it, and moves with a predicted retreat. An enemy civilian is gone once one of ours enters its plot. No plan hurts anyone
+// else. A captured city destroys the foreign units in it, and what a transport carries sails and dies with it, as in
+// native CvUnit::setXY and CvUnit::kill.
+const LocalTokenAdapter::UnitCondition& LocalTokenAdapter::ConditionAt(const CvTacticalPosition& node,
+    const CvUnit& unit) const
+{
+    const UnitRef ref = { static_cast<i8>(unit.getOwner()), unit.GetID() };
+    const std::map<UnitRef, UnitCondition>::const_iterator known = conditions_.find(ref);
+    if (known != conditions_.end()) return known->second;
+    const CvUnit* transport = unit.getTransportUnit();
+    const UnitCondition* base = transport != 0 ? &ConditionAt(node, *transport) : 0;
+    UnitCondition now = { base != 0 ? base->plot : unit.plot()->GetPlotIndex(), 0, false, false };
+    const bool owned = ref.owner == player_;
+    if (owned && root_->GetUnitStats(ref.id) != 0)
+    {
+        const SUnitStats* stats = node.GetUnitStats(ref.id);
+        now.plot = stats != 0 ? ActorPlot(node, unit, *stats) : LastAssignedPlot(node, ref.id, unit.plot()->GetPlotIndex());
+        now.damage = stats != 0 ? stats->iSelfDamage : 0;
+        now.killed = stats == 0;
+    }
+    else if (!owned && GET_PLAYER(static_cast<PlayerTypes>(player_)).IsAtWarWith(unit.getOwner()))
+    {
+        const std::map<UnitRef, InterceptionTally>::const_iterator tally = interceptions_.find(ref);
+        if (tally != interceptions_.end()) now.damage = tally->second.damage;
+        const bool civilian = unit.IsCivilianUnit() && !unit.isTrade();
+        const std::vector<STacticalAssignment>& assignments = node.getAssignments();
+        for (size_t index = 0; index < assignments.size(); ++index)
+        {
+            const STacticalAssignment& step = assignments[index];
+            const int dealt = step.bUncertain || step.eAssignmentType == A_AIRSWEEP ? 0 : step.unitDamage.GetValue(ref.id);
+            if (dealt != 0 && plotDistance(*GC.getMap().plotByIndex(now.plot),
+                *GC.getMap().plotByIndex(step.iToPlotIndex)) <= 1) now.damage += dealt;
+            // Entry removes an enemy civilian even if the captor later leaves the plot.
+            if (civilian && step.iToPlotIndex == now.plot && EntersPlot(step.eAssignmentType)) now.killed = true;
+            if (step.escape == STacticalAssignment::NONE || step.escapeID != ref.id ||
+                static_cast<i8>(step.escapeOwner) != ref.owner) continue;
+            now.escaped = true;
+            if (step.iEscapePlotIndex >= 0) now.plot = step.iEscapePlotIndex;
+        }
+    }
+    now.killed = now.killed || now.damage >= unit.GetCurrHitPoints() || (base != 0 && base->killed) ||
+        (!owned && capturedCities_.count(now.plot) != 0);
+    if (now.killed) now.damage = unit.GetCurrHitPoints();
+    return conditions_.insert(std::make_pair(ref, now)).first->second;
 }
 
 // Walks each shown route's steps in order over the units on their plots at the node: the actor tokens where the
@@ -2314,8 +2384,7 @@ bool LocalTokenAdapter::NodeUnitPlot(size_t token, const CvTacticalPosition& nod
 // would get, or with none there the acting player's, without a raider bonus. Each enemy route a unit of ours claims adds its gold to that unit's intercept
 // gold once. Only units the acting team sees claim, so remembered tokens do not, and a route whose origin or
 // destination city the node captures has no rows, since the capture cancels it.
-void LocalTokenAdapter::EncodeTradeSteps(const CvTacticalPosition& node, const std::set<i32>& capturedCities,
-    TokenState* state) const
+void LocalTokenAdapter::EncodeTradeSteps(const CvTacticalPosition& node, TokenState* state) const
 {
     interceptGold_.clear();
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
@@ -2327,12 +2396,12 @@ void LocalTokenAdapter::EncodeTradeSteps(const CvTacticalPosition& node, const s
     for (size_t token = 0; token < decision_.actor_units; ++token)
     {
         if (units_[token].remembered) continue;
-        i32 plot = -1;
-        const bool alive = NodeUnitPlot(token, node, capturedCities, &plot);
+        const CvUnit* unit = ActorUnit(units_[token].ref);
+        const UnitCondition& now = ConditionAt(node, *unit);
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
-        if (TradeClaimTraceOn() && units_[token].ref.owner == player_) actorPlots_.push_back(ActorPlotTrace{ units_[token].ref, plot, alive });
+        if (TradeClaimTraceOn() && units_[token].ref.owner == player_) actorPlots_.push_back(ActorPlotTrace{ units_[token].ref, now.plot, !now.killed });
 #endif
-        if (alive) occupants[plot].push_back(ActorUnit(units_[token].ref));
+        if (!now.killed) occupants[now.plot].push_back(unit);
     }
     for (std::map<i32, std::vector<const CvUnit*> >::const_iterator entry = stepOccupants_.begin();
         entry != stepOccupants_.end(); ++entry)
@@ -2347,8 +2416,7 @@ void LocalTokenAdapter::EncodeTradeSteps(const CvTacticalPosition& node, const s
         const CvUnit* defender = 0;
         for (const CvUnit* unit : found->second)
         {
-            if (unit->getOwner() != player_ && unit->GetCurrHitPoints() - UnitDamageAt(node, unit->GetID(), plot) <= 0)
-                continue;
+            if (ConditionAt(node, *unit).killed) continue;
             if (::IsTradeStepDefender(unit, facade, route.team) && (defender == 0 || isBeforeUnitCycle(unit, defender)))
                 defender = unit;
         }
@@ -2364,7 +2432,7 @@ void LocalTokenAdapter::EncodeTradeSteps(const CvTacticalPosition& node, const s
     };
     for (const RouteFacts& route : routes_)
     {
-        if (route.Cut(capturedCities)) continue;
+        if (route.Cut(capturedCities_)) continue;
         size_t claim = route.plots.size();
         const CvUnit* claimant = 0;
         for (size_t step = 0; step < route.plots.size() && claimant == 0; ++step)
@@ -2439,16 +2507,24 @@ static std::set<i32> CapturedCities(const CvTacticalPosition& node)
     return capturedCities;
 }
 
+// Work out what the whole node decides once, and forget the last node's units.
+void LocalTokenAdapter::StartNode(const CvTacticalPosition& node) const
+{
+    capturedCities_ = CapturedCities(node);
+    conditions_.clear();
+    FillInterceptions(node);
+}
+
 // Use the same damage, movement and visibility rules as the actor rows, even on a reward root.
 bool LocalTokenAdapter::ProjectActors(const CvTacticalPosition& node, TokenState* projection, std::string* reason) const
 {
-    const auto captured = CapturedCities(node);
+    StartNode(node);
     projection->units.resize(decision_.actor_units);
     for (size_t i = 0; i < projection->units.size(); ++i)
-        if (!EncodeUnit(i, node, captured, false, &projection->units[i], reason, true)) return false;
+        if (!EncodeUnit(i, node, false, &projection->units[i], reason, true)) return false;
     projection->cities.resize(decision_.actor_cities);
     for (size_t i = 0; i < projection->cities.size(); ++i)
-        projection->cities[i] = EncodeCity(i, node, captured, false);
+        projection->cities[i] = EncodeCity(i, node, false);
     return true;
 }
 
@@ -2472,32 +2548,33 @@ bool LocalTokenAdapter::Encode(const CvTacticalPosition& node, const std::vector
     PreferenceGateScope gates;
     const_cast<CvTacticalPosition&>(node).updateMovePlotsIfRequired();
     FillPlanGold(node);
-    const auto capturedCities = CapturedCities(node);
+    StartNode(node);
     // Trade claims come first: the unit rows carry the intercept gold they find.
     timer.Next(ENCODE_TRADE);
-    EncodeTradeSteps(node, capturedCities, out);
+    EncodeTradeSteps(node, out);
     timer.Next(ENCODE_TILES);
     for (size_t token = 0; token < tiles_.size(); ++token) out->tiles.push_back(EncodeTile(token, node, false));
     timer.Next(ENCODE_UNITS);
     for (size_t token = 0; token < units_.size(); ++token)
     {
         UnitRow row;
-        if (!EncodeUnit(token, node, capturedCities, false, &row, reason)) return false;
+        if (!EncodeUnit(token, node, false, &row, reason)) return false;
         out->units.push_back(row);
     }
     timer.Next(ENCODE_CITIES);
     for (size_t token = 0; token < cities_.size(); ++token)
-        out->cities.push_back(EncodeCity(token, node, capturedCities, false));
+        out->cities.push_back(EncodeCity(token, node, false));
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     if (decision_.reward_view != 0)
     {
         timer.Next(ENCODE_TRUTH);
-        if (!EncodeTruth(node, capturedCities, out, reason)) return false;
+        if (!EncodeTruth(node, out, reason)) return false;
     }
 #endif
     timer.Next(ENCODE_REACH);
     for (size_t participant = 0; participant < map_.participants.size(); ++participant)
-        if (!EncodeReach(participant, node, &out->reach, reason)) return false;
+        if (!ConditionAt(node, *ActorUnit(units_[map_.participants[participant]].ref)).killed &&
+            !EncodeReach(participant, node, &out->reach, reason)) return false;
     std::sort(out->reach.begin(), out->reach.end(), [](const ReachRow& left, const ReachRow& right)
     {
         return left.unit != right.unit ? left.unit < right.unit : left.tile < right.tile;
@@ -2508,7 +2585,7 @@ bool LocalTokenAdapter::Encode(const CvTacticalPosition& node, const std::vector
     timer.Next(ENCODE_INTERCEPTORS);
     EncodeInterceptors(node, out);
     timer.Next(ENCODE_EXPOSURE);
-    if (!EncodeExposure(node, capturedCities, reachSpans, out, reason)) return false;
+    if (!EncodeExposure(node, reachSpans, out, reason)) return false;
     timer.Next(ENCODE_LEGAL_ROWS);
     for (size_t index = 0; index < legal.size(); ++index)
     {

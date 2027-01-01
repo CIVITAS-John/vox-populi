@@ -800,8 +800,9 @@ DecisionStatus VoxTacticalCommandAdapter::BuildAirStrike(const PolicyCommand& co
 }
 
 // Builds an air sweep transition as native getPreferredAssignmentsForAirUnit scores one: the group
-// leader sweeps an enemy plot it can reach from its base, once per interceptor, over the covered
-// plot nearest the engagement target.
+// leader sweeps an enemy plot it can reach from its base, once per interceptor and once per set of ground
+// victims without one, over the plot nearest the engagement target. Native search also keeps a wounded
+// aircraft from sweeps without an interceptor, which is its preference and not a rule here.
 DecisionStatus VoxTacticalCommandAdapter::BuildAirSweep(const PolicyCommand& command, u32 commandIndex,
     Transition* transition, DecisionFailure* failure)
 {
@@ -841,7 +842,8 @@ DecisionStatus VoxTacticalCommandAdapter::BuildAirSweep(const PolicyCommand& com
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonNoEnemyAtTarget, failure);
         return DECISION_ILLEGAL_COMMAND;
     }
-    if (!simulatorObservation::HasVisibleEnemy(context_, command.targetPlot))
+    if (!simulatorObservation::HasVisibleEnemy(context_, command.targetPlot) &&
+        !position_->hasPlannedEnemyAt(command.targetPlot))
     {
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonTargetHiddenAtRoot, failure);
         return DECISION_ILLEGAL_COMMAND;
@@ -852,14 +854,17 @@ DecisionStatus VoxTacticalCommandAdapter::BuildAirSweep(const PolicyCommand& com
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonTargetUnreachable, failure);
         return DECISION_ILLEGAL_COMMAND;
     }
+    ScopedPlacementHold hold(*position_);
     const CvUnit* interceptor = TacticalAIHelpers::GetBestInterceptorInPosition(target->getPlot(), unit, *position_);
-    if (interceptor == 0)
+    std::vector<std::pair<int, const CvUnit*> > sweeps;
+    std::vector<int> unopposed;
+    TacticalAIHelpers::GetAirSweepPlotLists(unit, basePlot, *position_, sweeps, unopposed);
+    if (interceptor == 0 && std::find(unopposed.begin(), unopposed.end(), static_cast<int>(command.targetPlot)) == unopposed.end())
     {
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonNoInterceptor, failure);
         return DECISION_ILLEGAL_COMMAND;
     }
-    const std::vector<std::pair<int, const CvUnit*> > sweeps = TacticalAIHelpers::GetAirSweepPlots(unit, basePlot, *position_);
-    if (std::find(sweeps.begin(), sweeps.end(), std::make_pair(static_cast<int>(command.targetPlot), interceptor)) == sweeps.end())
+    if (interceptor != 0 && std::find(sweeps.begin(), sweeps.end(), std::make_pair(static_cast<int>(command.targetPlot), interceptor)) == sweeps.end())
     {
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonSweepPlot, failure);
         return DECISION_ILLEGAL_COMMAND;
@@ -1066,14 +1071,15 @@ void VoxTacticalCommandAdapter::ActionCandidates(const SUnitStats& stats, Policy
             command.targetPlot = targets[index];
             candidates->push_back(command);
         }
-        // Only a group leader sweeps, and only at the plot native picks for each interceptor, so the
-        // candidates are those plots.
+        // Only a group leader sweeps, and only at the plot native picks for each interceptor or set of ground
+        // victims, so the candidates are those plots.
         if (stats.pUnit->canAirSweep() && position_->isAirGroupLeader(stats.iUnitID))
         {
             command.kind = POLICY_COMMAND_AIR_SWEEP;
-            const std::vector<std::pair<int, const CvUnit*> > sweeps =
-                TacticalAIHelpers::GetAirSweepPlots(stats.pUnit, plot, *position_);
+            ScopedPlacementHold hold(*position_);
+            std::vector<std::pair<int, const CvUnit*> > sweeps;
             targets.clear();
+            TacticalAIHelpers::GetAirSweepPlotLists(stats.pUnit, plot, *position_, sweeps, targets);
             for (size_t index = 0; index < sweeps.size(); ++index)
                 targets.push_back(sweeps[index].first);
             std::sort(targets.begin(), targets.end());

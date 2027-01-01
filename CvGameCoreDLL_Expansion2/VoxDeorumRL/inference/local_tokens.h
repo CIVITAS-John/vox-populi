@@ -33,8 +33,10 @@ std::string WalkFailureText(DecisionStatus status, const DecisionFailure& failur
 // Covers the token selection rule and constants, coordinates, enums, legality mapping, and schemas. Version 32
 // adds pillage, sight, withdrawal and capture facts, splits tile defense by side, packs narrower columns and forecasts
 // retreats and signed damage taken. Version 33 prices every unit as the grade does, adds the unit base, and shows
-// maximum movement for every unit and the strength, range and attacks of remembered ones.
-const u32 kAdapterVersion = 33;
+// maximum movement for every unit and the strength, range and attacks of remembered ones. Version 34 shows every
+// unit's anti-air ability and what our anti-air does to the enemy aircraft of each exposure row. Version 35 offers
+// unopposed air sweeps and stores no origin in aircraft attack options.
+const u32 kAdapterVersion = 35;
 // Covers the reward view rules: its own tokens and the truth rows. A rollout template's collector.viewContract
 // must name it.
 const u32 kRewardViewVersion = 3;
@@ -409,10 +411,10 @@ private:
         bool participant;
         bool rootStats;
         i16 startTile;
+        int rootHp;
         // Immutable roster membership and native army membership at this root.
         bool roster;
         bool protectedCivilian;
-        bool enemyCivilian;
         bool army;
         // The caravan of a route with trade_steps rows.
         bool trade;
@@ -468,20 +470,34 @@ private:
         size_t last;
     };
 
+    // What the plan has done to one unit at a node: its plot, the damage it has taken, all its hit points once it is
+    // killed, and whether it has used its withdrawal.
+    struct UnitCondition
+    {
+        i32 plot;
+        int damage;
+        bool killed;
+        bool escaped;
+    };
+
+    // Starts reading a node: its captured cities, the interceptions the plan used up, and no unit conditions yet.
+    void StartNode(const CvTacticalPosition& node) const;
+    // Returns one unit's condition at the node StartNode last read. Every row that asks whether a unit is alive, how
+    // hurt it is or where it stands reads this.
+    const UnitCondition& ConditionAt(const CvTacticalPosition& node, const CvUnit& unit) const;
     // Builds one tile row at a node, as the actor knows it or, with truth, as the reward view shows it.
     TileRow EncodeTile(size_t token, const CvTacticalPosition& node, bool truth) const;
     // Reads a tile's ground weight from what the root shows, or with truth from the whole root, and its ground stake:
     // the label's frozen stake for a labeled request, otherwise from the root's owner.
     void RootGround(const TileFacts& facts, bool truth, double* weight, double* stake) const;
     // Builds one unit row at a node, as the actor knows it or, with truth, as the reward view shows it.
-    bool EncodeUnit(size_t token, const CvTacticalPosition& node, const std::set<i32>& capturedCities, bool truth,
-        UnitRow* row, std::string* reason, bool project = false) const;
+    bool EncodeUnit(size_t token, const CvTacticalPosition& node, bool truth, UnitRow* row, std::string* reason,
+        bool project = false) const;
     // Builds one city row at a node, as the actor knows it or, with truth, as the reward view shows it.
-    CityRow EncodeCity(size_t token, const CvTacticalPosition& node, const std::set<i32>& capturedCities, bool truth) const;
+    CityRow EncodeCity(size_t token, const CvTacticalPosition& node, bool truth) const;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     // Appends the truth rows of the actor's tokens whose reward view row differs from the base row.
-    bool EncodeTruth(const CvTacticalPosition& node, const std::set<i32>& capturedCities, TokenState* state,
-        std::string* reason) const;
+    bool EncodeTruth(const CvTacticalPosition& node, TokenState* state, std::string* reason) const;
 #endif
     // Returns the tile token of a plot among the actor's tiles, or -1.
     i16 ActorTileOf(i32 plotIndex) const;
@@ -505,24 +521,33 @@ private:
     // Returns the expected tactical gold of one attack on a plot, as a share of the gold scale (local_combat.cpp).
     f32 AttackGold(const CvTacticalPosition& position, const CvUnit& attacker, const CvPlot& origin, const CvPlot& target,
         const CvUnit* defender, int dealt, double kill, double advance) const;
-    // Appends the interceptor the position expects over each aircraft option's target with the air search on.
+    // Fills interceptions_: what the plan's air strikes and sweeps did to each enemy interceptor they met, and its sweeps
+    // without an interceptor to each unit they hit.
+    void FillInterceptions(const CvTacticalPosition& node) const;
+    // Fills the anti-air columns of one unit row that already holds its hit points and flags, and returns the
+    // on-duty flag or 0. Spent interceptions and duty stay blank unless the row may show them.
+    u32 EncodeAntiAir(const CvTacticalPosition& node, const UnitFacts& facts, bool visible, UnitRow* row) const;
+    // Returns the plot and range of every visible jammer of one enemy team that is alive at a node (local_combat.cpp).
+    std::vector<std::pair<const CvPlot*, int> > KnownJammers(const CvTacticalPosition& node, TeamTypes enemy) const;
+    // Fills what our side does to the aircraft of every air exposure row (local_combat.cpp).
+    void FillAirExposure(const CvTacticalPosition& node, TokenState* state) const;
+    // Appends the interceptor the position expects over each aircraft option's target with the air search on, from the
+    // unit rows already in the state.
     void EncodeInterceptors(const CvTacticalPosition& node, TokenState* state) const;
     // Returns the gold of the row the model saw at parent for one pillage or attack assignment of the child that
     // follows it: the actor's pillage_gold at the pillaged tile, or the attack_options gold keyed by actor,
-    // origin, target, and sweep. Zero for any other assignment or when no row matches.
+    // origin (-1 for an aircraft), target, and sweep. Zero for any other assignment or when no row matches.
     f32 StepGold(const CvTacticalPosition& parent, const STacticalAssignment& assignment) const;
     // Fills planGold_ with each unit token's gold from its own pillage and attack commands between the root and
     // the node, each read from the state before it (StepGold).
     void FillPlanGold(const CvTacticalPosition& node) const;
-    // Answers whether one actor unit token is alive at a node, and gives its plot there.
-    bool NodeUnitPlot(size_t token, const CvTacticalPosition& node, const std::set<i32>& capturedCities, i32* plot) const;
     // Appends the trade_steps rows of every shown route at a node and fills interceptGold_.
-    void EncodeTradeSteps(const CvTacticalPosition& node, const std::set<i32>& capturedCities, TokenState* state) const;
+    void EncodeTradeSteps(const CvTacticalPosition& node, TokenState* state) const;
     // Appends the exposure rows of every owned unit and city at a node, from the reach rows, their
     // unit token ranges, and attack option rows already in the state, and the plunder rows of our caravans at
     // their next trade steps (local_combat.cpp).
-    bool EncodeExposure(const CvTacticalPosition& node, const std::set<i32>& capturedCities,
-        const std::vector<ReachSpan>& reachSpans, TokenState* state, std::string* reason) const;
+    bool EncodeExposure(const CvTacticalPosition& node, const std::vector<ReachSpan>& reachSpans, TokenState* state,
+        std::string* reason) const;
 
     // A reach row's key: unit token, plot, moves left, maximum moves, and a planned pillage there.
     typedef std::array<int, 5> ReachKey;
@@ -557,6 +582,16 @@ private:
     const CvTacticalPosition* root_;
     // The plan gold of each unit token at the node being encoded (FillPlanGold).
     mutable std::map<i16, f32> planGold_;
+    // What the plan did to one enemy interceptor or sweep victim: the interceptions it used up and its damage from sweeps.
+    struct InterceptionTally
+    {
+        int used;
+        int damage;
+    };
+    // What StartNode reads of the node being encoded, and the conditions ConditionAt has worked out there.
+    mutable std::map<UnitRef, InterceptionTally> interceptions_;
+    mutable std::set<i32> capturedCities_;
+    mutable std::map<UnitRef, UnitCondition> conditions_;
     // The routes with trade_steps rows, in caravan token order.
     std::vector<RouteFacts> routes_;
     // Units on a route's step plot that have no actor token, so no plan moves them: our own units off the crop and
@@ -574,10 +609,11 @@ private:
     // Memos for the decision Begin selected; Begin clears them.
     mutable DamageClassMemo damageClasses_;
     mutable std::map<ReachKey, ReachRow> reachRows_;
-    // Exposure rows hold for the node damage and captured cities they were computed under, which
-    // the last encoding recorded here.
+    // Exposure rows hold for the node damage, destroyed foreign units and captured cities they were computed under,
+    // which the last encoding recorded here.
     mutable std::map<ExposureKey, std::vector<ExposureRow> > exposureRows_;
     mutable std::vector<std::pair<int, int> > exposureDamage_;
+    mutable std::set<UnitRef> exposureDestroyed_;
     mutable std::set<i32> exposureCaptured_;
     mutable PlannedEnemyContainer exposurePlanned_;
     // Where retreated defenders can reach, for exposure rows after a predicted retreat.

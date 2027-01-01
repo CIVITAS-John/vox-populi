@@ -39,7 +39,14 @@
     /* Active give auras and their receiving domain. */ \
     X(i8, give_combat) X(i8, give_defense) X(i8, give_outside_lands) X(u8, aura_range) X(u8, aura_domain) \
     /* Active enemy reverse-general aura. */ \
-    X(i8, reverse_general) X(u8, reverse_general_range)
+    X(i8, reverse_general) X(u8, reverse_general_range) \
+    /* Interception: percent chance at the current health, reach, budgets and extra strength. */ \
+    X(u8, intercept_chance) X(u8, intercept_range) X(u8, interceptions_left) X(u8, interceptions_per_turn) \
+    X(i16, intercept_strength_bonus) \
+    /* Damage to an aircraft that bombs this unit, before the aircraft's own promotions. */ \
+    X(u8, base_air_defense_damage) \
+    /* An aircraft's protection from anti-air: percent evasion and percent change in the damage it takes. */ \
+    X(u8, intercept_evasion_chance) X(i16, anti_air_damage_taken_modifier)
 #define VOX_LT_CITY_STATE_COLUMNS(X) X(i16, tile) X(i8, side) X(u16, hp) X(u16, max_hp) X(u16, strength) \
     X(u16, ranged_strength) X(u8, range) X(f32, value) X(f32, capture_gold) X(u8, flags)
 // Root baselines stay fixed throughout a plan and are omitted from update rows.
@@ -51,7 +58,10 @@
     X(i16, damage_taken) X(u16, kill_prob) X(u16, death_prob) X(u16, intercept_prob) X(u16, withdraw_prob) \
     X(u16, interception) X(f32, gold) X(u8, flags)
 #define VOX_LT_EXPOSURE_COLUMNS(X) X(u8, entity_kind) X(i16, entity) X(i16, tile) X(u8, source_kind) \
-    X(i16, source) X(u16, damage) X(u8, flags)
+    X(i16, source) X(u16, damage) X(u8, flags) \
+    /* What our side does to an air source over the tile, zero for other sources: the chance our best interceptor */ \
+    /* stops it in hundredths of a percent, the damage of that stop, and the damage from the entity it strikes. */ \
+    X(u16, our_intercept_prob) X(u16, our_intercept_damage) X(u16, our_air_defense_damage)
 #define VOX_LT_INTERCEPTOR_COLUMNS(X) X(i16, interceptor) X(i16, tile) X(u16, hp) X(u8, interceptions_left) \
     X(u8, chance) X(u8, range)
 // A trade_steps row's order is its step in the caravan's next trade movement; the update tables already name their
@@ -155,7 +165,7 @@ enum UnitFlag
     UNIT_EMBARKED = 1U << 4, UNIT_GARRISONED = 1U << 5, UNIT_SET_UP_RANGED = 1U << 6, UNIT_PARTICIPANT = 1U << 7,
     UNIT_FINISHED = 1U << 8, UNIT_KILLED = 1U << 9, UNIT_FORTIFIED = 1U << 10, UNIT_VALUE_KNOWN = 1U << 11,
     UNIT_LEVEL_KNOWN = 1U << 12, UNIT_AIR_LEADER = 1U << 13, UNIT_BASE_OFF_BOARD = 1U << 14, UNIT_ARMY = 1U << 15,
-    UNIT_ROSTER = 1U << 16, UNIT_TRADE = 1U << 17, UNIT_PROTECTED_CIVILIAN = 1U << 18
+    UNIT_ROSTER = 1U << 16, UNIT_TRADE = 1U << 17, UNIT_PROTECTED_CIVILIAN = 1U << 18, UNIT_INTERCEPT_ON_DUTY = 1U << 19
 };
 // units.abilities bits: capabilities of one unit that change an outcome and no other column shows. Bits 0 and 3 are
 // reserved as zero; units.withdraw_prob and units.unit_capture show withdrawal and capture.
@@ -169,7 +179,7 @@ enum AbilityBit
 };
 // attack_options.flags bits. An uncertain strike is one an interceptor may stop; its damage_dealt is
 // the expected damage. A sweep row's target is the swept plot, and its damage is traded with the
-// interceptor that covers it.
+// interceptor that covers it. Without one it is the total damage to the units on and around the plot.
 enum AttackOptionFlag { ATTACK_RANGED = 1U << 0, ATTACK_UNCERTAIN = 1U << 1, ATTACK_SWEEP = 1U << 2 };
 // exposure.flags bits. A plunder row is one of our caravan's next trade steps whose source could end its turn there
 // and take the route.

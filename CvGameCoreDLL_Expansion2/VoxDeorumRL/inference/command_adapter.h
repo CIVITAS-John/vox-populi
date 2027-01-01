@@ -163,7 +163,8 @@ private:
         const CvUnit& unit, Transition* transition, DecisionFailure* failure);
 
     // Builds an air sweep transition through the native air sweep scorer, for an aircraft group's
-    // leader over the plot native picks for the interceptor that covers it.
+    // leader over the plot native picks for the interceptor that covers it, or for the units it would hit
+    // without one.
     DecisionStatus BuildAirSweep(const PolicyCommand& command, u32 commandIndex, Transition* transition, DecisionFailure* failure);
 
     // Builds the pillage transition at the actor's current speculative plot.

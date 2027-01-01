@@ -58,7 +58,7 @@ const char* const kReasonPositionArena = "the position arena is exhausted";
 const char* const kReasonAssignmentArena = "the assignment arena is exhausted";
 const char* const kReasonAirGroupLeader = "only the leader of a group of interchangeable aircraft acts for the group";
 const char* const kReasonNotAirTarget = "the target is not among the aircraft's air targets from its base";
-const char* const kReasonNoInterceptor = "no interceptor covers the swept plot";
+const char* const kReasonNoInterceptor = "no interceptor covers the swept plot, and native picks no sweep of ground units there";
 const char* const kReasonSweepPlot = "native sweeps this interceptor over a different plot";
 const char* const kReasonStoodDownWithGroup = "the aircraft already stood down with its group's leader";
 

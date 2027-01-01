@@ -619,9 +619,11 @@ u8 ExposureFlags(u8 mode, bool capture)
 // native danger counts against this entity, evaluated alone through native GetDanger with the node's
 // damage to the sources. A killed target, when given, counts as killed. A defender a predicted retreat
 // has moved threatens from its new plot, as in the search's planned danger.
+// destroyed holds the foreign units the plan has destroyed.
 bool AppendExposure(const PolicyContext& context, const TokenMap& map, i8 player, const ExposureEntity& entity,
     i32 plot, const CvTacticalPlot* killedTarget, const CvTacticalPosition& node, CDangerCache& coverage,
-    const std::set<i32>& capturedCities, std::vector<ExposureRow>* rows, std::string* reason)
+    const std::set<UnitRef>& destroyed, const std::set<i32>& capturedCities, std::vector<ExposureRow>* rows,
+    std::string* reason)
 {
     const CvDangerPlotContents* contents = ActorDanger(context, static_cast<PlayerTypes>(player), plot);
     if (contents == 0) return true;
@@ -643,9 +645,9 @@ bool AppendExposure(const PolicyContext& context, const TokenMap& map, i8 player
     // The kill adds the target's remaining hit points to the node damage, as the native next position
     // adds an attack's damage; adding never lowers another entry that shares the key (native keys a
     // city by its negated id, so city 0 and unit 0 share one entry).
+    const CvUnit* enemy = killedTarget != 0 ? killedTarget->getEnemyUnit() : 0;
     if (killedTarget != 0)
     {
-        const CvUnit* enemy = killedTarget->getEnemyUnit();
         const int unitLeft = enemy != 0 ? enemy->GetCurrHitPoints() - extra.GetValue(enemy->GetID()) : 0;
         if (unitLeft > 0) extra.ChangeValue(enemy->GetID(), unitLeft);
         const CvCity* city = killedTarget->isEnemyCity() ? killedTarget->getPlot()->getPlotCity() : 0;
@@ -674,7 +676,7 @@ bool AppendExposure(const PolicyContext& context, const TokenMap& map, i8 player
         }
         // A source the node has killed has no rows. Native combat-unit danger skips it the same way;
         // native civilian danger does not read node damage, so a civilian's rows drop it here only.
-        if (extra.GetValue(source->GetID()) >= source->GetCurrHitPoints()) continue;
+        if (source == enemy || destroyed.count(ref) != 0) continue;
         const bool capture = civilian && Lists(contents->m_apCaptureUnits, attacker);
         if (Lists(contents->m_apUnits, attacker)) single.m_apUnits.push_back(attacker);
         if (capture) single.m_apCaptureUnits.push_back(attacker);
@@ -728,6 +730,35 @@ bool AppendExposure(const PolicyContext& context, const TokenMap& map, i8 player
         rows->push_back(row);
     }
     return true;
+}
+
+// Answers whether a team can meet an aircraft: any without a stealth type, and one with it only where the team detects
+// that type. A unit that hides aircraft around it does not count, since the acting player may not know it is there.
+bool DetectsAircraft(TeamTypes team, const CvUnit& aircraft)
+{
+    return aircraft.getInvisibleType() == NO_INVISIBLE ||
+        aircraft.plot()->isInvisibleVisible(team, aircraft.getInvisibleType());
+}
+
+// Answers whether an exposure row's source is an aircraft.
+bool IsAirExposure(const ExposureRow& row)
+{
+    return row.source_kind == ENTITY_UNIT && (row.flags >> 2) == EXPOSURE_AIR;
+}
+
+// Answers whether a player may intercept over a plot, as native GetBestInterceptor decides: nobody owns it, its owner is
+// an enemy, or it is friendly territory by the rules of CvPlot::IsFriendlyTerritory. A plot the viewing team does not see
+// has the owner that team last saw, so the live owner never matters there. An eliminated owner leaves it unowned.
+bool OpenAirspace(const CvPlot& plot, PlayerTypes player, TeamTypes viewer)
+{
+    const PlayerTypes owner = static_cast<PlayerTypes>(plot.isVisible(viewer, false) ? plot.getOwner()
+        : plot.getRevealedOwner(viewer, false));
+    if (owner == NO_PLAYER || !GET_PLAYER(owner).isAlive() || GET_PLAYER(player).IsAtWarWith(owner)) return true;
+    const TeamTypes own = GET_PLAYER(player).getTeam();
+    const TeamTypes holder = GET_PLAYER(owner).getTeam();
+    if (holder == own || GET_TEAM(holder).IsAllowsOpenBordersToTeam(own)) return true;
+    return !GET_TEAM(own).isMinorCiv() && GET_TEAM(holder).isMinorCiv() &&
+        GET_PLAYER(GET_TEAM(holder).getLeaderID()).GetMinorCivAI()->IsPlayerHasOpenBorders(player);
 }
 
 } // namespace
@@ -938,16 +969,17 @@ f32 LocalTokenAdapter::AttackGold(const CvTacticalPosition& position, const CvUn
 
 // Appends an aircraft group leader's rows from its base, as native air search scores its options:
 // a strike on each visible air target, with the interception the position expects, and one sweep per
-// interceptor over the plot native picks, trading the damage of the sweep with that interceptor. An
+// interceptor over the plot native picks, trading the damage of the sweep with that interceptor. Where
+// no interceptor is expected, a sweep's row holds what it does to all its victims on the ground. An
 // uncertain strike's kill chance is native's chance that the target is dead once the strike is
-// weighed, since native never classifies it as a kill.
+// weighed, since native never classifies it as a kill. The rows name no origin, since an aircraft acts
+// from the tile in its unit row.
 void LocalTokenAdapter::EncodeAirOptions(const CvTacticalPosition& node, i16 token, const SUnitStats& stats,
     const CvUnit& unit, TokenState* state) const
 {
     if (!node.isAirGroupLeader(stats.iUnitID) || stats.iAttacksLeft <= 0 || stats.iMovesLeft <= 0) return;
-    const i16 origin = map_.TileOf(stats.iPlotIndex);
     const CvTacticalPlot* base = node.getTactPlot(stats.iPlotIndex);
-    if (origin < 0 || base == 0) return;
+    if (map_.TileOf(stats.iPlotIndex) < 0 || base == 0) return;
     if (unit.IsCanAttackRanged())
     {
         std::vector<int> targets = TacticalAIHelpers::GetAirTargetPlots(&unit, base->getPlot(), node);
@@ -986,7 +1018,7 @@ void LocalTokenAdapter::EncodeAirOptions(const CvTacticalPosition& node, i16 tok
             AttackOptionRow row;
             std::memset(&row, 0, sizeof(row));
             row.unit = token;
-            row.origin = origin;
+            row.origin = -1;
             row.target = tile;
             const double kill = expected.uncertain ? expected.uncertainKillChance / 10000.0
                 : counter.Share(OutcomeCounter::SHARE_KILL);
@@ -1006,38 +1038,61 @@ void LocalTokenAdapter::EncodeAirOptions(const CvTacticalPosition& node, i16 tok
         }
     }
     if (!unit.canAirSweep()) return;
-    const std::vector<std::pair<int, const CvUnit*> > sweeps = TacticalAIHelpers::GetAirSweepPlots(&unit, base->getPlot(), node);
+    ScopedPlacementHold hold(node);
+    std::vector<std::pair<int, const CvUnit*> > sweeps;
+    std::vector<int> unopposed;
+    TacticalAIHelpers::GetAirSweepPlotLists(&unit, base->getPlot(), node, sweeps, unopposed);
+    for (size_t index = 0; index < unopposed.size(); ++index)
+        sweeps.push_back(std::make_pair(unopposed[index], static_cast<const CvUnit*>(0)));
     for (size_t index = 0; index < sweeps.size(); ++index)
     {
         const i16 tile = ActorTileOf(sweeps[index].first);
-        if (tile < 0 || !simulatorObservation::HasVisibleEnemy(*context_, sweeps[index].first)) continue;
+        if (tile < 0 || (!simulatorObservation::HasVisibleEnemy(*context_, sweeps[index].first) &&
+            !node.hasPlannedEnemyAt(sweeps[index].first)))
+            continue;
         const CvUnit* interceptor = sweeps[index].second;
-        const int interceptorDamage = node.GetUnitDamage(interceptor->GetID());
-        int toInterceptor = 0;
+        const CvPlot* plot = GC.getMap().plotByIndex(sweeps[index].first);
+        std::vector<std::pair<const CvUnit*, int> > victims;
         int toAttacker = 0;
-        TacticalAIHelpers::GetSimulatedAirSweepDamage(&unit, interceptor, base->getPlot(), GC.getMap().plotByIndex(sweeps[index].first),
-            stats.iSelfDamage, interceptorDamage, toInterceptor, toAttacker);
+        if (interceptor != 0)
+        {
+            int toInterceptor = 0;
+            TacticalAIHelpers::GetSimulatedAirSweepDamage(&unit, interceptor, base->getPlot(), plot, stats.iSelfDamage,
+                node.GetUnitDamage(interceptor->GetID()), toInterceptor, toAttacker);
+            victims.push_back(std::make_pair(interceptor, toInterceptor));
+        }
+        else TacticalAIHelpers::GetUnopposedSweepVictims(&unit, plot, node, victims);
+        int dealt = 0;
+        bool kill = false;
+        double gold = 0.0;
+        for (size_t hit = 0; hit < victims.size(); ++hit)
+        {
+            const CvUnit& victim = *victims[hit].first;
+            const int damage = victims[hit].second;
+            dealt += damage;
+            if (damage <= 0 || damage < victim.GetCurrHitPoints() - node.GetUnitDamage(victim.GetID())) continue;
+            kill = true;
+            gold += KillGold(unit, victim);
+        }
         AttackOptionRow row;
         std::memset(&row, 0, sizeof(row));
         row.unit = token;
-        row.origin = origin;
+        row.origin = -1;
         row.target = tile;
-        row.damage_dealt = ClampDamage(toInterceptor);
+        row.damage_dealt = ClampDamage(dealt);
         row.damage_taken = ClampSigned(toAttacker);
-        const bool kill = toInterceptor > 0 && toInterceptor >= interceptor->GetCurrHitPoints() - interceptorDamage;
         row.kill_prob = Hundredths(kill ? 1.0 : 0.0);
         row.death_prob = Hundredths(toAttacker > 0 && stats.iSelfDamage + toAttacker >= unit.GetCurrHitPoints() ? 1.0 : 0.0);
-        // A sweep fights only the interceptor, so it pays kill gold even over a city.
-        row.gold = goldScale_ > 0.0 && kill ? static_cast<f32>(KillGold(unit, *interceptor) / goldScale_) : 0.0f;
+        // A sweep hits only units, so it pays kill gold even over a city.
+        row.gold = goldScale_ > 0.0 ? static_cast<f32>(gold / goldScale_) : 0.0f;
         row.flags = ATTACK_SWEEP;
         state->attackOptions.push_back(row);
     }
 }
 
 // Appends one row for each aircraft option's target tile and the interceptor the position expects
-// over it, the first aircraft in token order picking it: the interceptor's hit points after the
-// plan's damage, its interceptions left this turn after the plan's, its interception chance at those
-// hit points, and its interception range.
+// over it, the first aircraft in token order picking it. The row repeats the hit points, interceptions
+// left, interception chance and range of the interceptor's unit token.
 void LocalTokenAdapter::EncodeInterceptors(const CvTacticalPosition& node, TokenState* state) const
 {
     if (!MOD_VOX_TACTICAL_AIR_SEARCH) return;
@@ -1052,19 +1107,16 @@ void LocalTokenAdapter::EncodeInterceptors(const CvTacticalPosition& node, Token
             GC.getMap().plotByIndex(map_.tilePlots[option.target]), attacker, node);
         if (interceptor == 0) continue;
         const i16 token = map_.UnitOf(UnitRef{ static_cast<i8>(interceptor->getOwner()), interceptor->GetID() });
-        if (token < 0) continue;
-        const int hp = std::max(0, interceptor->GetCurrHitPoints() - node.GetUnitDamage(interceptor->GetID()));
-        const int left = interceptor->GetNumInterceptions() - interceptor->getMadeInterceptionCount() -
-            node.getInterceptionsUsed(interceptor->GetID());
-        const int chance = std::max(0, std::min(100, interceptor->getInterceptChance() * hp / std::max(1, interceptor->GetMaxHitPoints())));
+        if (token < 0 || (state->units[token].flags & UNIT_KILLED) != 0) continue;
+        const UnitRow& unit = state->units[token];
         InterceptorRow row;
         std::memset(&row, 0, sizeof(row));
         row.interceptor = token;
         row.tile = option.target;
-        row.hp = ClampDamage(hp);
-        row.interceptions_left = static_cast<u8>(std::max(0, std::min(255, left)));
-        row.chance = static_cast<u8>(chance);
-        row.range = static_cast<u8>(std::max(0, std::min(255, interceptor->GetAirInterceptRange())));
+        row.hp = ClampDamage(unit.hp);
+        row.interceptions_left = unit.interceptions_left;
+        row.chance = unit.intercept_chance;
+        row.range = unit.intercept_range;
         rows[std::make_pair(row.interceptor, row.tile)] = row;
     }
     for (std::map<std::pair<i16, i16>, InterceptorRow>::const_iterator row = rows.begin(); row != rows.end(); ++row)
@@ -1075,21 +1127,30 @@ void LocalTokenAdapter::EncodeInterceptors(const CvTacticalPosition& node, Token
 // and at each melee attack option's target tile (target counted as killed), every other owned unit
 // and every owned city at its plot, and our caravans' plunder rows at their next trade steps. Air
 // units have no rows: their native danger is interception at the plot, not the plot's source lists.
-// The rows of one entity on one plot depend on the node only through its damage, captured cities and
-// retreated defenders, so they come from the memo while all stay as the last encoding left them.
-bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std::set<i32>& capturedCities,
-    const std::vector<ReachSpan>& reachSpans, TokenState* state, std::string* reason) const
+// The rows of one entity on one plot depend on the node only through its damage, destroyed foreign
+// units, captured cities and retreated defenders, so they come from the memo while all stay as the
+// last encoding left them.
+bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std::vector<ReachSpan>& reachSpans,
+    TokenState* state, std::string* reason) const
 {
     const SUnitIDValueContainer& nodeDamage = node.GetUnitDamageDealt();
     std::vector<std::pair<int, int> > damage;
     for (SUnitIDValueContainer::const_iterator entry = nodeDamage.begin(); entry != nodeDamage.end(); ++entry)
         damage.push_back(*entry);
     std::sort(damage.begin(), damage.end());
-    if (damage != exposureDamage_ || capturedCities != exposureCaptured_ || !(node.getPlannedEnemies() == exposurePlanned_))
+    std::set<UnitRef> destroyed;
+    for (size_t token = 0; token < decision_.actor_units; ++token)
+    {
+        if (units_[token].owned) continue;
+        if (ConditionAt(node, *ActorUnit(units_[token].ref)).killed) destroyed.insert(units_[token].ref);
+    }
+    if (damage != exposureDamage_ || destroyed != exposureDestroyed_ || capturedCities_ != exposureCaptured_ ||
+        !(node.getPlannedEnemies() == exposurePlanned_))
     {
         exposureRows_.clear();
         exposureDamage_.swap(damage);
-        exposureCaptured_ = capturedCities;
+        exposureDestroyed_.swap(destroyed);
+        exposureCaptured_ = capturedCities_;
         exposurePlanned_ = node.getPlannedEnemies();
     }
     // Appends one entity's rows on one plot from the memo, computing them on a miss.
@@ -1102,8 +1163,8 @@ bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std
         if (found == exposureRows_.end())
         {
             std::vector<ExposureRow> rows;
-            if (!AppendExposure(*context_, map_, player_, entity, plot, killed, node, coverage_, capturedCities, &rows,
-                reason))
+            if (!AppendExposure(*context_, map_, player_, entity, plot, killed, node, coverage_, exposureDestroyed_,
+                capturedCities_, &rows, reason))
                 return false;
             found = exposureRows_.insert(std::make_pair(key, rows)).first;
         }
@@ -1121,9 +1182,9 @@ bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std
         std::map<i32, const CvTacticalPlot*> plots;
         if (facts.rootStats)
         {
-            const SUnitStats* stats = node.GetUnitStats(facts.ref.id);
-            if (stats == 0 || unit->GetCurrHitPoints() - stats->iSelfDamage <= 0) continue;
-            entity.selfDamage = stats->iSelfDamage;
+            const UnitCondition& now = ConditionAt(node, *unit);
+            if (now.killed) continue;
+            entity.selfDamage = now.damage;
             const ReachSpan& span = reachSpans[token];
             for (size_t row = span.first; row < span.last; ++row)
                 plots[map_.tilePlots[state->reach[row].tile]] = 0;
@@ -1148,7 +1209,7 @@ bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std
     for (const RouteFacts& route : routes_)
     {
         const CvUnit* caravan = route.own ? ActorUnit(units_[route.trader].ref) : 0;
-        if (caravan == 0 || route.Cut(capturedCities)) continue;
+        if (caravan == 0 || route.Cut(capturedCities_)) continue;
         const ExposureEntity entity = { ENTITY_UNIT, route.trader, caravan, 0, 0 };
         std::set<i16> tiles(route.tiles.begin(), route.tiles.end());
         tiles.erase(-1);
@@ -1160,8 +1221,8 @@ bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std
             if (found == exposureRows_.end())
             {
                 std::vector<ExposureRow> rows;
-                if (!AppendExposure(*context_, map_, player_, entity, plot, 0, node, coverage_, capturedCities, &rows,
-                    reason))
+                if (!AppendExposure(*context_, map_, player_, entity, plot, 0, node, coverage_, exposureDestroyed_,
+                    capturedCities_, &rows, reason))
                     return false;
                 const CvPlot& at = *GC.getMap().plotByIndex(plot);
                 std::vector<ExposureRow> plunder;
@@ -1206,7 +1267,145 @@ bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std
         else state->exposure[kept++] = row;
     }
     state->exposure.resize(kept);
+    FillAirExposure(node, state);
     return true;
+}
+
+// Lists the jammers of one enemy team that the acting team sees and the node leaves alive. A jammer always acts from its
+// own plot, because the plan never predicts a retreat for a unit with an area effect (native IsMovableDefender).
+std::vector<std::pair<const CvPlot*, int> > LocalTokenAdapter::KnownJammers(const CvTacticalPosition& node,
+    TeamTypes enemy) const
+{
+    std::vector<std::pair<const CvPlot*, int> > jammers;
+    const std::vector<PlayerTypes>& players = GET_TEAM(enemy).getPlayers();
+    for (size_t player = 0; player < players.size(); ++player)
+    {
+        const std::vector<SAreaEffectUnitInfo>& effects = GET_PLAYER(players[player]).GetAreaEffectUnits();
+        for (size_t effect = 0; effect < effects.size(); ++effect)
+        {
+            if (effects[effect].iJammingRange == 0) continue;
+            const CvUnit* jammer = GET_PLAYER(players[player]).getUnit(effects[effect].iUnitID);
+            if (jammer != 0 && VisibleUnit(*jammer, static_cast<TeamTypes>(team_)) && !ConditionAt(node, *jammer).killed)
+                jammers.push_back(std::make_pair(jammer->plot(), effects[effect].iJammingRange));
+        }
+    }
+    return jammers;
+}
+
+// Fills the anti-air columns of the exposure rows whose source is an aircraft. Interception follows native
+// CvPlot::GetBestInterceptor, over the actor's tokens on our side that are on duty at this node: the aircraft's owner
+// must be at war with the interceptor's, the interceptor's team must detect a stealth aircraft, a neutral player's
+// airspace is closed, and visible enemies jam land interceptors. The best interception value wins, then the nearer
+// unit, then the first token. Counts refill before the enemy's turn, so spent ones do not matter. The interceptors move
+// with the plan, which the exposure memo does not track, so these columns are worked out for every node.
+void LocalTokenAdapter::FillAirExposure(const CvTacticalPosition& node, TokenState* state) const
+{
+    // One of our interceptors at the node.
+    struct Interceptor
+    {
+        const CvUnit* unit;
+        const CvPlot* plot;
+        int damage;
+        int value;
+    };
+    // One aircraft at the node: its planned damage, its remaining hit points and the interceptors it can meet anywhere.
+    struct Aircraft
+    {
+        int suffered;
+        int left;
+        std::vector<Interceptor> met;
+    };
+    bool any = false;
+    for (size_t index = 0; index < state->exposure.size() && !any; ++index)
+        any = IsAirExposure(state->exposure[index]);
+    if (!any) return;
+    std::vector<Interceptor> onDuty;
+    for (size_t token = 0; token < decision_.actor_units; ++token)
+    {
+        const UnitRow& row = state->units[token];
+        const UnitRef ref = units_[token].ref;
+        if ((row.flags & UNIT_INTERCEPT_ON_DUTY) == 0 || (ref.owner != player_ && friends_.count(ref.owner) == 0)) continue;
+        const CvUnit* unit = ActorUnit(ref);
+        const int damage = ConditionAt(node, *unit).damage;
+        const Interceptor entry = { unit, GC.getMap().plotByIndex(map_.tilePlots[row.tile]), damage,
+            unit->GetAirInterceptionValue(damage) };
+        onDuty.push_back(entry);
+    }
+    // The positions of onDuty that the jammers of one enemy team silence.
+    std::map<TeamTypes, std::vector<bool> > silenced;
+    // Each aircraft, and its interception chance and damage over each tile.
+    std::map<i16, Aircraft> facing;
+    std::map<std::pair<i16, i16>, std::pair<u16, u16> > interceptions;
+    for (size_t index = 0; index < state->exposure.size(); ++index)
+    {
+        ExposureRow& row = state->exposure[index];
+        if (!IsAirExposure(row)) continue;
+        // Rows are packed, so the map keys need aligned copies.
+        const i16 source = row.source;
+        const i16 tile = row.tile;
+        const CvUnit& aircraft = *ActorUnit(map_.units[source]);
+        const CvPlot& plot = *GC.getMap().plotByIndex(map_.tilePlots[tile]);
+        if (facing.count(source) == 0)
+        {
+            Aircraft& entered = facing[source];
+            entered.suffered = ConditionAt(node, aircraft).damage;
+            entered.left = std::max(0, aircraft.GetCurrHitPoints() - entered.suffered);
+            const TeamTypes team = aircraft.getTeam();
+            if (silenced.count(team) == 0)
+            {
+                const std::vector<std::pair<const CvPlot*, int> > jammers = KnownJammers(node, team);
+                std::vector<bool>& quiet = silenced[team];
+                quiet.resize(onDuty.size(), false);
+                for (size_t entry = 0; entry < onDuty.size(); ++entry)
+                    for (size_t jammer = 0; jammer < jammers.size() && onDuty[entry].unit->getDomainType() == DOMAIN_LAND; ++jammer)
+                        if (plotDistance(*onDuty[entry].plot, *jammers[jammer].first) <= jammers[jammer].second) quiet[entry] = true;
+            }
+            const std::vector<PlayerTypes>& enemies = GET_PLAYER(aircraft.getOwner()).GetPlayersAtWarWith();
+            for (size_t entry = 0; entry < onDuty.size(); ++entry)
+            {
+                const CvUnit& unit = *onDuty[entry].unit;
+                if (std::find(enemies.begin(), enemies.end(), unit.getOwner()) == enemies.end() ||
+                    silenced[team][entry] || !DetectsAircraft(unit.getTeam(), aircraft)) continue;
+                entered.met.push_back(onDuty[entry]);
+            }
+        }
+        const Aircraft& flight = facing[source];
+        const std::pair<i16, i16> key(source, tile);
+        if (interceptions.count(key) == 0)
+        {
+            std::pair<u16, u16>& result = interceptions[key];
+            const std::vector<Interceptor>& met = flight.met;
+            const Interceptor* best = 0;
+            int bestDistance = 0;
+            for (size_t entry = 0; entry < met.size(); ++entry)
+            {
+                const int distance = plotDistance(plot, *met[entry].plot);
+                if (distance > met[entry].unit->GetAirInterceptRange() ||
+                    !OpenAirspace(plot, met[entry].unit->getOwner(), static_cast<TeamTypes>(team_))) continue;
+                if (best != 0 && (met[entry].value < best->value ||
+                    (met[entry].value == best->value && distance >= bestDistance))) continue;
+                best = &met[entry];
+                bestDistance = distance;
+            }
+            if (best != 0)
+            {
+                const int chance = InterceptionChance(*best->unit, best->unit->GetCurrHitPoints() - best->damage) *
+                    (100 - std::max(0, std::min(100, aircraft.evasionProbability())));
+                const int damage = std::min(flight.left,
+                    best->unit->GetInterceptionDamage(&aircraft, false, &plot, best->damage, flight.suffered));
+                // An interception that does no damage lets the strike continue.
+                if (chance > 0 && damage > 0) result = std::make_pair(static_cast<u16>(chance), ClampDamage(damage));
+            }
+        }
+        row.our_intercept_prob = interceptions[key].first;
+        row.our_intercept_damage = interceptions[key].second;
+        // A bomber over a city fights the city, whoever stands in it. A missile fights a unit.
+        const CvCity* city = aircraft.AI_getUnitAIType() == UNITAI_MISSILE_AIR ? 0 : plot.getPlotCity();
+        const CvUnit* struck = row.entity_kind == ENTITY_UNIT ? ActorUnit(map_.units[row.entity]) : 0;
+        const int defense = city != 0 ? city->GetAirStrikeDefenseDamage(&aircraft, false)
+            : struck != 0 ? struck->GetAirStrikeDefenseDamage(&aircraft, false) : 0;
+        row.our_air_defense_damage = ClampDamage(std::min(flight.left, defense));
+    }
 }
 
 } // namespace localTokens

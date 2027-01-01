@@ -8,6 +8,8 @@
 #include "actor_host.h"
 #endif
 
+#include <algorithm>
+
 namespace localTokens {
 
 // Observation can name foreign units, unlike the walk's command operands.
@@ -33,6 +35,24 @@ inline bool VisibleUnit(const CvUnit& unit, TeamTypes team)
 {
     return unit.plot() && !unit.isDelayedDeath() && unit.plot()->isVisible(team, false) &&
         !unit.isInvisible(team, false, false);
+}
+
+// Answers whether a unit has any ability to intercept aircraft, whatever its activity, plot and spent interceptions.
+inline bool HasInterception(const CvUnit& unit)
+{
+    return unit.GetAirInterceptRange() > 0 && unit.GetNumInterceptions() > 0 && unit.getInterceptChance() > 0;
+}
+
+// Returns a unit's interception chance in percent at the given hit points, before the attacker's evasion.
+inline int InterceptionChance(const CvUnit& unit, int hitPoints)
+{
+    return std::max(0, std::min(100, unit.getInterceptChance() * hitPoints / std::max(1, unit.GetMaxHitPoints())));
+}
+
+// Returns the interceptions a unit can still make this turn after those the plan has used up.
+inline int InterceptionsLeft(const CvUnit& unit, int used)
+{
+    return std::max(0, unit.GetNumInterceptions() - unit.getMadeInterceptionCount() - used);
 }
 
 // Read the old owner's plunder modifier before a speculative capture.
