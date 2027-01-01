@@ -576,7 +576,8 @@ FDataStream& operator<<(FDataStream&, const CvTacticalAI&);
 enum CLOSED_ENUM eUnitMoveEvalMode { EM_INITIAL, EM_INTERMEDIATE, EM_FINAL };
 // MS_AIR is an aircraft or missile that acts from its base without occupying a plot (VOX_TACTICAL_AIR_SEARCH)
 enum CLOSED_ENUM eUnitMovementStrategy { MS_NONE,MS_FIRSTLINE,MS_SECONDLINE,MS_THIRDLINE,MS_SUPPORT,MS_EMBARKED,MS_AIR }; //we should probably differentiate between regular ranged and siege ranged ...
-// A_AIRSWEEP is an air sweep against the best interceptor covering a target plot (VOX_TACTICAL_AIR_SEARCH)
+// A_AIRSWEEP is an air sweep against the best interceptor covering a target plot, or against the aircraft and anti-air units
+// around it when none does (VOX_TACTICAL_AIR_SEARCH)
 enum CLOSED_ENUM eUnitAssignmentType { A_INITIAL, A_MOVE, A_MELEEATTACK, A_MELEEKILL, A_RANGEATTACK, A_RANGEKILL, A_FINISH,
 							A_BLOCKED, A_PILLAGE, A_CAPTURE, A_MOVE_FORCED, A_RESTART, A_MELEEKILL_NO_ADVANCE, A_MOVE_SWAP,
 							A_MOVE_SWAP_REVERSE, A_MOVE_DOUBLE, A_USE_POWER, A_FINISH_TEMP, A_HEAL, A_WAIT, A_AIRSWEEP };
@@ -2082,7 +2083,8 @@ public:
 	// removes a fired missile, a predicted-dead aircraft, or the cargo of a predicted-dead ship from the available units
 	void removeSpentAircraft(int iUnitID);
 	// spends an interception of the interceptor an air sweep or air strike faces; does nothing for any other row
-	void applyAirInterception(const STacticalAssignment& row);
+	// and returns whether there was one
+	bool applyAirInterception(const STacticalAssignment& row);
 	// moves the aircraft carried by a ship that was assigned to a new plot
 	void moveCargoWithCarrier(int iCarrierID, int iToPlotIndex);
 	// marks the visible enemy aircraft based on a captured city or carried by a killed ship as having lost their base

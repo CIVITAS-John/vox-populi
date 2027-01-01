@@ -48,6 +48,9 @@ bool IsCombatUnit(const SUnitStats& unit);
 // Vox Deorum: a caller that already has the attack's neighborhood record may pass it, otherwise it is built here
 bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, const CvTacticalPlot* assumedPlot, const CvTacticalPosition& assumedPosition, CAttackCache& cache, STacticalAssignment* result, int iSelfDamage,
 	const SCombatNeighborhood* pPrebuiltNeighborhood = NULL);
+// the known living units the plan leaves on a plot. The certain list omits those an uncertain strike may have killed.
+void GetKnownUnitsAt(const CvCombatPlacement& placement, const CvPlot* pPlot, const CvTacticalPosition& position,
+	const SUnitIDValueContainer& hits, TeamTypes eOurTeam, vector<SPlacedUnit>& known, vector<SPlacedUnit>* pCertainUnits = NULL);
 // the plot score of the unit's latest assignment in the position, or 0
 int GetPrevPlotScore(int iUnitID, const CvBasePosition& position);
 

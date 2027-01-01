@@ -4124,7 +4124,14 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::AttackAirSweep(CvUnit& kAttacker, CvPl
 	{
 		bool bFallbackAttack = false;
 		if (MOD_BALANCE_AIR_UNIT_CHANGES)
+		{
+			// Vox Deorum: record the damage and gold of a sweep without an interceptor like ResolveCombat does for a fight.
+			// The sweep has no single defender, so only the attacker and the plot are named.
+			VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_COMBAT);
+			VoxRlDamageScope captureFight(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_DAMAGE_FIGHT, kAttacker.getOwner(), NO_PLAYER);
+			captureFight.NoteGroundSweep(kAttacker, targetPlot);
 			bFallbackAttack = kAttacker.attemptGroundAttacks(targetPlot);
+		}
 
 		if (bFallbackAttack)
 		{

@@ -131,6 +131,8 @@ public:
     void NoteCombat(const CvCombatInfo& info);
     // Keeps a paradrop interception's units and drop plot, with the paratrooper as attacker.
     void NoteParadrop(const CvUnit& paratrooper, const CvUnit& interceptor, const CvPlot& target);
+    // Keeps the fighter and target plot of an air sweep that met no interceptor. It has no single defender.
+    void NoteGroundSweep(const CvUnit& attacker, const CvPlot& target);
     // Writes one row per changed subject for every admitted major, then the combat row, and restores
     // the enclosing scope.
     ~VoxRlDamageScope();

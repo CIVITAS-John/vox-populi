@@ -914,6 +914,13 @@ void VoxRlDamageScope::NoteParadrop(const CvUnit& paratrooper, const CvUnit& int
     openDamageScopes.back().parties = ReadParties("paradrop", &target, &paratrooper, NULL, &interceptor, NULL);
 }
 
+// Keeps the fighter of an air sweep that met no interceptor. A city on the target plot is not its defender.
+void VoxRlDamageScope::NoteGroundSweep(const CvUnit& attacker, const CvPlot& target)
+{
+    if (!m_open) return;
+    openDamageScopes.back().parties = ReadParties("combat", &target, &attacker, NULL, NULL, NULL);
+}
+
 // Reads each subject's final damage and queues one row per subject for every admitted major.
 // A unit that is gone or dying counts as removed, and so does a city whose plot no longer holds
 // a city of its owner. Every row of the scope shares one occurrence. In a nuke, each row the

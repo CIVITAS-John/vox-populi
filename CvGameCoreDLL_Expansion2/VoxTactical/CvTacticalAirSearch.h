@@ -53,6 +53,18 @@ namespace TacticalAIHelpers
 	// can sweep, the covered plot nearest the target, the lower plot index breaking ties. Pairs are (plot, interceptor),
 	// ordered by interceptor ID.
 	vector<pair<int, const CvUnit*> > GetAirSweepPlots(const CvUnit* pUnit, const CvPlot* pBasePlot, const CvTacticalPosition& position);
+	// the enemy plots no interceptor is expected over, where the aircraft's sweep would damage a unit we know of. Of the plots
+	// with the same victims it keeps the one nearest the target, then the lowest index. Ordered by the victims' IDs.
+	vector<int> GetUnopposedSweepPlots(const CvUnit* pUnit, const CvPlot* pBasePlot, const CvTacticalPosition& position);
+	// both lists in one pass: what GetAirSweepPlots and GetUnopposedSweepPlots return
+	void GetAirSweepPlotLists(const CvUnit* pUnit, const CvPlot* pBasePlot, const CvTacticalPosition& position,
+		vector<pair<int, const CvUnit*> >& opposed, vector<int>& unopposed);
+	// the known units around the target that a sweep without an interceptor would damage in the position, each with the HP it
+	// would lose
+	void GetUnopposedSweepVictims(const CvUnit* pUnit, const CvPlot* pTargetPlot, const CvTacticalPosition& position,
+		vector<pair<const CvUnit*, int> >& victims);
+	// true if a unit we can see around the target right now would lose HP to a sweep without an interceptor
+	bool HasVisibleGroundSweepTarget(const CvUnit* pUnit, const CvPlot* pTargetPlot);
 	// the chance in 1/10000 that an air strike lands past the interceptors the position has left. It also caps and
 	// weights the attacker's losses; the damage the strike deals is left for the caller to cap and weight.
 	// Given the city or unit that shoots back, iAttackerDamage comes in as its lowest roll. The losses then use its average

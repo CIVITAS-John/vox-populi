@@ -2431,6 +2431,8 @@ public:
 	bool canAirSweepAt(int iX, int iY, const CvPlot* pSourcePlot) const;
 	bool airSweep(int iX, int iY);
 
+	// Whether our air sweep damages this unit on this plot when no interceptor meets it
+	bool IsGroundSweepTarget(const CvUnit& target, const CvPlot& plot) const;
 	bool attemptGroundAttacks(const CvPlot& pPlot);
 
 	bool isAlwaysHostile(const CvPlot& pPlot) const;
