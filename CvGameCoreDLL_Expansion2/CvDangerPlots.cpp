@@ -93,8 +93,13 @@ bool CvDangerPlots::UpdateDangerSingleUnit(const CvUnit* pLoopUnit, bool bIgnore
 	CollectDangerTiles(pLoopUnit, pLoopUnit->plot(), plotsToIgnoreForZOC, attack, capture);
 	for (size_t i = 0; i < attack.size(); ++i)
 		AssignUnitDangerValue(pLoopUnit, GC.getMap().plotByIndexUnchecked(attack[i]));
+	DangerUnitVector::value_type element(pLoopUnit->getOwner(), pLoopUnit->GetID());
 	for (size_t i = 0; i < capture.size(); ++i)
-		m_DangerPlots[capture[i]].m_apCaptureUnits.push_back(make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID()));
+	{
+		DangerUnitVector& v = m_DangerPlots[capture[i]].m_apCaptureUnits;
+		if (std::find(v.begin(),v.end(),element) == v.end())
+			v.push_back(element);
+	}
 	return true;
 }
 
@@ -313,7 +318,6 @@ void CvDangerPlots::UpdateDangerInternal(const PlotIndexContainer& plotsToIgnore
 		m_DangerPlots[i].reset();
 
 	//it's fair to call this function with both turnChange and warChange false! this would be the reload case
-	//with a saved state, use the saved units and not the ones that are visible by now
 	bool bRestore = !bTurnChange && !bWarChange && m_iStateFromSave != -1;
 	m_bVanishedUnitsPlaced = bTurnChange || (bRestore && (m_iStateFromSave & SAVED_VANISHED_UNITS) != 0);
 	UnitSet knownUnitsPrevUpdate = m_knownUnits;
@@ -348,12 +352,15 @@ void CvDangerPlots::UpdateDangerInternal(const PlotIndexContainer& plotsToIgnore
 		int iLoop = 0;
 		for (CvUnit* pLoopUnit = loopPlayer.firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = loopPlayer.nextUnit(&iLoop))
 		{
-			if (bRestore && m_knownUnits.find(std::make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID())) == m_knownUnits.end())
+			//with a saved state, use the saved units and those we guess at, not the ones that are visible by now
+			bool bSaved = bRestore && m_knownUnits.find(std::make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID())) != m_knownUnits.end();
+			if (bRestore && !bSaved && pLoopUnit->plot() && pLoopUnit->plot()->isVisible(thisTeam))
 				continue;
 
-			if (UpdateDangerSingleUnit(pLoopUnit, bRestore, plotsToIgnoreForZOC))
+			if (UpdateDangerSingleUnit(pLoopUnit, bSaved, plotsToIgnoreForZOC))
 			{
-				if (bTurnChange || bWarChange)
+				//a unit we only guess at is not known, so that we can't follow it when it leaves
+				if ((bTurnChange || bWarChange) && pLoopUnit->plot()->isVisible(thisTeam))
 					m_knownUnits.insert(std::make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID()));
 				AddFogDanger(pLoopUnit->plot(), eLoopTeam, 2, false);
 			}
@@ -399,7 +406,8 @@ void CvDangerPlots::UpdateDangerInternal(const PlotIndexContainer& plotsToIgnore
 				CvUnit* pVanishedUnit = GET_PLAYER(it->first).getUnit(it->second);
 
 				//do not add it to the known units though, so next turn we will have forgotten about it
-				if (pVanishedUnit)
+				//skip a unit that was already counted in a city or camp
+				if (pVanishedUnit && ShouldIgnoreUnit(pVanishedUnit, false))
 				{
 					if (UpdateDangerSingleUnit(pVanishedUnit, true, plotsToIgnoreForZOC))
 						m_vanishedUnits.insert(*it);
@@ -744,11 +752,12 @@ bool CvDangerPlots::ShouldIgnoreUnit(const CvUnit* pUnit, bool bIgnoreVisibility
 	if (pUnit->isInvisible(GET_PLAYER(m_ePlayer).getTeam(), false))
 		return true;
 
-	//invisible but revealed camp/city. count the unit there anyways (for AI), humans would guess so
-	if (!GET_PLAYER(m_ePlayer).isHuman(ISHUMAN_AI_UNITS))
+	//a land unit in a revealed city or camp that we can't see. count it anyway (for AI), humans would guess so
+	if (pUnit->getDomainType() == DOMAIN_LAND && !GET_PLAYER(m_ePlayer).isHuman(ISHUMAN_AI_UNITS))
 	{
-		bIgnoreVisibility |= pUnit->plot()->isCity();
-		bIgnoreVisibility |= pUnit->plot()->getRevealedImprovementType(GET_PLAYER(m_ePlayer).getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT);
+		TeamTypes eTeam = GET_PLAYER(m_ePlayer).getTeam();
+		bIgnoreVisibility |= pUnit->plot()->isCity() && pUnit->plot()->isRevealed(eTeam);
+		bIgnoreVisibility |= pUnit->plot()->getRevealedImprovementType(eTeam) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT);
 	}
 
 	if(!pUnit->plot()->isVisible(GET_PLAYER(m_ePlayer).getTeam()) && !bIgnoreVisibility)
