@@ -11878,10 +11878,8 @@ PlotVisibilityChangeResult CvPlot::changeVisibilityCount(TeamTypes eTeam, int iC
 					PlayerTypes ePlayer = (PlayerTypes)aePlayers[iI];
 					if (ePlayer != NO_PLAYER)
 					{
-						//if the attacker was not known before, it's new
-						//if we could not see the plot before, it's sure to be new
-						//need both conditions because AI sometimes infers the presence of units in invisible plots
-						//so they are already known attackers!
+						//a guessed attacker becomes known on sight
+						//a newly visible plot can also reveal an attacker we already know
 						if (GET_PLAYER(ePlayer).AddKnownAttacker(loopUnit) || !bOldMaxVisibility)
 							//todo: create a new tactical target as well? but might be too late
 							//anyway might want to interrupt move mission ... depends on pathing flags
