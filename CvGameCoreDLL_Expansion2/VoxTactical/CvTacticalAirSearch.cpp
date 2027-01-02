@@ -1823,10 +1823,6 @@ void ScorePlotForAirStrike(const SUnitStats& unit, const CvTacticalPlot* assumed
 {
 	result.init(unit.iPlotIndex, enemyPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_RANGEATTACK, GetPrevPlotScore(unit.iUnitID, assumedPosition));
 
-	// missiles need a unit to hit, a city without a garrison is not a target
-	if (unit.pUnit->AI_getUnitAIType() == UNITAI_MISSILE_AIR && !enemyPlot->getEnemyUnit())
-		return;
-
 	ScoreAttackDamage(enemyPlot, unit.pUnit, assumedUnitPlot, assumedPosition, gTactPosStorage.getAttackCache(), &result, unit.iSelfDamage);
 	if (!result.IsAcceptable())
 		return;
