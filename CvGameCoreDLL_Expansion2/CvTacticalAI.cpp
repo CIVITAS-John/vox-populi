@@ -2437,6 +2437,10 @@ CvUnit* SwitchEscort(CvUnit* pCivilian, CvPlot* pNewEscortPlot, CvUnit* pEscort,
 {
 	CvUnit* pPlotDefender = pNewEscortPlot->getBestDefender(pCivilian->getOwner());
 
+	//Don't take a garrison its city needs, unless the city falls anyway
+	if (TacticalAIHelpers::IsHeldGarrison(pPlotDefender) && !TacticalAIHelpers::IsCityFallingWithGarrison(pPlotDefender))
+		return NULL;
+
 	//Maybe we just make this guy our new escort, eh?
 	if(pPlotDefender && pPlotDefender->getArmyID() == -1 && pPlotDefender->getDomainType() == pCivilian->getDomainType() && pPlotDefender->AI_getUnitAIType() != UNITAI_CITY_BOMBARD)
 	{
@@ -2728,9 +2732,10 @@ void CvTacticalAI::PlotArmyMovesEscort(CvArmyAI* pThisArmy)
 					}
 					else
 					{
-						//maybe we can find ourselves an escort!
+						//maybe we can find ourselves an escort! But leave a garrison its city needs, unless the city falls anyway
 						CvUnit* pDefender = pTurnTarget->getBestDefender(m_pPlayer->GetID());
-						if (pDefender && pDefender->getArmyID() == -1 && pDefender->getDomainType() == pCivilian->getDomainType())
+						if (pDefender && pDefender->getArmyID() == -1 && pDefender->getDomainType() == pCivilian->getDomainType() &&
+							(!TacticalAIHelpers::IsHeldGarrison(pDefender) || TacticalAIHelpers::IsCityFallingWithGarrison(pDefender)))
 						{
 							pThisArmy->AddUnit(pDefender->GetID(), 1, pThisArmy->GetSlotInfo(1).m_requiredSlot);
 							if (GC.getLogging() && GC.getAILogging())
