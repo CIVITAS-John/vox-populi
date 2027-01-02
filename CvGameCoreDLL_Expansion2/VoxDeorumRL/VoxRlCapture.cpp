@@ -381,6 +381,8 @@ struct VoxRlCapture::Segment
 	// Pending frames collected before a compatible CAMPAIGN permits
 	// publication. Bounded by the pending byte budget.
 	std::vector<VoxRlFrameEntry> frameTable;
+	// The fights of the last collected REQUEST, which its frame entry takes.
+	std::string requestCombats;
 	std::vector<unsigned char> pendingBytes;
 	// The checkpoint WORLD stays in its completed owned storage until the
 	// campaign seam permits publication, so unpublished observers leave no
@@ -955,6 +957,7 @@ VoxRlCapture::VoxRlCapture()
 	m_gameUuidKnown(false),
 	m_staticGeneration(0),
 	m_staticGenerationWritten(false),
+	m_attachmentGeneration(0),
 	m_topologyInvalidated(false),
 	m_worldReplacementPending(false),
 	m_turnsWithPendingWorldReplacement(0),
@@ -1175,6 +1178,7 @@ void VoxRlCapture::OnGameStartOrLoad()
 	std::memset(m_gameUuidText, 0, sizeof(m_gameUuidText));
 	m_staticGeneration = 0;
 	m_staticGenerationWritten = false;
+	m_attachmentGeneration = 0;
 	m_playerMaps->staticMaps.clear();
 	m_playerMaps->currentMaps.clear();
 	m_campaignTurnPlayer = 0xFFFFFFFF;
@@ -1928,6 +1932,7 @@ bool VoxRlCapture::BuildAndWriteStatic()
 	m_staticRelPath = "baselines/static/" + std::string(fileName);
 	m_staticFramedLength = length;
 	m_staticGenerationWritten = true;
+	if (m_attachmentGeneration == 0) m_attachmentGeneration = m_staticGeneration;
 	m_topologyInvalidated = false;
 	return true;
 }
@@ -2568,6 +2573,7 @@ void VoxRlCapture::PublishPendingFrames(bool allowWithoutDecision)
 	AppendInt(line, segment.turn);
 	line += ",\"worldGeneration\":" + NumberText(segment.worldGeneration);
 	line += ",\"staticGeneration\":" + NumberText(segment.staticGeneration);
+	line += ",\"attachmentGeneration\":" + NumberText(m_attachmentGeneration);
 	line += ",\"campaignGeneration\":" + NumberText(segment.campaignGeneration);
 	line += ",\"dependencies\":{";
 	line += "\"static\":{\"path\":\"" + segment.staticRelPath + "\",\"blockKind\":1,\"generation\":" +
@@ -2640,6 +2646,10 @@ void VoxRlCapture::CommitBatch(bool closureOnly, const char* closureReason)
 		else
 		{
 			batch += NumberText(frame.decisionId) + ",\"attemptIndex\":" + NumberText(static_cast<unsigned int>(frame.attemptIndex));
+		}
+		if (frame.blockKind == VOX_RL_BLOCK_REQUEST)
+		{
+			batch += ",\"combats\":" + frame.combats;
 		}
 		batch += "}\n";
 	}
@@ -2753,6 +2763,7 @@ bool VoxRlCapture::EnqueueFrame(const void* bytes, unsigned int length, int bloc
 		entry.requestSequence = requestSequence;
 		entry.decisionId = decisionId;
 		entry.attemptIndex = attemptIndex;
+		if (blockKind == VOX_RL_BLOCK_REQUEST) entry.combats = segment.requestCombats;
 		bool written = false;
 		{
 			ScopedTiming timing(m_config.timings, segment.timings.streamWriteNs);
@@ -2789,6 +2800,7 @@ bool VoxRlCapture::EnqueueFrame(const void* bytes, unsigned int length, int bloc
 	entry.requestSequence = requestSequence;
 	entry.decisionId = decisionId;
 	entry.attemptIndex = attemptIndex;
+	if (blockKind == VOX_RL_BLOCK_REQUEST) entry.combats = segment.requestCombats;
 	const unsigned char* cursor = static_cast<const unsigned char*>(bytes);
 	{
 		ScopedTiming timing(m_config.timings, segment.timings.pendingBufferNs);
@@ -3612,7 +3624,7 @@ bool VoxRlCapture::CollectDelta(VoxRlRequestData& data)
 	data.requestDangerEvents = segment.pendingDangerEvents;
 	// Military events may have occurred outside the observer's segment.
 	// Collection stages a prefix that is consumed only after enqueue succeeds.
-	if (!VoxRlCollectMilitaryEvents(segment.player, data)) valid = false;
+	if (!VoxRlCollectMilitaryEvents(segment.player, data, m_attachmentGeneration, &segment.requestCombats)) valid = false;
 	if (m_config.timings)
 	{
 		segment.timings.deltaCollectCount += 1;

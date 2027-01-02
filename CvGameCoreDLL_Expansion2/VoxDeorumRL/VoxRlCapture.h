@@ -231,6 +231,8 @@ struct VoxRlFrameEntry
 	unsigned int requestSequence;
 	unsigned int decisionId;
 	int attemptIndex;
+	// A REQUEST's fights as a JSON array, published on its frame line.
+	std::string combats;
 	VoxRlFrameEntry() : offset(0), length(0), blockKind(0), requestSequence(0), decisionId(0), attemptIndex(-1) {}
 };
 
@@ -531,6 +533,8 @@ private:
 	char m_gameUuidText[40];
 	unsigned int m_staticGeneration;
 	bool m_staticGenerationWritten;
+	// The first STATIC generation written since the last game load, which identifies its fights.
+	unsigned int m_attachmentGeneration;
 	std::string m_staticRelPath;
 	unsigned int m_staticFramedLength;
 	bool m_topologyInvalidated;

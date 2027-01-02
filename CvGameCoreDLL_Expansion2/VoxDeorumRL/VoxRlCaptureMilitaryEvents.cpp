@@ -85,7 +85,7 @@ namespace
         int id;
         RequestDamageRecord row;
     };
-    // One open damage scope: its cause, its two sides, its combat row's facts, and the subjects it
+    // One open damage scope: its cause, its two sides, its fight's facts, and the subjects it
     // changed, in first-change order.
     struct OpenDamageScope
     {
@@ -108,10 +108,19 @@ namespace
         int receiver;
         RequestDamageRecord row;
     };
+    // One finished fight and the admitted major whose segment carries it. fields is the fight's
+    // JSON after its identity, which takes the attachment's generation at collection.
+    struct CombatEntry
+    {
+        int receiver;
+        unsigned int sequence;
+        std::string fields;
+    };
     std::map<UnitKey, UnitKey> lineage;
     std::vector<MilitaryEvent> events;
     std::vector<OpenDamageScope> openDamageScopes;
     std::vector<DamageRow> damageRows;
+    std::vector<CombatEntry> combatEntries;
     std::vector<RequestBarbarianCampCreationRecord> campCreations;
     std::map<int, unsigned int> campIds;
     std::vector<RequestMilitaryGoldTransactionRecord> goldTransactions;
@@ -124,11 +133,14 @@ namespace
     size_t collectedGold = 0;
     size_t collectedEconomics = 0;
     size_t collectedDamage = 0;
+    size_t collectedCombats = 0;
     int eventActor = -1;
     int eventPhase = 0;
     int eventTurn = -1;
     ActorTurnSchedule actorTurnSchedules[MAX_PLAYERS];
     unsigned int nextTransfer = 1;
+    // Numbers the attachment's fights, so identical ones stay apart.
+    unsigned int nextCombat = 1;
     unsigned int nextCreatedCamp = 0x80000001u;
     unsigned int goldDepth = 0;
     int goldCause = 0;
@@ -307,17 +319,23 @@ namespace
         return true;
     }
 
+    // Reports whether a major's segments carry damage and fights. A human major never runs
+    // UpdateOperations, so its segment never commits and would only accumulate copies.
+    bool CarriesFights(int player)
+    {
+        return VoxRlCapture::GetInstance().AdmitsMilitaryEvents(static_cast<PlayerTypes>(player)) &&
+            !GET_PLAYER(static_cast<PlayerTypes>(player)).isHuman(ISHUMAN_AI_UNITS);
+    }
+
     // Queues one finished damage row for every admitted major, as the grade of any of them can
-    // count it whoever took part. A human major never runs UpdateOperations, so its segment never
-    // commits and would only accumulate copies.
+    // count it whoever took part.
     void QueueDamageRow(const RequestDamageRecord& row)
     {
         DamageRow queued;
         queued.row = row;
         for (int player = 0; player < MAX_MAJOR_CIVS; ++player)
         {
-            if (!VoxRlCapture::GetInstance().AdmitsMilitaryEvents(static_cast<PlayerTypes>(player)) ||
-                GET_PLAYER(static_cast<PlayerTypes>(player)).isHuman(ISHUMAN_AI_UNITS)) continue;
+            if (!CarriesFights(player)) continue;
             queued.receiver = player;
             damageRows.push_back(queued);
         }
@@ -338,15 +356,17 @@ namespace
     // Names a unit by its lineage, a city by its plot, or nobody.
     VoxRlCombatant ReadCombatant(const CvUnit* unit, const CvCity* city)
     {
-        VoxRlCombatant side = { "none", -1, -1, -1 };
+        VoxRlCombatant side = { "none", -1, -1, -1, -1 };
         if (unit != NULL)
         {
             side.kind = "unit";
+            side.owner = unit->getOwner();
             VoxRlGetUnitLineage(*unit, side.lineageOwner, side.lineageUnitId);
         }
         else if (city != NULL && city->plot() != NULL)
         {
             side.kind = "city";
+            side.owner = city->getOwner();
             side.cityPlot = city->plot()->GetPlotIndex();
         }
         return side;
@@ -358,56 +378,64 @@ namespace
     {
         VoxRlCombatParties parties;
         parties.source = source;
+        parties.mission = NULL;
         parties.target = target != NULL ? target->GetPlotIndex() : -1;
         parties.attacker = ReadCombatant(attacker, attackerCity);
         parties.defender = ReadCombatant(defender, defenderCity);
+        parties.interceptor = ReadCombatant(NULL, NULL);
+        parties.interceptionDamage = 0;
         return parties;
     }
 
-    // Appends one CSV column, blank for a value that does not apply.
-    void WriteColumn(std::ostringstream& line, int value)
+    // Writes one side of a fight: a unit by its owner and lineage, a city by its owner and plot.
+    void WriteSide(std::ostringstream& out, const char* name, const VoxRlCombatant& side)
     {
-        line << ',';
-        if (value >= 0) line << value;
+        out << ",\"" << name << "\":{\"kind\":\"" << side.kind << '"';
+        if (side.owner >= 0) out << ",\"owner\":" << side.owner;
+        if (side.lineageUnitId >= 0)
+            out << ",\"lineage\":[" << side.lineageOwner << ',' << side.lineageUnitId << ']';
+        if (side.cityPlot >= 0) out << ",\"plot\":" << side.cityPlot;
+        out << '}';
     }
 
-    // Writes one TacticalCombats.csv row under the occurrence its damage rows share. A fight that
-    // hurt nobody has no damage row and passes no order.
-    void LogCombat(const VoxRlCombatParties& parties, int cause, const unsigned int* order)
+    // Queues one fight for every major that carries damage, under the occurrence its damage rows
+    // share. A fight that hurt nobody has no damage row and passes no order.
+    void QueueCombat(const VoxRlCombatParties& parties, int cause, const unsigned int* order)
     {
-        FILogFile* log = LOGFILEMGR.GetLog("TacticalCombats.csv", FILogFile::kDontTimeStamp);
-        if (log == NULL) return;
-        static bool headerWritten = false;
-        if (!headerWritten)
-        {
-            log->Msg("%s", "turn,actor,phase,order,command,engagement,attempt,cause,source,target,"
-                "attackerKind,attackerLineageOwner,attackerLineageUnitId,attackerCityPlot,"
-                "defenderKind,defenderLineageOwner,defenderLineageUnitId,defenderCityPlot");
-            headerWritten = true;
-        }
-        std::ostringstream line;
-        line.imbue(std::locale::classic());
-        line << GC.getGame().getGameTurn() << ',' << eventActor << ',' << eventPhase << ',';
-        if (order != NULL) line << *order;
+        std::ostringstream fields;
+        fields.imbue(std::locale::classic());
+        fields << ",\"turn\":" << GC.getGame().getGameTurn() << ",\"actor\":" << eventActor
+            << ",\"phase\":" << eventPhase;
+        if (order != NULL) fields << ",\"order\":" << *order;
+        fields << ",\"cause\":\"" << (cause == VOX_RL_DAMAGE_NUKE ? "nuke" : "fight")
+            << "\",\"source\":\"" << parties.source << '"';
+        if (parties.mission != NULL) fields << ",\"mission\":\"" << parties.mission << '"';
+        fields << ",\"target\":" << parties.target;
         // A standalone plan keeps the prediction's command of -1.
         if (combatPlan.engagement != 0)
-            line << ',' << combatPlan.command << ',' << combatPlan.engagement << ',' << combatPlan.attempt;
-        else line << ",,,";
-        line << ',' << (cause == VOX_RL_DAMAGE_NUKE ? "nuke" : "fight") << ',' << parties.source;
-        WriteColumn(line, parties.target);
-        const VoxRlCombatant* sides[] = { &parties.attacker, &parties.defender };
-        for (int side = 0; side < 2; ++side)
+            fields << ",\"plan\":{\"command\":" << combatPlan.command << ",\"engagement\":" << combatPlan.engagement
+                << ",\"attempt\":" << combatPlan.attempt << '}';
+        WriteSide(fields, "attacker", parties.attacker);
+        WriteSide(fields, "defender", parties.defender);
+        // A named interceptor with no damage may not have hit.
+        const VoxRlCombatant& interceptor = parties.interceptor;
+        if (interceptor.lineageUnitId >= 0)
+            fields << ",\"interceptor\":{\"owner\":" << interceptor.owner << ",\"lineage\":["
+                << interceptor.lineageOwner << ',' << interceptor.lineageUnitId
+                << "],\"damage\":" << parties.interceptionDamage << '}';
+        CombatEntry entry;
+        entry.sequence = nextCombat++;
+        entry.fields = fields.str();
+        for (int player = 0; player < MAX_MAJOR_CIVS; ++player)
         {
-            line << ',' << sides[side]->kind;
-            WriteColumn(line, sides[side]->lineageOwner);
-            WriteColumn(line, sides[side]->lineageUnitId);
-            WriteColumn(line, sides[side]->cityPlot);
+            if (!CarriesFights(player)) continue;
+            entry.receiver = player;
+            combatEntries.push_back(entry);
         }
-        log->Msg("%s", line.str().c_str());
     }
 }
 
-// Sets the plan whose numbers the following combat rows carry.
+// Sets the plan whose numbers the following fights carry.
 VoxRlCombatPlanScope::VoxRlCombatPlanScope(int command, int engagement, int attempt)
 {
     combatPlan.command = command;
@@ -425,14 +453,15 @@ VoxRlCombatPlanScope::~VoxRlCombatPlanScope()
 void VoxRlNoteEscapedAttack(bool enabled, const CvUnit& attacker, const CvUnit& defender, const CvPlot& target)
 {
     if (!enabled || !HasMajorCarrier()) return;
-    LogCombat(ReadParties("combat", &target, &attacker, NULL, &defender, NULL), VOX_RL_DAMAGE_FIGHT, NULL);
+    QueueCombat(ReadParties("combat", &target, &attacker, NULL, &defender, NULL), VOX_RL_DAMAGE_FIGHT, NULL);
 }
 
 // Clears all evidence when the native attachment changes.
 void VoxRlResetMilitaryEvents()
 {
-    lineage.clear(); events.clear(); openDamageScopes.clear(); damageRows.clear(); campCreations.clear(); campIds.clear(); goldTransactions.clear(); economicBatches.clear(); economicIntervals.clear(); maintenanceBaselines.clear(); pendingTransfers.clear();
-    collectedEvents = collectedCamps = collectedGold = collectedEconomics = collectedDamage = 0;
+    lineage.clear(); events.clear(); openDamageScopes.clear(); damageRows.clear(); combatEntries.clear(); campCreations.clear(); campIds.clear(); goldTransactions.clear(); economicBatches.clear(); economicIntervals.clear(); maintenanceBaselines.clear(); pendingTransfers.clear();
+    collectedEvents = collectedCamps = collectedGold = collectedEconomics = collectedDamage = collectedCombats = 0;
+    nextCombat = 1;
     for (int actor = 0; actor < MAX_PLAYERS; ++actor) actorTurnSchedules[actor] = ActorTurnSchedule();
     eventActor = -1; eventPhase = 0; eventTurn = -1; nextTransfer = 1; nextCreatedCamp = 0x80000001u; goldDepth = 0; goldCause = 0; upgradeDepth = 0; captureFailed = false;
 }
@@ -803,18 +832,38 @@ void VoxRlNoteCityDamage(const CvCity& city, int oldDamage)
 }
 
 // Stages event evidence separately from live upserts, retaining receiver buffers.
-bool VoxRlCollectMilitaryEvents(PlayerTypes observer, VoxRlRequestData& data)
+bool VoxRlCollectMilitaryEvents(PlayerTypes observer, VoxRlRequestData& data,
+    unsigned int generation, std::string* combats)
 {
     if (captureFailed) return false;
+    // An empty array says this request carries no fights.
+    if (combats != NULL) *combats = "[]";
     // Native actions can refresh danger before their final cost and replacement state.
     // Their evidence becomes publishable only after the enclosing action completes.
     if (goldDepth != 0)
     {
-        collectedEvents = collectedCamps = collectedGold = collectedEconomics = collectedDamage = 0;
+        collectedEvents = collectedCamps = collectedGold = collectedEconomics = collectedDamage = collectedCombats = 0;
         return true;
     }
     collectedEvents = events.size(); collectedCamps = campCreations.size(); collectedGold = goldTransactions.size(); collectedEconomics = economicBatches.size();
     collectedDamage = damageRows.size();
+    collectedCombats = combatEntries.size();
+    if (combats != NULL)
+    {
+        std::ostringstream array;
+        array.imbue(std::locale::classic());
+        array << '[';
+        const char* separator = "";
+        for (size_t i = 0; i < collectedCombats; ++i)
+        {
+            if (combatEntries[i].receiver != observer) continue;
+            array << separator << "{\"id\":[" << generation << ',' << combatEntries[i].sequence << ']'
+                << combatEntries[i].fields << '}';
+            separator = ",";
+        }
+        array << ']';
+        *combats = array.str();
+    }
     // Each damage row is queued once per admitted major, so every segment carries its own copy.
     for (size_t i = 0; i < collectedDamage; ++i)
         if (damageRows[i].receiver == observer) data.requestDamage.push_back(damageRows[i].row);
@@ -876,12 +925,21 @@ void VoxRlCommitMilitaryEvents(PlayerTypes observer)
         ++retained;
     }
     damageRows.resize(retained);
+    retained = 0;
+    for (size_t i = 0; i < combatEntries.size(); ++i)
+    {
+        if (i < collectedCombats && combatEntries[i].receiver == observer) continue;
+        if (!VoxRlCapture::GetInstance().AdmitsMilitaryEvents(static_cast<PlayerTypes>(combatEntries[i].receiver))) continue;
+        if (retained != i) combatEntries[retained] = combatEntries[i];
+        ++retained;
+    }
+    combatEntries.resize(retained);
     campCreations.erase(campCreations.begin(), campCreations.begin() + collectedCamps);
     // This segment carried all players' economic prefixes, so consume each once
     // even when its treasury belongs to a different player from the segment.
     goldTransactions.erase(goldTransactions.begin(), goldTransactions.begin() + collectedGold);
     economicBatches.erase(economicBatches.begin(), economicBatches.begin() + collectedEconomics);
-    collectedEvents = collectedCamps = collectedGold = collectedEconomics = collectedDamage = 0;
+    collectedEvents = collectedCamps = collectedGold = collectedEconomics = collectedDamage = collectedCombats = 0;
 }
 
 // Skips scopes no admitted segment would carry, so they cost nothing.
@@ -902,9 +960,18 @@ VoxRlDamageScope::VoxRlDamageScope(bool enabled, int cause, PlayerTypes attacker
 void VoxRlDamageScope::NoteCombat(const CvCombatInfo& info)
 {
     if (!m_open) return;
-    openDamageScopes.back().parties = ReadParties("combat", info.getPlot(),
+    VoxRlCombatParties& parties = openDamageScopes.back().parties;
+    parties = ReadParties("combat", info.getPlot(),
         info.getUnit(BATTLE_UNIT_ATTACKER), info.getCity(BATTLE_UNIT_ATTACKER),
         info.getUnit(BATTLE_UNIT_DEFENDER), info.getCity(BATTLE_UNIT_DEFENDER));
+    if (info.getAttackIsAirSweep()) parties.mission = "sweep";
+    // Native flags a detonating nuke as a bombing mission too.
+    else if (info.getAttackIsBombingMission() && openDamageScopes.back().cause != VOX_RL_DAMAGE_NUKE)
+        parties.mission = "bombing";
+    const CvUnit* interceptor = info.getUnit(BATTLE_UNIT_INTERCEPTOR);
+    if (interceptor == NULL) return;
+    parties.interceptor = ReadCombatant(interceptor, NULL);
+    parties.interceptionDamage = info.getDamageInflicted(BATTLE_UNIT_INTERCEPTOR);
 }
 
 // Keeps the two units of a paradrop interception.
@@ -919,6 +986,7 @@ void VoxRlDamageScope::NoteGroundSweep(const CvUnit& attacker, const CvPlot& tar
 {
     if (!m_open) return;
     openDamageScopes.back().parties = ReadParties("combat", &target, &attacker, NULL, NULL, NULL);
+    openDamageScopes.back().parties.mission = "sweep";
 }
 
 // Reads each subject's final damage and queues one row per subject for every admitted major.
@@ -938,7 +1006,7 @@ VoxRlDamageScope::~VoxRlDamageScope()
     openDamageScopes.pop_back();
     if (scope.subjects.empty())
     {
-        if (scope.parties.source != NULL) LogCombat(scope.parties, scope.cause, NULL);
+        if (scope.parties.source != NULL) QueueCombat(scope.parties, scope.cause, NULL);
         return;
     }
     RequestDamageRecord shared = RequestDamageRecord();
@@ -974,7 +1042,7 @@ VoxRlDamageScope::~VoxRlDamageScope()
             "RequestDamageRecord", "damageAfter", 0)) captureFailed = true;
         QueueDamageRow(row);
     }
-    if (scope.parties.source != NULL) LogCombat(scope.parties, scope.cause, &shared.occurrenceOrder);
+    if (scope.parties.source != NULL) QueueCombat(scope.parties, scope.cause, &shared.occurrenceOrder);
 }
 
 // Saves the civilian before the placement's kill, with the actual mover as attacker.
@@ -990,7 +1058,7 @@ VoxRlCivilianOverrunScope::VoxRlCivilianOverrunScope(bool enabled, const CvUnit&
     m_parties = ReadParties("overrun", victim.plot(), &mover, NULL, &victim, NULL);
 }
 
-// Logs one confirmed removal even during combat, when the enclosing scope may have noted it too.
+// Records one confirmed removal even during combat, when the enclosing scope may have noted it too.
 VoxRlCivilianOverrunScope::~VoxRlCivilianOverrunScope()
 {
     if (m_unitId < 0) return;
@@ -1008,7 +1076,7 @@ VoxRlCivilianOverrunScope::~VoxRlCivilianOverrunScope()
     m_row.damageAfter = m_row.maxHitPoints;
     m_row.removed = 1;
     QueueDamageRow(m_row);
-    LogCombat(m_parties, VOX_RL_DAMAGE_FIGHT, &m_row.occurrenceOrder);
+    QueueCombat(m_parties, VOX_RL_DAMAGE_FIGHT, &m_row.occurrenceOrder);
 }
 
 // Counts nested supported actions without duplicating their treasury changes.

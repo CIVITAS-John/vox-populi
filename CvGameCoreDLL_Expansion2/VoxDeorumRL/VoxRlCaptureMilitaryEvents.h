@@ -5,6 +5,7 @@
 #define VOX_RL_CAPTURE_MILITARY_EVENTS_H
 
 #include "VoxDeorumRL/schema/VoxRlSchema.generated.h"
+#include <string>
 
 class CvUnit;
 class CvCity;
@@ -63,10 +64,12 @@ PlayerTypes VoxRlCombatOwner(const CvCombatInfo& info, BattleUnitTypes role);
 void VoxRlNoteUnitDamage(const CvUnit& unit, int oldDamage);
 // Notes one city's damage change, or its capture or destruction, for the innermost open damage scope.
 void VoxRlNoteCityDamage(const CvCity& city, int oldDamage);
-// Writes the TacticalCombats.csv row of a melee attack whose defender escaped, which opens no damage scope.
+// Records the fight of a melee attack whose defender escaped, which opens no damage scope.
 void VoxRlNoteEscapedAttack(bool enabled, const CvUnit& attacker, const CvUnit& defender, const CvPlot& target);
-// Appends buffered evidence without changing the live WORLD replica.
-bool VoxRlCollectMilitaryEvents(PlayerTypes observer, VoxRlRequestData& data);
+// Appends buffered evidence without changing the live WORLD replica. combats receives the observer's
+// fights as a JSON array, identified under the attachment's generation.
+bool VoxRlCollectMilitaryEvents(PlayerTypes observer, VoxRlRequestData& data,
+    unsigned int generation = 0, std::string* combats = NULL);
 // Consumes only the prefix accepted by the last successful collection.
 void VoxRlCommitMilitaryEvents(PlayerTypes observer);
 
@@ -85,22 +88,26 @@ private:
     VoxRlMilitaryGoldScope& operator=(const VoxRlMilitaryGoldScope&);
 };
 
-// One side of a fight as TacticalCombats.csv names it: a unit by its lineage, a city by its plot.
+// One side of a fight: a unit by its owner and lineage, a city by its owner and plot.
 struct VoxRlCombatant
 {
     const char* kind; // "unit", "city" or "none"
+    int owner;
     int lineageOwner;
     int lineageUnitId;
     int cityPlot;
 };
 
-// What a fight keeps for its TacticalCombats.csv row from its opening, while both sides still exist.
+// What a fight keeps from its opening, while both sides still exist.
 struct VoxRlCombatParties
 {
-    const char* source; // "combat", "paradrop" or "overrun"; NULL when there is no row to write
+    const char* source; // "combat", "paradrop" or "overrun"; NULL when there is no fight to record
+    const char* mission; // "sweep" or "bombing" for an air mission, else NULL
     int target;
     VoxRlCombatant attacker;
     VoxRlCombatant defender;
+    VoxRlCombatant interceptor; // "none" unless one was selected against an air strike
+    int interceptionDamage;
 };
 
 // Marks the fights resolved while it lives as part of one model plan, with the numbers that plan has
@@ -121,7 +128,7 @@ private:
 // (VoxRlDamageCause), so the grade can count losses and heals exactly. Native combat resolution,
 // paradrop interception, unit reset, city turn healing, and pillage open one; a nested scope logs
 // its own rows. Rows go to every admitted major, and a scope does no work when none is admitted.
-// A fight or nuke that names its combatants also writes one TacticalCombats.csv row.
+// A fight or nuke that names its combatants also records one fight for the same majors.
 class VoxRlDamageScope
 {
 public:
@@ -133,7 +140,7 @@ public:
     void NoteParadrop(const CvUnit& paratrooper, const CvUnit& interceptor, const CvPlot& target);
     // Keeps the fighter and target plot of an air sweep that met no interceptor. It has no single defender.
     void NoteGroundSweep(const CvUnit& attacker, const CvPlot& target);
-    // Writes one row per changed subject for every admitted major, then the combat row, and restores
+    // Writes one row per changed subject for every admitted major, then the fight, and restores
     // the enclosing scope.
     ~VoxRlDamageScope();
 private:
@@ -148,7 +155,7 @@ class VoxRlCivilianOverrunScope
 public:
     // Snapshots the victim before kill can retire it and replace it with another unit.
     VoxRlCivilianOverrunScope(bool enabled, const CvUnit& victim, const CvUnit& mover);
-    // Writes the loss and its combat row only if the original unit was removed.
+    // Writes the loss and its fight only if the original unit was removed.
     ~VoxRlCivilianOverrunScope();
 private:
     int m_unitId;

@@ -3215,7 +3215,7 @@ void CvUnitCombat::ResolveCombat(const CvCombatInfo& kInfo, uint uiParentEventID
 	VoxRlDamageScope captureFight(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
 		kInfo.getAttackIsNuclear() ? VOX_RL_DAMAGE_NUKE : VOX_RL_DAMAGE_FIGHT,
 		VoxRlCombatOwner(kInfo, BATTLE_UNIT_ATTACKER), VoxRlCombatOwner(kInfo, BATTLE_UNIT_DEFENDER));
-	// Vox Deorum: keep who fights whom before anyone can die, for TacticalCombats.csv.
+	// Vox Deorum: keep who fights whom before anyone can die, for the recording's fights.
 	captureFight.NoteCombat(kInfo);
 	PlayerTypes eAttackingPlayer = NO_PLAYER;
 	// Restore visibility

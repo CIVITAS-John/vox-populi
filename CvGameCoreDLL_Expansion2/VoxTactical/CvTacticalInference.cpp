@@ -721,7 +721,7 @@ namespace
 			const std::string before = record ? Boundary(player) : "";
 			if (executed && !expansion.assignments.empty())
 			{
-				// Vox Deorum: the fights these missions resolve belong to this plan in TacticalCombats.csv.
+				// Vox Deorum: the recording marks the fights these missions resolve as this plan's.
 				VoxRlCombatPlanScope plan(commandId, engagement, number);
 				Execute(request, gate, report, expansion, result, refused);
 			}
