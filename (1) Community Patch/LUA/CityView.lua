@@ -56,6 +56,7 @@ local g_pCurrentCity;
 local g_tSpecialistAssignment = {};
 
 local g_eBuildingToSell = -1;
+local g_iCityToSell = -1;
 
 ---------------------------------------------------------------
 --- Shorthand for setting a custom tooltip and adjusting its size
@@ -501,6 +502,7 @@ local function AddBuildingButton(pCity, kBuildingInfo)
 			Controls.SellBuildingPopupText:LocalizeAndSetText("TXT_KEY_SELL_BUILDING_INFO", iRefund, iMaintenance);
 
 			g_eBuildingToSell = eBuilding;
+			g_iCityToSell = pCity:GetID();
 			Show(Controls.SellBuildingConfirm);
 		end);
 	-- We have to clear the click event here or the button may retain the callback from another city!
@@ -1525,6 +1527,17 @@ local InterfaceModeMessageHandler = {
 
 --- @param wParam KeyType
 DefaultMessageHandler[KeyEvents.KeyDown] = function (wParam)
+	-- Block most keys when the confirm popup is open
+	if not Controls.SellBuildingConfirm:IsHidden() then
+		if wParam == Keys.VK_ESCAPE or wParam == Keys.VK_RETURN then
+			Hide(Controls.SellBuildingConfirm);
+			g_eBuildingToSell = -1;
+			return true;
+		end
+
+		return false;
+	end
+
 	local eInterfaceMode = UI.GetInterfaceMode();
 	if eInterfaceMode == InterfaceModeTypes.INTERFACEMODE_PURCHASE_PLOT then
 		if wParam == Keys.VK_ESCAPE or wParam == Keys.VK_RETURN then
@@ -1533,14 +1546,8 @@ DefaultMessageHandler[KeyEvents.KeyDown] = function (wParam)
 		end
 	elseif eInterfaceMode == InterfaceModeTypes.INTERFACEMODE_SELECTION then
 		if wParam == Keys.VK_ESCAPE or wParam == Keys.VK_RETURN then
-			if Controls.SellBuildingConfirm:IsHidden() then
-				Events.SerialEventExitCityScreen();
-				return true;
-			else
-				Hide(Controls.SellBuildingConfirm);
-				g_eBuildingToSell = -1;
-				return true;
-			end
+			Events.SerialEventExitCityScreen();
+			return true;
 		elseif wParam == Keys.VK_LEFT then
 			Game.DoControl(GameInfoTypes.CONTROL_PREVCITY);
 			return true;
@@ -1878,9 +1885,8 @@ end);
 Controls.YesButton:RegisterCallback(Mouse.eLClick, function ()
 	Hide(Controls.SellBuildingConfirm);
 	if pActivePlayer:IsTurnActive() then
-		local pCity = UI.GetHeadSelectedCity();
-		assert(pCity, "Confirm sell building: No city selected? How could this happen?");
-		Network.SendSellBuilding(pCity:GetID(), g_eBuildingToSell);
+		-- The city whose building was clicked, not the one shown now
+		Network.SendSellBuilding(g_iCityToSell, g_eBuildingToSell);
 	end
 	g_eBuildingToSell = -1;
 end);

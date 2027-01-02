@@ -1237,7 +1237,6 @@ public:
 	int GetNumBuildingClass(BuildingClassTypes eIndex) const;
 	bool HasBuildingClass(BuildingClassTypes eIndex) const;
 	BuildingTypes GetBuildingTypeFromClass(BuildingClassTypes eIndex) const;
-	void RemoveAllRealBuildingsOfClass(BuildingClassTypes eIndex);
 
 	int GetNumActiveBuilding(BuildingTypes eIndex) const;
 

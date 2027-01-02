@@ -2274,7 +2274,7 @@
 			<Text>[NEWLINE]Cannot [ICON_PRODUCTION] Train this unit, as you are at your maximum Supply cap!</Text>
 		</Row>
 		<Row Tag="TXT_KEY_NO_ACTION_NO_SUPPLY_PURCHASE">
-			<Text>[NEWLINE]Cannot [ICON_GOLD] Purchase this unit, as you are at your maximum Supply cap!</Text>
+			<Text>[NEWLINE]Cannot Purchase this unit, as you are at your maximum Supply cap!</Text>
 		</Row>
 		<Row Tag="TXT_KEY_NO_ACTION_UNIT_REQUIRES_BUILDING_PURCHASE">
 			<Text>[NEWLINE]You cannot [ICON_GOLD] Purchase this Unit without {TXT_KEY_GRAMMAR_A_AN &lt;&lt; {1_BuildingType}} constructed in the city.</Text>
@@ -3584,6 +3584,9 @@
 		</Row>
 		<Row Tag="TXT_KEY_DIPLO_BLOCKED_LOCKED_INTO_WAR">
 			<Text>A war agreement with another leader prevents this action.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_DIPLO_BLOCKED_MINOR_RECENTLY_ATTACKED">
+			<Text>A recent attack on this City-State prevents peace for another {1_Num} {1_Num: plural 1?turn; other?turns;}.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_DIPLO_BLOCKED_DIPLOMACY">
 			<Text>A leader who has a Defensive Pact with the target also has a Declaration of Friendship or Defensive Pact with one of us.</Text>

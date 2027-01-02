@@ -8775,7 +8775,7 @@ bool CvCity::canTrain(UnitTypes eUnit, bool bContinue, bool bTestVisible, bool b
 
 			if (GET_PLAYER(getOwner()).GetNumUnitsOutOfSupply() >= iMaxUnitsOverSupply)
 			{
-				GC.getGame().BuildCannotPerformActionHelpText(toolTipSink, "TXT_KEY_NO_ACTION_NO_SUPPLY");
+				GC.getGame().BuildCannotPerformActionHelpText(toolTipSink, bWillPurchase ? "TXT_KEY_NO_ACTION_NO_SUPPLY_PURCHASE" : "TXT_KEY_NO_ACTION_NO_SUPPLY");
 				if (toolTipSink == NULL)
 					return false;
 			}
@@ -36196,7 +36196,7 @@ void CvCity::AddFreeCapitalBuildings(const bool bRemoveFromCurrent)
 		// Remove the Palace from the current capital, if any
 		if (bRemoveFromCurrent && pCurrentCapital)
 		{
-			pCurrentCapital->GetCityBuildings()->RemoveAllRealBuildingsOfClass(ePalaceClass);
+			pCurrentCapital->GetCityBuildings()->SetNumRealBuilding(pCurrentCapital->GetBuildingTypeFromClass(ePalaceClass, true), 0);
 		}
 
 		// Add the Palace to the new capital (this city)

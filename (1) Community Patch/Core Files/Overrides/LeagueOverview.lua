@@ -1,3 +1,4 @@
+print("This is the modded LeagueOverview from CBP")
 --------------------------------------------------------------
 -- LeagueOverview.lua
 -- Author: Anton Strenger
@@ -277,6 +278,9 @@ function GetActiveResolutions(league, activePlayerId)
 
 	end
 
+	-- Sort resolutions by their description. (COMMUNITY PATCH)
+	table.sort(activeResolutions, function(a,b) return Locale.Compare(a.Text, b.Text) < 0; end);
+
 	return activeResolutions;
 end
 
@@ -320,6 +324,9 @@ function GetInactiveResolutions(league, activePlayerId)
 						
 			table.insert(resolutionChoices, choice);
 		end
+
+		-- Sort resolutions by their description. (COMMUNITY PATCH)
+		table.sort(resolutionChoices, function(a,b) return Locale.Compare(a.Text, b.Text) < 0; end);
 		
 		local resolution = {
 			Type = resolutionType,
@@ -335,6 +342,9 @@ function GetInactiveResolutions(league, activePlayerId)
 		
 		table.insert(resolutions, resolution);
 	end
+
+	-- Sort resolutions by their description. (COMMUNITY PATCH)
+		table.sort(resolutions, function(a,b) return Locale.Compare(a.Text, b.Text) < 0; end);
 
 	return resolutions;
 end
@@ -1201,17 +1211,58 @@ function VoteYesNoController.new(voteController, entry)
 	
 	instance.VoteUpButton:RegisterCallback(Mouse.eLClick, function()
 		local votes = entry.Votes;
-		if(votes >= 0) then
-			voteController.VotesAvailable = voteController.VotesAvailable - 1;
+		
+		if UI.ShiftKeyDown() then -- shift+lclick adds/removes 10 votes like middle click
+			if(votes >= 0) then
+				if voteController.VotesAvailable >= 10 then
+					entry.Votes = entry.Votes + 10;
+					voteController.VotesAvailable = voteController.VotesAvailable - 10;
+				else 
+					entry.Votes = entry.Votes + voteController.VotesAvailable;
+					voteController.VotesAvailable = voteController.VotesAvailable - voteController.VotesAvailable;
+				end
+			elseif(votes <= -10) then
+				voteController.VotesAvailable = voteController.VotesAvailable + 10;
+				entry.Votes = entry.Votes + 10;
+			elseif(votes < 0) then
+				voteController.VotesAvailable = voteController.VotesAvailable - entry.Votes;
+				entry.Votes = entry.Votes - entry.Votes;
+			end	
 		else
-			voteController.VotesAvailable = voteController.VotesAvailable + 1;
+			if(votes >= 0) then
+				voteController.VotesAvailable = voteController.VotesAvailable - 1;
+			else
+				voteController.VotesAvailable = voteController.VotesAvailable + 1;
+			end	
+			entry.Votes = votes + 1;	
+		end
+
+		entryController:UpdateVoteInstance();
+		voteController:UpdateVoteState();
+	end);
+
+	instance.VoteUpButton:RegisterCallback(Mouse.eMClick, function()
+		local votes = entry.Votes;
+		if(votes >= 0) then
+			if voteController.VotesAvailable >= 10 then
+				entry.Votes = entry.Votes + 10;
+				voteController.VotesAvailable = voteController.VotesAvailable - 10;
+			else 
+				entry.Votes = entry.Votes + voteController.VotesAvailable;
+				voteController.VotesAvailable = voteController.VotesAvailable - voteController.VotesAvailable;
+			end
+		elseif(votes <= -10) then
+			voteController.VotesAvailable = voteController.VotesAvailable + 10;
+			entry.Votes = entry.Votes + 10;
+		elseif(votes < 0) then
+			voteController.VotesAvailable = voteController.VotesAvailable - entry.Votes;
+			entry.Votes = entry.Votes - entry.Votes;
 		end	
-		entry.Votes = votes + 1;	
 		
 		entryController:UpdateVoteInstance();
 		voteController:UpdateVoteState();
 	end);
-	
+
 	instance.VoteUpButton:RegisterCallback(Mouse.eRClick, function()
 		local votes = entry.Votes;
 		local availableVotes = voteController.VotesAvailable;
@@ -1229,13 +1280,54 @@ function VoteYesNoController.new(voteController, entry)
 	
 	instance.VoteDownButton:RegisterCallback(Mouse.eLClick, function()
 		local votes = entry.Votes;
-		if(votes > 0) then
-			voteController.VotesAvailable = voteController.VotesAvailable + 1;
-		else
-			voteController.VotesAvailable = voteController.VotesAvailable - 1;
-		end	
-		entry.Votes = votes - 1;	
 		
+		if UI.ShiftKeyDown() then
+			if(votes >= 10) then
+				entry.Votes = entry.Votes - 10;
+				voteController.VotesAvailable = voteController.VotesAvailable + 10;
+			elseif(votes > 0) then
+				voteController.VotesAvailable = voteController.VotesAvailable + entry.Votes;
+				entry.Votes = entry.Votes - entry.Votes;
+			elseif(votes <= 0) then
+				if voteController.VotesAvailable >= 10 then
+					entry.Votes = entry.Votes - 10;
+					voteController.VotesAvailable = voteController.VotesAvailable - 10;
+				else 
+					entry.Votes = entry.Votes - voteController.VotesAvailable;
+					voteController.VotesAvailable = voteController.VotesAvailable - voteController.VotesAvailable;
+				end
+			end	
+		else
+			if(votes > 0) then
+				voteController.VotesAvailable = voteController.VotesAvailable + 1;
+			else
+				voteController.VotesAvailable = voteController.VotesAvailable - 1;
+			end	
+			entry.Votes = votes - 1;	
+		end
+
+		entryController:UpdateVoteInstance();
+		voteController:UpdateVoteState();
+	end);
+	
+	instance.VoteDownButton:RegisterCallback(Mouse.eMClick, function()
+		local votes = entry.Votes;
+		if(votes >= 10) then
+			entry.Votes = entry.Votes - 10;
+			voteController.VotesAvailable = voteController.VotesAvailable + 10;
+		elseif(votes > 0) then
+			voteController.VotesAvailable = voteController.VotesAvailable + entry.Votes;
+			entry.Votes = entry.Votes - entry.Votes;
+		elseif(votes <= 0) then
+			if voteController.VotesAvailable >= 10 then
+				entry.Votes = entry.Votes - 10;
+				voteController.VotesAvailable = voteController.VotesAvailable - 10;
+			else 
+				entry.Votes = entry.Votes - voteController.VotesAvailable;
+				voteController.VotesAvailable = voteController.VotesAvailable - voteController.VotesAvailable;
+			end
+		end	
+					
 		entryController:UpdateVoteInstance();
 		voteController:UpdateVoteState();
 	end);

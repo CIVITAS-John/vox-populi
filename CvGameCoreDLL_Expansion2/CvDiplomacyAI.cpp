@@ -14530,7 +14530,8 @@ void CvDiplomacyAI::DoReevaluatePlayers(vector<PlayerTypes>& vTargetPlayers, boo
 
 	for (std::vector<PlayerTypes>::iterator it = vPlayersToReevaluate.begin(); it != vPlayersToReevaluate.end(); ++it)
 	{
-		DoUpdateOnePlayerOpinion(*it);
+		if (!IsAlwaysAtWar(*it))
+			DoUpdateOnePlayerOpinion(*it);
 
 		// Reevaluate our exchange desires with this player next turn!
 		if (bCancelExchanges)

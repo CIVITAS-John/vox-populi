@@ -5587,37 +5587,6 @@ BuildingTypes CvCityBuildings::GetBuildingTypeFromClass(BuildingClassTypes eInde
 	}
 }
 
-/// Accessor: Removes all real buildings which belong to the specified building class.
-void CvCityBuildings::RemoveAllRealBuildingsOfClass(BuildingClassTypes eIndex)
-{
-	PRECONDITION(eIndex != NO_BUILDINGCLASS, "BuildingClassTypes eIndex is expected to not be NO_BUILDINGCLASS");
-
-	// Shortcut
-	if (!MOD_BUILDINGS_THOROUGH_PREREQUISITES)
-	{
-		BuildingTypes eBuilding = static_cast<BuildingTypes>(GET_PLAYER(m_pCity->getOwner()).getCivilizationInfo().getCivilizationBuildings(eIndex));
-		if (eBuilding != NO_BUILDING)
-			SetNumRealBuilding(eBuilding, 0);
-
-		return;
-	}
-
-	std::vector<BuildingTypes> aBuildingsToDelete;
-	for (std::vector<BuildingTypes>::const_iterator it = m_buildingsThatExistAtLeastOnce.begin(); it != m_buildingsThatExistAtLeastOnce.end(); ++it)
-	{
-		CvBuildingEntry* pkInfo = GC.getBuildingInfo(*it);
-		if (pkInfo && pkInfo->GetBuildingClassType() == eIndex && GetNumRealBuilding(*it) > 0)
-		{
-			aBuildingsToDelete.push_back(*it);
-		}
-	}
-
-	for (std::vector<BuildingTypes>::const_iterator it = aBuildingsToDelete.begin(); it != aBuildingsToDelete.end(); ++it)
-	{
-		SetNumRealBuilding(*it, 0);
-	}
-}
-
 /// Accessor: How many of these buildings are not obsolete?
 int CvCityBuildings::GetNumActiveBuilding(BuildingTypes eIndex) const
 {
@@ -5738,7 +5707,7 @@ void CvCityBuildings::DoSellBuilding(BuildingTypes eIndex)
 		return;
 
 	// Can we actually do this?
-	if(!IsBuildingSellable(*pkBuildingEntry))
+	if(GetNumRealBuilding(eIndex) <= 0 || !IsBuildingSellable(*pkBuildingEntry))
 		return;
 
 	// Gold refund
