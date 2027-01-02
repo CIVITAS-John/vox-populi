@@ -2245,6 +2245,9 @@ public:
 	void CheckForMonopoly(ResourceTypes eResource);
 	// Vox Deorum: Copies of a resource the game counts toward this player's monopoly
 	int GetNumResourceCountedForMonopoly(ResourceTypes eResource) const;
+	// Vox Deorum: Shared award comparison and read-only one-copy preview.
+	bool QualifiesForGlobalMonopoly(ResourceTypes eResource, int owned, int total) const;
+	const char* GetOneCopyMonopolyTarget(ResourceTypes eResource, int owned, int total) const;
 	const std::vector<ResourceTypes>& GetStrategicMonopolies() const { return m_vResourcesWStrategicMonopoly; }
 	const std::vector<ResourceTypes>& GetGlobalMonopolies() const { return m_vResourcesWGlobalMonopoly; }
 

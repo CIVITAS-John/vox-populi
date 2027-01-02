@@ -1828,9 +1828,16 @@ int CvLuaPlayer::lGetMonopolyCounts(lua_State* L)
 	if (!MOD_BALANCE_RESOURCE_MONOPOLIES || !info || !info->isMonopoly())
 		return 0;
 
-	lua_pushinteger(L, GetInstance(L)->GetNumResourceCountedForMonopoly(eResource));
-	lua_pushinteger(L, GC.getMap().getNumResources(eResource));
-	return 2;
+	CvPlayerAI* player = GetInstance(L);
+	if (!player->IsResourceRevealed(eResource))
+		return 0;
+
+	const int owned = player->GetNumResourceCountedForMonopoly(eResource);
+	const int total = GC.getMap().getNumResources(eResource);
+	lua_pushinteger(L, owned);
+	lua_pushinteger(L, total);
+	lua_pushstring(L, player->GetOneCopyMonopolyTarget(eResource, owned, total));
+	return 3;
 }
 
 // int CvPlayer::GetMonopolyPercent(ResourceTypes eResource)

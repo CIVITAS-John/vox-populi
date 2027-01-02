@@ -39830,6 +39830,40 @@ int CvPlayer::GetNumResourceCountedForMonopoly(ResourceTypes eResource) const
 	return iOwnedNumResource;
 }
 
+// Vox Deorum: Only the current holder can tie the leading share above the minimum.
+bool CvPlayer::QualifiesForGlobalMonopoly(ResourceTypes eResource, int owned, int total) const
+{
+	const int threshold = max(GC.getGame().GetGreatestPlayerResourceMonopolyValue(eResource), GD_INT_GET(GLOBAL_RESOURCE_MONOPOLY_THRESHOLD));
+	if (GC.getGame().GetGreatestPlayerResourceMonopoly(eResource) == GetID())
+		return owned * 100 >= total * threshold && owned * 100 > total * GD_INT_GET(GLOBAL_RESOURCE_MONOPOLY_THRESHOLD);
+	return owned * 100 > total * threshold;
+}
+
+// Vox Deorum: Compare exact shares before rounding for display.
+static bool QualifiesForStrategicMonopoly(int owned, int total)
+{
+	return owned * 100 > total * GD_INT_GET(STRATEGIC_RESOURCE_MONOPOLY_THRESHOLD);
+}
+
+// Vox Deorum: Preview the highest new award for a revealed monopoly resource.
+const char* CvPlayer::GetOneCopyMonopolyTarget(ResourceTypes eResource, int owned, int total) const
+{
+	if (total <= 0 || HasGlobalMonopoly(eResource))
+		return "None";
+
+	const bool strategic = GC.getResourceInfo(eResource)->getResourceUsage() == RESOURCEUSAGE_STRATEGIC;
+	if (!strategic && (GC.getResourceInfo(eResource)->getResourceUsage() != RESOURCEUSAGE_LUXURY ||
+		GC.getGame().GetGameLeagues()->IsLuxuryHappinessBanned(GetID(), eResource)))
+		return "None";
+
+	if (!QualifiesForGlobalMonopoly(eResource, owned, total) && QualifiesForGlobalMonopoly(eResource, owned + 1, total))
+		return "Global";
+	if (strategic && MOD_BALANCE_STRATEGIC_RESOURCE_MONOPOLIES && !HasStrategicMonopoly(eResource) &&
+		!QualifiesForStrategicMonopoly(owned, total) && QualifiesForStrategicMonopoly(owned + 1, total))
+		return "Strategic";
+	return "None";
+}
+
 void CvPlayer::CheckForMonopoly(ResourceTypes eResource)
 {
 	const CvResourceInfo* pkResourceInfo = GC.getResourceInfo(eResource);
@@ -39848,20 +39882,8 @@ void CvPlayer::CheckForMonopoly(ResourceTypes eResource)
 
 				if (pkResourceInfo->getResourceUsage() == RESOURCEUSAGE_LUXURY && !GC.getGame().GetGameLeagues()->IsLuxuryHappinessBanned(GetID(), eResource))
 				{
-					int iThreshold = max(GC.getGame().GetGreatestPlayerResourceMonopolyValue(eResource), /*50*/ GD_INT_GET(GLOBAL_RESOURCE_MONOPOLY_THRESHOLD));
-					//Do we have >50% of this resource under our control?
-					bool bValid = false;
-					if (GC.getGame().GetGreatestPlayerResourceMonopoly(eResource) == GetID())
-					{
-						if ((iOwnedNumResource * 100 >= iTotalNumResource * iThreshold) && (iOwnedNumResource * 100 > iTotalNumResource * GD_INT_GET(GLOBAL_RESOURCE_MONOPOLY_THRESHOLD)))
-							bValid = true;
-					}
-					else
-					{
-						if (iOwnedNumResource * 100 > iTotalNumResource * iThreshold)
-							bValid = true;
-					}
-					if (bValid)
+					// Vox Deorum: Test after any strategic award updates the holder.
+					if (QualifiesForGlobalMonopoly(eResource, iOwnedNumResource, iTotalNumResource))
 					{
 						if(!m_pabHasGlobalMonopoly[eResource])
 						{
@@ -39883,7 +39905,7 @@ void CvPlayer::CheckForMonopoly(ResourceTypes eResource)
 				else if(pkResourceInfo->getResourceUsage() == RESOURCEUSAGE_STRATEGIC)
 				{
 					//Do we have >25% of this resource under our control?
-					if(iOwnedNumResource * 100 > iTotalNumResource * GD_INT_GET(STRATEGIC_RESOURCE_MONOPOLY_THRESHOLD))
+					if (QualifiesForStrategicMonopoly(iOwnedNumResource, iTotalNumResource)) // Vox Deorum: shared threshold
 					{
 						if(!m_pabHasStrategicMonopoly[eResource])
 						{
@@ -39902,21 +39924,8 @@ void CvPlayer::CheckForMonopoly(ResourceTypes eResource)
 						SetHasStrategicMonopoly(eResource, false);
 					}
 					//Do we also have >50% of this resource under our control?
-					int iThreshold = max(GC.getGame().GetGreatestPlayerResourceMonopolyValue(eResource), GD_INT_GET(GLOBAL_RESOURCE_MONOPOLY_THRESHOLD));
-
-					bool bValid = false;
-					if (GC.getGame().GetGreatestPlayerResourceMonopoly(eResource) == GetID())
-					{
-						if ((iOwnedNumResource * 100 >= iTotalNumResource * iThreshold) && (iOwnedNumResource * 100 > iTotalNumResource * GD_INT_GET(GLOBAL_RESOURCE_MONOPOLY_THRESHOLD)))
-							bValid = true;
-					}
-					else
-					{
-						if (iOwnedNumResource * 100 > iTotalNumResource * iThreshold)
-							bValid = true;
-					}
-
-					if (bValid)
+					// Vox Deorum: Test after any strategic award updates the holder.
+					if (QualifiesForGlobalMonopoly(eResource, iOwnedNumResource, iTotalNumResource))
 					{
 						if(!m_pabHasGlobalMonopoly[eResource])
 						{
