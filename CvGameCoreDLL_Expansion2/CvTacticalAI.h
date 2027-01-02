@@ -2449,6 +2449,10 @@ struct STradeSteps
 
 namespace TacticalAIHelpers
 {
+	// Classify the primary defender using the enemies left on the planned plot.
+	enum PlannedAttackTarget { TARGET_NONE, TARGET_CITY, TARGET_FIELD_UNIT, TARGET_UNIT_IN_CITY };
+	PlannedAttackTarget GetPlannedAttackTarget(const CvUnit& attacker, const CvTacticalPlot& target);
+
 	bool SortByExpectedTargetDamageDescending(const CvTacticalUnit& obj1, const CvTacticalUnit& obj2);
 
 	ReachablePlots GetAllPlotsInReachThisTurn(const CvUnit* pUnit, const CvPlot* pStartPlot, int iFlags, int iMinMovesLeft=0, int iStartMoves=-1, const PlotIndexContainer& plotsToIgnoreForZOC=PlotIndexContainer(), bool bCreateIndex=true,

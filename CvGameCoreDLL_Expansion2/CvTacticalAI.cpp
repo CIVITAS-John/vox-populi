@@ -7064,6 +7064,22 @@ std::vector<CvPlot*> TacticalAIHelpers::GetPlotsForRangedAttack(const CvPlot* pT
 	return vPlots;
 }
 
+// Missiles strike a unit directly even when the tile contains a city.
+static bool TargetsUnitInCity(const CvUnit& attacker)
+{
+	return attacker.getDomainType() == DOMAIN_AIR && attacker.AI_getUnitAIType() == UNITAI_MISSILE_AIR;
+}
+
+// A planned kill or retreat may have changed the defender since the live board was read.
+TacticalAIHelpers::PlannedAttackTarget TacticalAIHelpers::GetPlannedAttackTarget(const CvUnit& attacker, const CvTacticalPlot& target)
+{
+	if (!target.isEnemyCity())
+		return target.getEnemyUnit() ? TARGET_FIELD_UNIT : TARGET_NONE;
+	if (!TargetsUnitInCity(attacker))
+		return TARGET_CITY;
+	return target.getEnemyUnit() ? TARGET_UNIT_IN_CITY : TARGET_NONE;
+}
+
 //helper function for city threat calculation
 int TacticalAIHelpers::GetSimulatedDamageFromAttackOnCity(const CvCity* pCity, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, int& iAttackerDamage,
 	int& iGarrisonDamage, bool bIgnoreUnitAdjacencyBoni, int iExtraSelfDamage, int iExtraCityDamage, int iExtraGarrisonDamage, bool bQuickAndDirty, bool bOverrideGarrison, const CvUnit* pGarrisonOverride,
@@ -7073,7 +7089,7 @@ int TacticalAIHelpers::GetSimulatedDamageFromAttackOnCity(const CvCity* pCity, c
 		return 0;
 
 	// Missiles hit a unit even on a city plot and never damage the city, so report the hit as garrison damage.
-	if (pAttacker->getDomainType() == DOMAIN_AIR && pAttacker->AI_getUnitAIType() == UNITAI_MISSILE_AIR)
+	if (TargetsUnitInCity(*pAttacker))
 	{
 		const CvUnit* pTarget = bOverrideGarrison ? pGarrisonOverride : pAttacker->rangeStrikeTarget(*pCity->plot(), true);
 		iAttackerDamage = 0;
@@ -9549,7 +9565,14 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	//braveheart allows attacks for which you need luck to survive
 	int hpLimit[5] = {100, 40, 20, 0, -5};
 
-	if (tactPlot->isEnemyCity()) //a plot can be both a city and a unit - in that case we would attack the city
+	// Use the unit forecast for a missile even on a city tile.
+	const TacticalAIHelpers::PlannedAttackTarget target = TacticalAIHelpers::GetPlannedAttackTarget(*pUnit, *tactPlot);
+	if (target == TacticalAIHelpers::TARGET_NONE)
+	{
+		result->SetImpossible();
+		return false;
+	}
+	if (target == TacticalAIHelpers::TARGET_CITY)
 	{
 		pEnemyCity = pTestPlot->getPlotCity();
 		if (!pEnemyCity)
@@ -9646,8 +9669,8 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		}
 
 		//city blockaded? not 100% accurate, but anyway TODO actual figure out if it's blockaded
-		//air damage already includes a real blockade, and missiles hit the garrison without the bonus
-		if (bBlockaded && !(bAir && (pUnit->AI_getUnitAIType() == UNITAI_MISSILE_AIR || pEnemyCity->IsBlockadedWaterAndLand())))
+		//air damage already includes a real blockade
+		if (bBlockaded && !(bAir && pEnemyCity->IsBlockadedWaterAndLand()))
 		{
 			iCityDamageDealt *= max(100 + /*0 in CP, 20 in VP*/ GD_INT_GET(BLOCKADED_CITY_ATTACK_MODIFIER), 0);
 			iCityDamageDealt /= 100;
@@ -9658,14 +9681,9 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		if (pEnemyUnit)
 			unitDamageDealt.ChangeValue(pEnemyUnit->GetID(), iGarrisonDamage);
 	}
-	else if (tactPlot->isEnemyCombatUnit())
+	else
 	{
 		pEnemyUnit = tactPlot->getEnemyUnit();
-		if (!pEnemyUnit)
-		{
-			result->SetImpossible();
-			return false;
-		}
 
 		int iPrevUnitDamage = assumedPosition.GetUnitDamage(pEnemyUnit->GetID());
 		int iPrevUnitHitPoints = pEnemyUnit->GetCurrHitPoints() - iPrevUnitDamage;
@@ -9855,8 +9873,9 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		iTotalUnitDamageDealt += iUnitDamageDealt;
 		iTotalActualUnitDamageDealt += iUnitDamageCredit;
 
-		// An uncertain strike on a city cannot kill the garrison
-		if (iPrevUnitHitPoints > 0 && iUnitDamageDealt >= iPrevUnitHitPoints && !(bUncertainStrike && bDirectTarget && tactPlot->isEnemyCity()))
+		// Only incidental garrison damage from a city strike loses uncertain kill credit.
+		// A missile hits the unit directly, so it earns the same credit as in the field.
+		if (iPrevUnitHitPoints > 0 && iUnitDamageDealt >= iPrevUnitHitPoints && !(bUncertainStrike && bDirectTarget && pEnemyCity))
 		{
 			// Only a sure landing kills in the plan. Every kill bonus counts only the kill chance this attack adds.
 			int iKillWeight = ((10000 - range(assumedPosition.GetUncertainKillChance((*it).first), 0, 10000)) * iStrikeChance) / 10000;
