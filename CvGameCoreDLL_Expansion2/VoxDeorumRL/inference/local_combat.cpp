@@ -24,7 +24,7 @@
 
 // The combat half of the local token adapter: attack options with their native kill and death
 // probabilities, and per-source exposure. Every damage value comes from extracted native code:
-// ScoreAttackDamage for attacks (with the search's own damage adjustments) and
+// GetAirCombatDamage for missile hits, ScoreAttackDamage for other attacks and
 // CvDangerPlotContents::GetDanger for exposure. The adapter audit records the call parity, the
 // roll hook, and the remaining approximations.
 
@@ -110,6 +110,19 @@ struct AttackSetup
     const CvTacticalPlot* origin;
     const CvTacticalPlot* target;
     bool ranged;
+    const CvUnit* defender;
+    bool missile;
+
+    // Resolve the direct victim on the planned board. A visible city alone cannot reveal a hidden missile target.
+    bool ResolveTarget()
+    {
+        const TacticalAIHelpers::PlannedAttackTarget kind = TacticalAIHelpers::GetPlannedAttackTarget(*unit, *target);
+        if (kind == TacticalAIHelpers::TARGET_NONE) return false;
+        defender = kind == TacticalAIHelpers::TARGET_CITY ? 0 : target->getEnemyUnit();
+        missile = unit->getDomainType() == DOMAIN_AIR && unit->AI_getUnitAIType() == UNITAI_MISSILE_AIR;
+        return !missile || (defender && (position->hasMovedDefender(defender) || VisibleUnit(*defender, unit->getTeam())));
+    }
+
     // Built once by BuildNeighborhood and passed to every native evaluation of the attack, so the
     // probability reruns share one record.
     SCombatNeighborhood neighborhood;
@@ -128,7 +141,6 @@ struct AttackSetup
     void BuildNeighborhood()
     {
         if (Neighborhood() == 0) return;
-        const CvUnit* defender = target->isEnemyCity() || !target->isEnemyCombatUnit() ? 0 : target->getEnemyUnit();
         ScopedPlacementHold hold(*position);
         // The planned self-damage goes along, so the record forecasts a withdrawal as the scorer does.
         TacticalAIHelpers::BuildCombatNeighborhood(*position, unit, origin->getPlot(), defender, target->getPlot(),
@@ -169,8 +181,8 @@ AttackOutcome ScoreAttack(const AttackSetup& setup)
     ScoreAttackDamage(setup.target, setup.unit, setup.origin, *setup.position, cache, &result, setup.stats.iSelfDamage,
         &setup.neighborhood);
     AttackOutcome outcome;
-    const bool city = setup.target->isEnemyCity();
-    const CvUnit* enemy = setup.target->getEnemyUnit();
+    const bool city = !setup.defender;
+    const CvUnit* enemy = setup.defender;
     outcome.dealt = city ? result.iCityDamage : (enemy != 0 ? result.unitDamage.GetValue(enemy->GetID()) : 0);
     // A ranged attack takes no damage back but can still heal on a kill, which native records as negative damage.
     outcome.taken = setup.TakesDamage() ? result.iSelfDamage : std::min(0, static_cast<int>(result.iSelfDamage));
@@ -196,7 +208,7 @@ void RunDamageHelper(const AttackSetup& setup)
     const CvPlot* unitPlot = setup.origin->getPlot();
     const CvPlot* testPlot = setup.target->getPlot();
     int received = 0;
-    if (setup.target->isEnemyCity())
+    if (!setup.defender)
     {
         const CvCity* city = testPlot->getPlotCity();
         if (city == 0) return;
@@ -208,8 +220,7 @@ void RunDamageHelper(const AttackSetup& setup)
             setup.Neighborhood());
         return;
     }
-    const CvUnit* enemy = setup.target->getEnemyUnit();
-    if (!setup.target->isEnemyCombatUnit() || enemy == 0) return;
+    const CvUnit* enemy = setup.defender;
     TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(enemy, setup.unit, testPlot, unitPlot, received, true,
         setup.stats.iSelfDamage, setup.position->GetUnitDamage(enemy->GetID()), true, setup.Neighborhood());
 }
@@ -522,6 +533,45 @@ void Interception(const AttackSetup& setup, int* chance, int* damage)
     *damage = dealt;
 }
 
+// GenerateAirCombatInfo caps a missile hit at the unit's remaining HP. Average those landed hits
+// over the single ranged damage roll, then apply interception only to the lethal share.
+double MissileHit(const AttackSetup& setup, DamageClassMemo& classes, int stopped, int* dealt)
+{
+    const int prior = setup.position->GetUnitDamage(setup.defender->GetID());
+    const int hp = setup.defender->GetCurrHitPoints() - prior;
+    DamageProbe probe = MakeDamageRolls({}, 1);
+    // Read combat damage before search weights, including fixed hits that draw no roll.
+    const auto hit = [&](int roll)
+    {
+        probe.nCalls = 0;
+        probe.aiRoll[0] = roll;
+        ForecastRollScope scope(&probe);
+        int unused = 0;
+        return std::min(hp, setup.unit->GetAirCombatDamage(setup.defender, 0, 0, unused, false,
+            setup.stats.iSelfDamage, prior, setup.target->getPlot(), setup.origin->getPlot()));
+    };
+    const int first = hit(0);
+    const int count = probe.nCalls ? std::max(1, probe.aaiArgs[0][DamageProbe::ARG_RANGE]) : 1;
+    const double landing = 1.0 - stopped / 10000.0;
+    if (count == 1 || first == hp)
+    {
+        *dealt = first;
+        return first == hp ? landing : 0.0;
+    }
+    const std::vector<int>& starts = DamageClasses(classes, probe.aaiArgs[0], count);
+    double total = 0;
+    int lethal = 0;
+    for (size_t i = 1; i < starts.size(); ++i)
+    {
+        const int damage = i == 1 ? first : hit(starts[i - 1]);
+        const int weight = starts[i] - starts[i - 1];
+        total += damage * weight;
+        if (damage == hp) lethal += weight;
+    }
+    *dealt = static_cast<int>(std::llround(total / count));
+    return landing * lethal / count;
+}
+
 // Returns the chance an air strike kills its attacker: an interception that stops the strike kills when its damage
 // reaches the attacker's remaining hit points, and a strike that lands kills on the lethal share of the target's
 // defense rolls. A missile is spent either way.
@@ -532,8 +582,8 @@ double AirDeath(const AttackSetup& setup, int stopped, int interception)
     const int left = unit.GetCurrHitPoints() - setup.stats.iSelfDamage;
     int rolls = 0;
     int lethal = 0;
-    const CvCity* city = setup.target->isEnemyCity() ? setup.target->getPlot()->getPlotCity() : 0;
-    const CvUnit* enemy = setup.target->isEnemyCombatUnit() ? setup.target->getEnemyUnit() : 0;
+    const CvUnit* enemy = setup.defender;
+    const CvCity* city = enemy ? 0 : setup.target->getPlot()->getPlotCity();
     if (city != 0)
     {
         rolls = 10;
@@ -878,6 +928,7 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
                 setup.origin = position->getTactPlot(originPlotIndex);
                 setup.target = position->getTactPlot(targets[index].first);
                 setup.ranged = ranged;
+                if (!setup.ResolveTarget()) continue;
                 setup.BuildNeighborhood();
                 const AttackOutcome expected = ScoreAttack(setup);
                 if (expected.rejected) continue;
@@ -887,7 +938,7 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
                 row.unit = token;
                 row.origin = origin.tile;
                 row.target = targets[index].second;
-                const double kill = counter.Share(OutcomeCounter::SHARE_KILL);
+                double kill = setup.missile ? 0.0 : counter.Share(OutcomeCounter::SHARE_KILL);
                 const double withdraw = counter.Share(OutcomeCounter::SHARE_WITHDRAW);
                 const double advance = withdraw > 0.0 ? counter.Share(OutcomeCounter::SHARE_ADVANCE) : 0.0;
                 int dealt = expected.dealt;
@@ -896,6 +947,7 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
                 int stopped = 0;
                 int interception = 0;
                 Interception(setup, &stopped, &interception);
+                if (setup.missile) kill = MissileHit(setup, damageClasses_, stopped, &dealt);
                 const bool air = unit->getDomainType() == DOMAIN_AIR;
                 const double death = air ? AirDeath(setup, stopped, interception)
                     : setup.TakesDamage() ? counter.Share(OutcomeCounter::SHARE_DEATH) : 0.0;
@@ -907,7 +959,7 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
                 row.withdraw_prob = Hundredths(withdraw);
                 row.interception = ClampDamage(interception);
                 row.gold = AttackGold(*position, *unit, *setup.origin->getPlot(), *setup.target->getPlot(),
-                    setup.target->getEnemyUnit(), dealt, kill, advance);
+                    setup.defender, dealt, kill, advance);
                 row.flags = ranged ? ATTACK_RANGED : 0;
                 state->attackOptions.push_back(row);
             }
@@ -937,7 +989,7 @@ f32 LocalTokenAdapter::AttackGold(const CvTacticalPosition& position, const CvUn
     double gold = 0.0;
     if (ranged && !air)
         gold += CollateralGold(position, attacker, origin, target, std::min(dealt, attacker.getSplashDamage()), false);
-    if (const CvCity* city = target.getPlotCity())
+    if (const CvCity* city = defender ? 0 : target.getPlotCity())
     {
         const int modifier = attacker.GetCityAttackPlunderModifier();
         int plunder = modifier > 0 ? dealt * modifier / 100 : 0;
@@ -971,7 +1023,7 @@ f32 LocalTokenAdapter::AttackGold(const CvTacticalPosition& position, const CvUn
 // a strike on each visible air target, with the interception the position expects, and one sweep per
 // interceptor over the plot native picks, trading the damage of the sweep with that interceptor. Where
 // no interceptor is expected, a sweep's row holds what it does to all its victims on the ground. An
-// uncertain strike's kill chance is native's chance that the target is dead once the strike is
+// uncertain non-missile strike's kill chance is native's chance that the target is dead once the strike is
 // weighed, since native never classifies it as a kill. The rows name no origin, since an aircraft acts
 // from the tile in its unit row.
 void LocalTokenAdapter::EncodeAirOptions(const CvTacticalPosition& node, i16 token, const SUnitStats& stats,
@@ -1003,35 +1055,35 @@ void LocalTokenAdapter::EncodeAirOptions(const CvTacticalPosition& node, i16 tok
             if (target == 0 || !target->isEnemy() || tile < 0 || (!simulatorObservation::HasVisibleEnemy(*context_, targets[index]) &&
                 !node.hasPlannedEnemyAt(targets[index])))
                 continue;
-            // A missile needs a unit to hit, as the native strike scorer requires.
-            if (unit.AI_getUnitAIType() == UNITAI_MISSILE_AIR && target->getEnemyUnit() == 0) continue;
             AttackSetup setup(stats);
             setup.position = &node;
             setup.unit = &unit;
             setup.origin = base;
             setup.target = target;
             setup.ranged = true;
+            if (!setup.ResolveTarget()) continue;
             setup.BuildNeighborhood();
             const AttackOutcome expected = ScoreAttack(setup);
             if (expected.rejected) continue;
-            OutcomeCounter counter(setup, damageClasses_);
             AttackOptionRow row;
             std::memset(&row, 0, sizeof(row));
             row.unit = token;
             row.origin = -1;
             row.target = tile;
-            const double kill = expected.uncertain ? expected.uncertainKillChance / 10000.0
-                : counter.Share(OutcomeCounter::SHARE_KILL);
             int stopped = 0;
             int interception = 0;
             Interception(setup, &stopped, &interception);
-            row.damage_dealt = ClampDamage(expected.dealt);
+            int dealt = expected.dealt;
+            const double kill = setup.missile ? MissileHit(setup, damageClasses_, stopped, &dealt)
+                : expected.uncertain ? expected.uncertainKillChance / 10000.0
+                : OutcomeCounter(setup, damageClasses_).Share(OutcomeCounter::SHARE_KILL);
+            row.damage_dealt = ClampDamage(dealt);
             row.damage_taken = ClampSigned(expected.taken);
             row.kill_prob = Hundredths(kill);
             row.death_prob = Hundredths(AirDeath(setup, stopped, interception));
             row.intercept_prob = Hundredths(stopped / 10000.0);
             row.interception = ClampDamage(interception);
-            row.gold = AttackGold(node, unit, *base->getPlot(), *target->getPlot(), target->getEnemyUnit(), expected.dealt,
+            row.gold = AttackGold(node, unit, *base->getPlot(), *target->getPlot(), setup.defender, dealt,
                 kill, 0.0);
             row.flags = ATTACK_RANGED | (expected.uncertain ? ATTACK_UNCERTAIN : 0);
             state->attackOptions.push_back(row);
