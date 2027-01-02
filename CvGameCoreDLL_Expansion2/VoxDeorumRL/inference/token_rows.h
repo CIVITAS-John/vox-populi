@@ -54,16 +54,18 @@
 #define VOX_LT_CITY_COLUMNS(X) VOX_LT_CITY_STATE_COLUMNS(X) X(u16, root_hp) X(i8, root_side)
 #define VOX_LT_REACH_COLUMNS(X) X(i16, unit) X(i16, tile) X(u16, moves_left) X(f32, pillage_gold) X(u8, pillage_heal) \
     X(f32, entry_gold) X(u8, heal) X(u8, flags)
+// defender and interceptor are the option's tokens, -1 where it has none; defender_kind says whether defender is a unit
+// or a city.
 #define VOX_LT_ATTACK_OPTION_COLUMNS(X) X(i16, unit) X(i16, origin) X(i16, target) X(u16, damage_dealt) \
     X(i16, damage_taken) X(u16, kill_prob) X(u16, death_prob) X(u16, intercept_prob) X(u16, withdraw_prob) \
-    X(u16, interception) X(f32, gold) X(u8, flags)
+    X(u16, interception) X(f32, gold) X(u8, flags) X(u8, defender_kind) X(i16, defender) X(i16, interceptor)
 #define VOX_LT_EXPOSURE_COLUMNS(X) X(u8, entity_kind) X(i16, entity) X(i16, tile) X(u8, source_kind) \
     X(i16, source) X(u16, damage) X(u8, flags) \
     /* What our side does to an air source over the tile, zero for other sources: the chance our best interceptor */ \
     /* stops it in hundredths of a percent, the damage of that stop, and the damage from the entity it strikes. */ \
     X(u16, our_intercept_prob) X(u16, our_intercept_damage) X(u16, our_air_defense_damage)
-#define VOX_LT_INTERCEPTOR_COLUMNS(X) X(i16, interceptor) X(i16, tile) X(u16, hp) X(u8, interceptions_left) \
-    X(u8, chance) X(u8, range)
+// One ground unit an unopposed sweep hits, keyed by the sweeping aircraft and its target tile, which name the option.
+#define VOX_LT_OPTION_VICTIM_COLUMNS(X) X(i16, unit) X(i16, target) X(i16, victim)
 // A trade_steps row's order is its step in the caravan's next trade movement; the update tables already name their
 // command step "step".
 #define VOX_LT_TRADE_STEP_COLUMNS(X) X(i16, trader) X(i16, tile) X(u8, order) X(f32, gold) X(u8, flags)
@@ -79,7 +81,7 @@
 #define VOX_LT_REACH_UPDATE_COLUMNS(X) X(u16, plan) X(u16, step) VOX_LT_REACH_COLUMNS(X) X(u8, present)
 #define VOX_LT_ATTACK_OPTION_UPDATE_COLUMNS(X) X(u16, plan) X(u16, step) VOX_LT_ATTACK_OPTION_COLUMNS(X) X(u8, present)
 #define VOX_LT_EXPOSURE_UPDATE_COLUMNS(X) X(u16, plan) X(u16, step) VOX_LT_EXPOSURE_COLUMNS(X) X(u8, present)
-#define VOX_LT_INTERCEPTOR_UPDATE_COLUMNS(X) X(u16, plan) X(u16, step) VOX_LT_INTERCEPTOR_COLUMNS(X) X(u8, present)
+#define VOX_LT_OPTION_VICTIM_UPDATE_COLUMNS(X) X(u16, plan) X(u16, step) VOX_LT_OPTION_VICTIM_COLUMNS(X) X(u8, present)
 #define VOX_LT_TRADE_STEP_UPDATE_COLUMNS(X) X(u16, plan) X(u16, step) VOX_LT_TRADE_STEP_COLUMNS(X) X(u8, present)
 #define VOX_LT_LEGAL_UPDATE_COLUMNS(X) X(u16, plan) X(u16, step) VOX_LT_LEGAL_COLUMNS(X) X(u8, present)
 #define VOX_LT_TILE_TRUTH_COLUMNS(X) X(i16, tile) VOX_LT_TILE_MODEL_COLUMNS(X)
@@ -107,7 +109,7 @@
     T(ReachRow, reach, VOX_LT_REACH_COLUMNS) \
     T(AttackOptionRow, attack_options, VOX_LT_ATTACK_OPTION_COLUMNS) \
     T(ExposureRow, exposure, VOX_LT_EXPOSURE_COLUMNS) \
-    T(InterceptorRow, interceptors, VOX_LT_INTERCEPTOR_COLUMNS) \
+    T(OptionVictimRow, option_victims, VOX_LT_OPTION_VICTIM_COLUMNS) \
     T(TradeStepRow, trade_steps, VOX_LT_TRADE_STEP_COLUMNS) \
     T(AdjacencyModifierRow, adjacency_modifiers, VOX_LT_ADJACENCY_MODIFIER_COLUMNS) \
     T(LegalRow, legal, VOX_LT_LEGAL_COLUMNS) \
@@ -119,7 +121,7 @@
     T(ReachUpdateRow, reach_updates, VOX_LT_REACH_UPDATE_COLUMNS) \
     T(AttackOptionUpdateRow, attack_option_updates, VOX_LT_ATTACK_OPTION_UPDATE_COLUMNS) \
     T(ExposureUpdateRow, exposure_updates, VOX_LT_EXPOSURE_UPDATE_COLUMNS) \
-    T(InterceptorUpdateRow, interceptor_updates, VOX_LT_INTERCEPTOR_UPDATE_COLUMNS) \
+    T(OptionVictimUpdateRow, option_victim_updates, VOX_LT_OPTION_VICTIM_UPDATE_COLUMNS) \
     T(TradeStepUpdateRow, trade_step_updates, VOX_LT_TRADE_STEP_UPDATE_COLUMNS) \
     T(LegalUpdateRow, legal_updates, VOX_LT_LEGAL_UPDATE_COLUMNS) \
     T(TileTruthRow, tile_truth, VOX_LT_TILE_TRUTH_COLUMNS) \
@@ -233,8 +235,8 @@ struct TokenState
     std::vector<AttackOptionRow> attackOptions;
     // Filled by the combat half of the adapter (src/replica/tactical/local_combat.cpp).
     std::vector<ExposureRow> exposure;
-    // Filled by the combat half of the adapter with the air search on.
-    std::vector<InterceptorRow> interceptors;
+    // The ground units each unopposed sweep option hits, filled with the attack options.
+    std::vector<OptionVictimRow> optionVictims;
     // The next steps of the trade routes the tokens show, with their claims.
     std::vector<TradeStepRow> tradeSteps;
     // Root-only rates, fixed throughout every plan and shared by both views.

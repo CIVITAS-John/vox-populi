@@ -232,7 +232,7 @@ namespace
 		return {
 			{&example.decision, 1, sizeof(example.decision)},
 			{Table(example.sides), Table(s.tiles), Table(s.units), Table(s.cities), Table(s.reach),
-			 Table(s.attackOptions), Table(s.exposure), Table(s.interceptors), Table(s.tradeSteps),
+			 Table(s.attackOptions), Table(s.exposure), Table(s.optionVictims), Table(s.tradeSteps),
 			 Table(s.adjacencyModifiers), Table(s.legal)},
 			0, 0, example.rows
 		};

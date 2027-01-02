@@ -34,7 +34,7 @@ struct Table
 inline std::array<Table, 13> Tables(const localTokens::TokenState& state)
 {
     return {{state.tiles, state.units, state.cities, state.reach, state.attackOptions, state.exposure,
-        state.interceptors, state.tradeSteps, state.adjacencyModifiers, state.legal, state.tileTruth,
+        state.optionVictims, state.tradeSteps, state.adjacencyModifiers, state.legal, state.tileTruth,
         state.unitTruth, state.cityTruth}};
 }
 

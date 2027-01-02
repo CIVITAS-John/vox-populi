@@ -13,7 +13,7 @@ typedef struct VoxRuntimeTable
 } VoxRuntimeTable;
 
 /* The state tables a forward carries, in CONTRACT order: sides, tiles, units, cities, reach,
-   attack_options, exposure, interceptors, trade_steps, adjacency_modifiers, legal. */
+   attack_options, exposure, option_victims, trade_steps, adjacency_modifiers, legal. */
 #define VOX_FORWARD_TABLES 11
 
 /* One state to submit directly, with its tables in node order: one decision row, the state tables in

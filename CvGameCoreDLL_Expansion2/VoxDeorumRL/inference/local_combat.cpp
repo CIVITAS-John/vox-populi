@@ -501,36 +501,37 @@ private:
 // interception would deal no damage, since execution then continues the strike. With the air search
 // both come from the position, as the search scores the strike: the interceptor it expects after the
 // plan's sweeps, strikes and spent interceptions, at the hit points the plan leaves it. Other attacks
-// get 0.
-void Interception(const AttackSetup& setup, int* chance, int* damage)
+// get 0. Returns the interceptor expected to meet the strike, even when it can do no damage, or null.
+const CvUnit* Interception(const AttackSetup& setup, int* chance, int* damage)
 {
     *chance = 0;
     *damage = 0;
-    if (setup.unit->getDomainType() != DOMAIN_AIR) return;
+    if (setup.unit->getDomainType() != DOMAIN_AIR) return 0;
     const CvPlot* target = setup.target->getPlot();
     if (MOD_VOX_TACTICAL_AIR_SEARCH)
     {
         const CvUnit* expected = TacticalAIHelpers::GetBestInterceptorInPosition(target, setup.unit, *setup.position);
-        if (expected == 0) return;
+        if (expected == 0) return 0;
         int attackerDamage = 0;
         const int lands = TacticalAIHelpers::GetAirStrikeChanceInPosition(setup.unit, target, *setup.position, attackerDamage,
             setup.stats.iSelfDamage);
-        if (lands >= 10000) return;
+        if (lands >= 10000) return expected;
         const int left = std::max(0, setup.unit->GetCurrHitPoints() - setup.stats.iSelfDamage);
         *damage = std::min(expected->GetInterceptionDamage(setup.unit, false, target,
             setup.position->GetUnitDamage(expected->GetID()), setup.stats.iSelfDamage), left);
         if (*damage > 0) *chance = 10000 - std::max(0, lands);
-        return;
+        return expected;
     }
     const CvUnit* interceptor = target->GetBestInterceptor(setup.unit->getOwner(), setup.unit, false, true);
-    if (interceptor == 0) return;
+    if (interceptor == 0) return 0;
     const int remaining = std::max(0, setup.unit->GetCurrHitPoints() - setup.stats.iSelfDamage);
     const int dealt = std::min(interceptor->GetInterceptionDamage(setup.unit, false, target), remaining);
-    if (dealt <= 0) return;
+    if (dealt <= 0) return interceptor;
     const int stopped = std::max(0, std::min(100, interceptor->interceptionProbability())) *
         (100 - std::max(0, std::min(100, setup.unit->evasionProbability())));
     *chance = stopped;
     *damage = dealt;
+    return interceptor;
 }
 
 // GenerateAirCombatInfo caps a missile hit at the unit's remaining HP. Average those landed hits
@@ -946,7 +947,8 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
                 if (withdraw > 0.0) counter.Exchange(&dealt, &taken);
                 int stopped = 0;
                 int interception = 0;
-                Interception(setup, &stopped, &interception);
+                const CvUnit* interceptor = Interception(setup, &stopped, &interception);
+                LinkStrike(setup.defender, *setup.target->getPlot(), interceptor, &row);
                 if (setup.missile) kill = MissileHit(setup, damageClasses_, stopped, &dealt);
                 const bool air = unit->getDomainType() == DOMAIN_AIR;
                 const double death = air ? AirDeath(setup, stopped, interception)
@@ -972,6 +974,26 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
         if (left.target != right.target) return left.target < right.target;
         return left.flags < right.flags;
     });
+    std::sort(state->optionVictims.begin(), state->optionVictims.end(), [](const OptionVictimRow& left, const OptionVictimRow& right)
+    {
+        if (left.unit != right.unit) return left.unit < right.unit;
+        if (left.target != right.target) return left.target < right.target;
+        return left.victim < right.victim;
+    });
+}
+
+i16 LocalTokenAdapter::LinkedUnit(const CvUnit* unit) const
+{
+    return unit == 0 ? -1 : map_.UnitOf(UnitRef{ static_cast<i8>(unit->getOwner()), unit->GetID() });
+}
+
+void LocalTokenAdapter::LinkStrike(const CvUnit* defender, const CvPlot& target, const CvUnit* interceptor,
+    AttackOptionRow* row) const
+{
+    const CvCity* city = defender ? 0 : target.getPlotCity();
+    row->defender_kind = city ? ENTITY_CITY : ENTITY_UNIT;
+    row->defender = city ? map_.CityOf(CityRef{ static_cast<i8>(city->getOwner()), city->GetID() }) : LinkedUnit(defender);
+    row->interceptor = LinkedUnit(interceptor);
 }
 
 // Prices one attack as the branch pays it, over the gold scale. Any hit on a city pays native's plunder at the
@@ -1072,7 +1094,8 @@ void LocalTokenAdapter::EncodeAirOptions(const CvTacticalPosition& node, i16 tok
             row.target = tile;
             int stopped = 0;
             int interception = 0;
-            Interception(setup, &stopped, &interception);
+            const CvUnit* interceptor = Interception(setup, &stopped, &interception);
+            LinkStrike(setup.defender, *target->getPlot(), interceptor, &row);
             int dealt = expected.dealt;
             const double kill = setup.missile ? MissileHit(setup, damageClasses_, stopped, &dealt)
                 : expected.uncertain ? expected.uncertainKillChance / 10000.0
@@ -1138,41 +1161,18 @@ void LocalTokenAdapter::EncodeAirOptions(const CvTacticalPosition& node, i16 tok
         // A sweep hits only units, so it pays kill gold even over a city.
         row.gold = goldScale_ > 0.0 ? static_cast<f32>(gold / goldScale_) : 0.0f;
         row.flags = ATTACK_SWEEP;
+        // The interceptor an opposed sweep meets is its defender. An unopposed sweep has none and lists its victims.
+        row.defender_kind = ENTITY_UNIT;
+        row.defender = LinkedUnit(interceptor);
+        row.interceptor = -1;
         state->attackOptions.push_back(row);
+        if (interceptor != 0) continue;
+        for (size_t hit = 0; hit < victims.size(); ++hit)
+        {
+            const OptionVictimRow victim = { token, tile, LinkedUnit(victims[hit].first) };
+            if (victim.victim >= 0) state->optionVictims.push_back(victim);
+        }
     }
-}
-
-// Appends one row for each aircraft option's target tile and the interceptor the position expects
-// over it, the first aircraft in token order picking it. The row repeats the hit points, interceptions
-// left, interception chance and range of the interceptor's unit token.
-void LocalTokenAdapter::EncodeInterceptors(const CvTacticalPosition& node, TokenState* state) const
-{
-    if (!MOD_VOX_TACTICAL_AIR_SEARCH) return;
-    std::map<std::pair<i16, i16>, InterceptorRow> rows;
-    std::set<i16> covered;
-    for (size_t index = 0; index < state->attackOptions.size(); ++index)
-    {
-        const AttackOptionRow& option = state->attackOptions[index];
-        const CvUnit* attacker = ActorUnit(units_[option.unit].ref);
-        if (attacker == 0 || attacker->getDomainType() != DOMAIN_AIR || !covered.insert(option.target).second) continue;
-        const CvUnit* interceptor = TacticalAIHelpers::GetBestInterceptorInPosition(
-            GC.getMap().plotByIndex(map_.tilePlots[option.target]), attacker, node);
-        if (interceptor == 0) continue;
-        const i16 token = map_.UnitOf(UnitRef{ static_cast<i8>(interceptor->getOwner()), interceptor->GetID() });
-        if (token < 0 || (state->units[token].flags & UNIT_KILLED) != 0) continue;
-        const UnitRow& unit = state->units[token];
-        InterceptorRow row;
-        std::memset(&row, 0, sizeof(row));
-        row.interceptor = token;
-        row.tile = option.target;
-        row.hp = ClampDamage(unit.hp);
-        row.interceptions_left = unit.interceptions_left;
-        row.chance = unit.intercept_chance;
-        row.range = unit.intercept_range;
-        rows[std::make_pair(row.interceptor, row.tile)] = row;
-    }
-    for (std::map<std::pair<i16, i16>, InterceptorRow>::const_iterator row = rows.begin(); row != rows.end(); ++row)
-        state->interceptors.push_back(row->second);
 }
 
 // Appends the exposure rows of every owned unit and city: living participants at each reach tile

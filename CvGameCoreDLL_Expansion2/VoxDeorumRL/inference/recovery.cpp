@@ -83,7 +83,7 @@ bool SameRepairRoot(const std::vector<UnitRef>& before, const localTokens::RootE
         std::memcmp(&a.decision, &b.decision, sizeof(a.decision)) == 0 && same(a.sides, b.sides) &&
         same(s.tiles, t.tiles) && same(s.units, t.units) && same(s.cities, t.cities) && same(s.reach, t.reach) &&
         same(s.attackOptions, t.attackOptions) && same(s.exposure, t.exposure) &&
-        same(s.interceptors, t.interceptors) && same(s.tradeSteps, t.tradeSteps) &&
+        same(s.optionVictims, t.optionVictims) && same(s.tradeSteps, t.tradeSteps) &&
         same(s.adjacencyModifiers, t.adjacencyModifiers) && same(s.legal, t.legal);
 }
 

@@ -1084,8 +1084,8 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
         }
     }
     // With the air search, every visible enemy interceptor in range of a plot an aircraft may strike or
-    // sweep this turn is a token too, wherever it is based, so the interceptors table can name the one
-    // the plan expects there after earlier strikes and sweeps.
+    // sweep this turn is a token too, wherever it is based, so an attack option can link the one the plan
+    // expects there after earlier strikes and sweeps.
     if (MOD_VOX_TACTICAL_AIR_SEARCH && !airTargets.empty())
     {
         const CvPlayerAI& self = GET_PLAYER(static_cast<PlayerTypes>(player_));
@@ -2162,9 +2162,11 @@ void ActorView(const DecisionRow& decision, TokenState* state)
     {
         return !entity(row.entity_kind, row.entity) || !inside(row.tile, tiles) || !entity(row.source_kind, row.source);
     }), state->exposure.end());
-    state->interceptors.erase(std::remove_if(state->interceptors.begin(), state->interceptors.end(),
-        [&](const InterceptorRow& row) { return !inside(row.interceptor, units) || !inside(row.tile, tiles); }),
-        state->interceptors.end());
+    state->optionVictims.erase(std::remove_if(state->optionVictims.begin(), state->optionVictims.end(),
+        [&](const OptionVictimRow& row)
+        {
+            return !inside(row.unit, units) || !inside(row.target, tiles) || !inside(row.victim, units);
+        }), state->optionVictims.end());
     state->tradeSteps.erase(std::remove_if(state->tradeSteps.begin(), state->tradeSteps.end(),
         [&](const TradeStepRow& row) { return !inside(row.trader, units) || !inside(row.tile, tiles); }),
         state->tradeSteps.end());
@@ -2582,8 +2584,6 @@ bool LocalTokenAdapter::Encode(const CvTacticalPosition& node, const std::vector
     const std::vector<ReachSpan> reachSpans = BuildReachSpans(out->reach, units_.size());
     timer.Next(ENCODE_ATTACK);
     EncodeAttackOptions(node, reachSpans, out);
-    timer.Next(ENCODE_INTERCEPTORS);
-    EncodeInterceptors(node, out);
     timer.Next(ENCODE_EXPOSURE);
     if (!EncodeExposure(node, reachSpans, out, reason)) return false;
     timer.Next(ENCODE_LEGAL_ROWS);

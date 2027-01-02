@@ -35,8 +35,9 @@ std::string WalkFailureText(DecisionStatus status, const DecisionFailure& failur
 // retreats and signed damage taken. Version 33 prices every unit as the grade does, adds the unit base, and shows
 // maximum movement for every unit and the strength, range and attacks of remembered ones. Version 34 shows every
 // unit's anti-air ability and what our anti-air does to the enemy aircraft of each exposure row. Version 35 offers
-// unopposed air sweeps and stores no origin in aircraft attack options.
-const u32 kAdapterVersion = 35;
+// unopposed air sweeps and stores no origin in aircraft attack options. Version 36 links each attack option to its
+// defender and interceptor, lists the victims of unopposed sweeps, and drops the per-tile interceptor rows.
+const u32 kAdapterVersion = 36;
 // Covers the reward view rules: its own tokens and the truth rows. A rollout template's collector.viewContract
 // must name it.
 const u32 kRewardViewVersion = 3;
@@ -285,7 +286,7 @@ struct ActorPlotTrace
 enum EncodeSection
 {
     ENCODE_LEGAL_COMMANDS, ENCODE_ADJACENCY, ENCODE_SETUP, ENCODE_TRADE, ENCODE_TILES, ENCODE_UNITS,
-    ENCODE_CITIES, ENCODE_TRUTH, ENCODE_REACH, ENCODE_ATTACK, ENCODE_INTERCEPTORS, ENCODE_EXPOSURE,
+    ENCODE_CITIES, ENCODE_TRUTH, ENCODE_REACH, ENCODE_ATTACK, ENCODE_EXPOSURE,
     ENCODE_LEGAL_ROWS, ENCODE_SECTION_COUNT
 };
 using EncodeSections = std::array<std::uint64_t, ENCODE_SECTION_COUNT>;
@@ -531,9 +532,12 @@ private:
     std::vector<std::pair<const CvPlot*, int> > KnownJammers(const CvTacticalPosition& node, TeamTypes enemy) const;
     // Fills what our side does to the aircraft of every air exposure row (local_combat.cpp).
     void FillAirExposure(const CvTacticalPosition& node, TokenState* state) const;
-    // Appends the interceptor the position expects over each aircraft option's target with the air search on, from the
-    // unit rows already in the state.
-    void EncodeInterceptors(const CvTacticalPosition& node, TokenState* state) const;
+    // Returns the token of a unit an attack option links, or -1 when the unit is null or has none. The native selection
+    // that names the unit already restricts it to what the acting team knows.
+    i16 LinkedUnit(const CvUnit* unit) const;
+    // Links a strike's row to the victim it resolves against, which is the target's city when defender is null, and to
+    // the interceptor expected to meet it.
+    void LinkStrike(const CvUnit* defender, const CvPlot& target, const CvUnit* interceptor, AttackOptionRow* row) const;
     // Returns the gold of the row the model saw at parent for one pillage or attack assignment of the child that
     // follows it: the actor's pillage_gold at the pillaged tile, or the attack_options gold keyed by actor,
     // origin (-1 for an aircraft), target, and sweep. Zero for any other assignment or when no row matches.
