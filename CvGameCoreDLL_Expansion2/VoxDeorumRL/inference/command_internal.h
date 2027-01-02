@@ -72,6 +72,7 @@ extern const char* const kReasonNotAirTarget;
 extern const char* const kReasonNoInterceptor;
 extern const char* const kReasonSweepPlot;
 extern const char* const kReasonStoodDownWithGroup;
+extern const char* const kReasonCannotPatrol;
 
 // Sets the native policy-expansion flag for one scope and puts back the enclosing value, so
 // native search outside a walk or expansion call always runs with the flag clear.

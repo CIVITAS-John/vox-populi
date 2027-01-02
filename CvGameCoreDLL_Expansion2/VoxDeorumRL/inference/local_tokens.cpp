@@ -1920,7 +1920,8 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
 
 // Fills one unit row's anti-air columns. Abilities follow the level's boundary, so remembered units show them too.
 // Duty follows native canIntercept with the plan's plot and hit points: alive, not embarked, and for an aircraft already
-// patrolling. A strike or sweep of our own aircraft ends its patrol, and a sweep that meets no interceptor spends only a move.
+// patrolling or given a patrol by the plan. A strike or sweep of our own aircraft ends its patrol, and a sweep that meets
+// no interceptor spends only a move.
 u32 LocalTokenAdapter::EncodeAntiAir(const CvTacticalPosition& node, const UnitFacts& facts, bool visible,
     UnitRow* row) const
 {
@@ -1945,6 +1946,13 @@ u32 LocalTokenAdapter::EncodeAntiAir(const CvTacticalPosition& node, const UnitF
         InterceptionsLeft(unit, tally != interceptions_.end() ? tally->second.used : 0), 255);
     if ((row->flags & UNIT_EMBARKED) != 0) return 0;
     if (!air) return UNIT_INTERCEPT_ON_DUTY;
+    if (facts.rootStats)
+    {
+        const std::vector<STacticalAssignment>& history = node.getAssignments();
+        for (size_t index = 0; index < history.size(); ++index)
+            if (history[index].eAssignmentType == A_AIRPATROL && history[index].iUnitID == facts.ref.id)
+                return UNIT_INTERCEPT_ON_DUTY;
+    }
     if (unit.GetActivityType() != ACTIVITY_INTERCEPT) return 0;
     if (facts.rootStats)
     {
@@ -2619,7 +2627,7 @@ bool LocalTokenAdapter::Encode(const CvTacticalPosition& node, const std::vector
 // Maps one command to its label row; every operand must resolve to a token.
 bool LocalTokenAdapter::CommandToRow(const PolicyCommand& command, u16 step, CommandRow* row) const
 {
-    if (row == 0 || command.kind > POLICY_COMMAND_AIR_SWEEP) return false;
+    if (row == 0 || !IsPolicyCommandKind(command.kind)) return false;
     std::memset(row, 0, sizeof(*row));
     row->step = step;
     row->kind = command.kind;
@@ -2666,7 +2674,7 @@ bool LocalTokenAdapter::CommandToLegal(const PolicyCommand& command, LegalRow* r
 // two participants' node plots.
 bool LocalTokenAdapter::RowToCommand(const CvTacticalPosition& node, const LegalRow& row, PolicyCommand* command) const
 {
-    if (command == 0 || row.kind > POLICY_COMMAND_AIR_SWEEP || row.actor < 0 ||
+    if (command == 0 || !IsPolicyCommandKind(row.kind) || row.actor < 0 ||
         static_cast<size_t>(row.actor) >= map_.units.size()) return false;
     *command = PolicyCommand();
     command->kind = row.kind;

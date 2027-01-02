@@ -26,8 +26,7 @@ bool BuildExpansionResult(const CvTacticalPosition& position, const VoxTacticalC
         const auto& row = combined[index];
         // Automatic completions belong to neither policy commands nor support.
         if (row.eAssignmentType == A_INITIAL ||
-            ((row.eAssignmentType == A_FINISH || row.eAssignmentType == A_AIRPATROL) &&
-                row.eMoveType != MS_SUPPORT && row.iRemainingMoves == 0)) continue;
+            (row.eAssignmentType == A_FINISH && row.eMoveType != MS_SUPPORT && row.iRemainingMoves == 0)) continue;
         if (matched == produced.size() || !SameCommandEntry(combined[index], produced[matched]))
         {
             result->supportAssignmentIndices.push_back(index);

@@ -154,6 +154,8 @@ DecisionStatus VoxTacticalCommandAdapter::BuildTransition(const PolicyCommand& c
         return BuildFinish(command, commandIndex, transition, failure);
     case POLICY_COMMAND_AIR_SWEEP:
         return BuildAirSweep(command, commandIndex, transition, failure);
+    case POLICY_COMMAND_PATROL:
+        return BuildPatrol(command, commandIndex, transition, failure);
     default:
         Fail(DECISION_MALFORMED_COMMAND, commandIndex, command.actor, kReasonUnknownKind, failure);
         return DECISION_MALFORMED_COMMAND;
@@ -229,19 +231,21 @@ DecisionStatus VoxTacticalCommandAdapter::TryTransition(const Transition& transi
     }
     position_->addChild(next);
     *restart = false;
-    if (transition.mode == TRANSITION_FINISH_TEMP)
+    if (transition.mode != TRANSITION_APPLY)
     {
         // A unit with actions remaining ends its simulated turn through the native A_FINISH_TEMP
-        // transition, which books it as not-quite-finished. The recorded entry keeps the A_FINISH
-        // label of the native finish construction.
+        // transition, which books it as not-quite-finished. The recorded entry keeps the A_FINISH or
+        // A_AIRPATROL label of its construction.
         // An aircraft group leader's finish stands the rest of its group down with it, in unit ID
-        // order, through the same native helper as search. Their rows are finishes too.
+        // order, through the same native helper as search. Their rows are finishes too. A patrol
+        // ends only its own fighter, so the next group member leads.
         const size_t entry = next->getAssignmentsMutable().size();
         STacticalAssignment temporary = transition.assignments[0];
         temporary.eAssignmentType = A_FINISH_TEMP;
         CvTacticalPosition::AddAssignmentResult result = CvTacticalPosition::RESULT_NOT_ADDED;
         CvTacticalPosition::AddAssignmentResult unused = CvTacticalPosition::RESULT_NOOP;
-        next->addAssignmentsWithAirGroups(temporary, 0, result, unused);
+        if (transition.mode == TRANSITION_PATROL) result = next->addAssignment(temporary);
+        else next->addAssignmentsWithAirGroups(temporary, 0, result, unused);
         if (result == CvTacticalPosition::RESULT_NOT_ADDED)
         {
             position_->removeChild(next);
@@ -250,7 +254,7 @@ DecisionStatus VoxTacticalCommandAdapter::TryTransition(const Transition& transi
         }
         *restart = result == CvTacticalPosition::RESULT_ADDED_W_VIS_CHANGE;
         for (size_t row = entry; row < next->getAssignments().size(); ++row)
-            next->getAssignmentsMutable()[row].eAssignmentType = A_FINISH;
+            next->getAssignmentsMutable()[row].eAssignmentType = transition.assignments[0].eAssignmentType;
     }
     else
     {
@@ -942,6 +946,7 @@ DecisionStatus VoxTacticalCommandAdapter::ScoreFinish(const SUnitStats& stats, u
 
 // Normal completion gives living, exhausted units their native skip or aircraft processing.
 // Dead actors leave the pending list. Holds and group stand-downs already have finish rows.
+// Only the explicit patrols that survive count as air cover for the closing holds.
 DecisionStatus VoxTacticalCommandAdapter::FinishExhausted(u32 commandIndex, DecisionFailure* failure)
 {
     if (restartPending_ || !(supportedFamilies_ & POLICY_ACTION_FINISH)) return DECISION_OK;
@@ -953,22 +958,21 @@ DecisionStatus VoxTacticalCommandAdapter::FinishExhausted(u32 commandIndex, Deci
         if (status != DECISION_OK) return status;
         position_->getAssignmentsMutable().push_back(row);
     }
-    if (!MOD_VOX_TACTICAL_AIR_SEARCH) return DECISION_OK;
-    // Unlike search, a provider may omit actors from its command stream. A
-    // handed-back or omitted fighter must not claim a sortie ahead of a hold.
-    std::vector<int> candidates, patrols;
-    const auto consider = [&](const SUnitStats& unit)
-    {
-        if (unit.eMoveStrategy == MS_AIR && unit.iMovesLeft > 0 && unit.eLastAssignment != A_BLOCKED &&
-            !handedBack_.count(unit.iUnitID) && !IsPredictedDead(OwnUnit(static_cast<i8>(context_.Player()), unit.iUnitID)) &&
-            unit.pUnit->canAirPatrol(NULL))
-            candidates.push_back(unit.iUnitID);
-    };
-    for (const SUnitStats& unit : position_->getFinishedUnits()) consider(unit);
-    if (position_->isEarlyFinish())
-        for (const SUnitStats& unit : position_->getAvailableUnits()) consider(unit);
-    TacticalAIHelpers::ScoreAirPatrols(position_->getPlayer(), position_, candidates, patrols);
+    // A fighter lost with its carrier has left the position's lists.
+    std::vector<int> patrols;
+    for (const STacticalAssignment& row : position_->getAssignments())
+        if (row.eAssignmentType == A_AIRPATROL && FindPositionStats(*position_, row.iUnitID) != 0)
+            patrols.push_back(row.iUnitID);
     if (patrols.empty()) return DECISION_OK;
+    // A carrier can move after its fighter's patrol, which executes from the final base. Rewrite
+    // both records, since support placement matches the history against the produced rows.
+    for (auto* rows : { &position_->getAssignmentsMutable(), &produced_ })
+        for (STacticalAssignment& row : *rows)
+        {
+            if (row.eAssignmentType != A_AIRPATROL) continue;
+            const SUnitStats* stats = FindPositionStats(*position_, row.iUnitID);
+            if (stats != 0) row.iFromPlotIndex = row.iToPlotIndex = stats->iPlotIndex;
+        }
     // Refresh the finish evidence for ground and naval actors with the same
     // final cover as native. Policy does not apply search's progress gates.
     for (STacticalAssignment& row : position_->getAssignmentsMutable())
@@ -979,42 +983,72 @@ DecisionStatus VoxTacticalCommandAdapter::FinishExhausted(u32 commandIndex, Deci
         const DecisionStatus status = ScoreFinish(*stats, commandIndex, &row, failure, &patrols);
         if (status != DECISION_OK) return status;
     }
-    // Keep provenance even if the fighter's carrier moved after its hold.
-    for (int id : patrols)
-    {
-        const SUnitStats* stats = FindPositionStats(*position_, id);
-        if (!stats) continue;
-        if (position_->getAvailableUnitStats(id))
-        {
-            STacticalAssignment automatic(stats->iPlotIndex, stats->iPlotIndex, id, 0, MS_AIR, A_AIRPATROL, 0);
-            automatic.SetScore(0, 0, 0);
-            position_->getAssignmentsMutable().push_back(automatic);
-            continue;
-        }
-        for (auto* rows : { &position_->getAssignmentsMutable(), &produced_ })
-            for (STacticalAssignment& row : *rows)
-                if (row.iUnitID == id && row.eAssignmentType == A_FINISH)
-                {
-                    row.eAssignmentType = A_AIRPATROL;
-                    row.iFromPlotIndex = row.iToPlotIndex = stats->iPlotIndex;
-                }
-    }
     return DECISION_OK;
+}
+
+// Rejects a finish or patrol for a unit that an earlier command already closed.
+DecisionStatus VoxTacticalCommandAdapter::CheckNotClosed(const PolicyCommand& command, u32 commandIndex, DecisionFailure* failure) const
+{
+    const char* reason = nullptr;
+    if (std::find(groupStoodDown_.begin(), groupStoodDown_.end(), command.actor) != groupStoodDown_.end())
+        reason = kReasonStoodDownWithGroup;
+    else if (std::find(finishedActors_.begin(), finishedActors_.end(), command.actor) != finishedActors_.end())
+        reason = kReasonAlreadyFinished;
+    if (reason == nullptr) return DECISION_OK;
+    Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, reason, failure);
+    return DECISION_ILLEGAL_COMMAND;
+}
+
+// Builds a fighter's patrol at its planned base. It ends only this fighter's actions and keeps the
+// finish evidence of its base, since a patrol targets nothing.
+DecisionStatus VoxTacticalCommandAdapter::BuildPatrol(const PolicyCommand& command, u32 commandIndex, Transition* transition, DecisionFailure* failure)
+{
+    const DecisionStatus open = CheckNotClosed(command, commandIndex, failure);
+    if (open != DECISION_OK) return open;
+    const SUnitStats* stats = 0;
+    DecisionStatus status = ResolveActor(command, commandIndex, &stats, failure);
+    if (status != DECISION_OK) return status;
+    if (stats->iMovesLeft <= 0)
+    {
+        Fail(DECISION_UNIT_UNUSABLE, commandIndex, command.actor, kReasonNoActionsLeft, failure);
+        return DECISION_UNIT_UNUSABLE;
+    }
+    const CvUnit* unit = context_.FindUnit(command.actor);
+    if (unit == 0)
+    {
+        Fail(DECISION_MISSING_PARTICIPANT, commandIndex, command.actor, kReasonNoParticipant, failure);
+        return DECISION_MISSING_PARTICIPANT;
+    }
+    const CvTacticalPlot* base = position_->getTactPlot(stats->iPlotIndex);
+    if (base == 0)
+    {
+        Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonActorPlotOutside, failure);
+        return DECISION_ILLEGAL_COMMAND;
+    }
+    if (!MOD_VOX_TACTICAL_AIR_SEARCH || stats->eMoveStrategy != MS_AIR || !unit->canAirPatrol(base->getPlot()))
+    {
+        Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonCannotPatrol, failure);
+        return DECISION_ILLEGAL_COMMAND;
+    }
+    if (!position_->isAirGroupLeader(stats->iUnitID))
+    {
+        Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonAirGroupLeader, failure);
+        return DECISION_ILLEGAL_COMMAND;
+    }
+    transition->units[0] = command.actor;
+    transition->count = 1;
+    transition->scoredSlots = 1;
+    transition->mode = TRANSITION_PATROL;
+    status = ScoreFinish(*stats, commandIndex, &transition->assignments[0], failure);
+    transition->assignments[0].eAssignmentType = A_AIRPATROL;
+    return status;
 }
 
 // Builds the explicit finish transition for a unit with movement left.
 DecisionStatus VoxTacticalCommandAdapter::BuildFinish(const PolicyCommand& command, u32 commandIndex, Transition* transition, DecisionFailure* failure)
 {
-    if (std::find(groupStoodDown_.begin(), groupStoodDown_.end(), command.actor) != groupStoodDown_.end())
-    {
-        Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonStoodDownWithGroup, failure);
-        return DECISION_ILLEGAL_COMMAND;
-    }
-    if (std::find(finishedActors_.begin(), finishedActors_.end(), command.actor) != finishedActors_.end())
-    {
-        Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonAlreadyFinished, failure);
-        return DECISION_ILLEGAL_COMMAND;
-    }
+    const DecisionStatus open = CheckNotClosed(command, commandIndex, failure);
+    if (open != DECISION_OK) return open;
     const SUnitStats* stats = 0;
     const DecisionStatus status = ResolveActor(command, commandIndex, &stats, failure);
     if (status != DECISION_OK) return status;
@@ -1085,8 +1119,9 @@ void VoxTacticalCommandAdapter::CandidateCommands(const CvUnit* unit, std::vecto
     candidates->push_back(command);
 }
 
-// Collects the melee attack, ranged attack, and pillage candidates of one available participant: an
-// attack on each adjacent enemy plot and each plot in ranged reach, and a pillage where it stands.
+// Collects the melee attack, ranged attack, pillage, and patrol candidates of one available
+// participant: an attack on each adjacent enemy plot and each plot in ranged reach, and a pillage
+// where it stands. An aircraft has its strikes, sweeps, and patrol instead.
 void VoxTacticalCommandAdapter::ActionCandidates(const SUnitStats& stats, PolicyCommand command,
     std::vector<PolicyCommand>* candidates)
 {
@@ -1137,6 +1172,8 @@ void VoxTacticalCommandAdapter::ActionCandidates(const SUnitStats& stats, Policy
             }
         }
         command.targetPlot = -1;
+        command.kind = POLICY_COMMAND_PATROL;
+        candidates->push_back(command);
         return;
     }
     command.kind = POLICY_COMMAND_MELEE_ATTACK;
@@ -1239,7 +1276,8 @@ DecisionStatus VoxTacticalCommandAdapter::AppendLegalCommands(const CvUnit* unit
     return DECISION_OK;
 }
 
-// Answers whether one participant has a legal melee attack, ranged attack, or pillage at the root.
+// Answers whether one participant has a legal melee attack, ranged attack, pillage, or patrol at the
+// root.
 // Each candidate runs the command check with a removed trial child, as the legal mask does.
 bool VoxTacticalCommandAdapter::HasLegalAction(const CvUnit* unit)
 {

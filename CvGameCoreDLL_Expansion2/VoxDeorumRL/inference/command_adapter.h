@@ -59,8 +59,8 @@ public:
     // Returns where each command's produced assignments begin in the production order.
     const std::vector<size_t>& commandProducedFirst() const { return commandProducedFirst_; }
 
-    // Answers whether one participant has a legal melee attack, ranged attack, or pillage at the root,
-    // all of which act from its current plot.
+    // Answers whether one participant has a legal melee attack, ranged attack, pillage, or patrol at
+    // the root, all of which act from its current plot.
     bool HasLegalAction(const CvUnit* unit);
 
     // Hides participants handed back to native from the legal commands, as actors and as swap
@@ -74,7 +74,10 @@ private:
         // Each assignment goes through the native addAssignment.
         TRANSITION_APPLY,
         // A finish of an available unit applies as A_FINISH_TEMP and is recorded as A_FINISH.
-        TRANSITION_FINISH_TEMP
+        TRANSITION_FINISH_TEMP,
+        // A patrol applies as a finish of its one fighter, without a group stand-down, and is
+        // recorded as A_AIRPATROL.
+        TRANSITION_PATROL
     };
 
     // One command's native assignments, built and checked before any child exists.
@@ -177,14 +180,20 @@ private:
     // Builds the explicit finish transition for a unit with movement left.
     DecisionStatus BuildFinish(const PolicyCommand& command, u32 commandIndex, Transition* transition, DecisionFailure* failure);
 
+    // Rejects a finish or patrol for a unit that an earlier command already closed.
+    DecisionStatus CheckNotClosed(const PolicyCommand& command, u32 commandIndex, DecisionFailure* failure) const;
+
+    // Builds the patrol transition for a fighter that leads its group and can patrol at its base.
+    DecisionStatus BuildPatrol(const PolicyCommand& command, u32 commandIndex, Transition* transition, DecisionFailure* failure);
+
     // Collects the candidate commands for one participant at the current position.
     void CandidateCommands(const CvUnit* unit, std::vector<PolicyCommand>* candidates);
     // Appends one participant's legal commands, trying each candidate with a removed trial child.
     // The caller has refreshed the position's reach and opened a trial sweep scope.
     DecisionStatus AppendLegalCommands(const CvUnit* unit, std::vector<PolicyCommand>* commands, u32 commandIndex,
         DecisionFailure* failure, const LegalTrial* observe = nullptr);
-    // Collects the melee attack, ranged attack, and pillage candidates of one available participant,
-    // which all act from its current plot.
+    // Collects the melee attack, ranged attack, pillage, and patrol candidates of one available
+    // participant, which all act from its current plot.
     void ActionCandidates(const SUnitStats& stats, PolicyCommand command, std::vector<PolicyCommand>* candidates);
 
     // The staged session context the adapter resolves facades through.

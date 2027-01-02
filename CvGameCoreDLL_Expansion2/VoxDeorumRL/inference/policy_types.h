@@ -26,7 +26,7 @@ private:
 
 // Version of the service-local policy command grammar. Fixture and demonstration conversion
 // keys off this version; the commands themselves never cross a block boundary.
-const u32 kPolicyCommandGrammarVersion = 2;
+const u32 kPolicyCommandGrammarVersion = 3;
 
 // The target distance native tactical search prunes reach to: the native target distance plus two plots
 // of maneuver space around each enemy. Every legal destination lies inside it, and the token crop is
@@ -66,7 +66,8 @@ bool SearchAreaReach(const CvUnit* unit, std::set<i32>* plots);
 
 // One policy command kind. The kinds mirror the native assignment grammar slice Stage 1
 // supports; support actors stay under shared support placement with no command of their own.
-// An aircraft strikes with a ranged attack and sweeps with an air sweep, both from its base.
+// An aircraft strikes with a ranged attack, sweeps with an air sweep, and patrols with a fighter,
+// all from its base. Value 7 is the decision grammar's end-of-plan stop label, which is no command.
 enum PolicyCommandKind
 {
     POLICY_COMMAND_MOVE = 0,
@@ -75,8 +76,15 @@ enum PolicyCommandKind
     POLICY_COMMAND_RANGED_ATTACK = 3,
     POLICY_COMMAND_PILLAGE = 4,
     POLICY_COMMAND_FINISH = 5,
-    POLICY_COMMAND_AIR_SWEEP = 6
+    POLICY_COMMAND_AIR_SWEEP = 6,
+    POLICY_COMMAND_PATROL = 8
 };
+
+// Answers whether a value names an actor command, which the stop label does not.
+inline bool IsPolicyCommandKind(u8 kind)
+{
+    return kind <= POLICY_COMMAND_AIR_SWEEP || kind == POLICY_COMMAND_PATROL;
+}
 
 // One ordered policy command. Operand fields are kind-specific; every effect, score, and
 // resource value is derived from the speculative state after the preceding commands.

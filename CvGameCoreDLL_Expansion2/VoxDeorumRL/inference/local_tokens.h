@@ -37,7 +37,8 @@ std::string WalkFailureText(DecisionStatus status, const DecisionFailure& failur
 // unit's anti-air ability and what our anti-air does to the enemy aircraft of each exposure row. Version 35 offers
 // unopposed air sweeps and stores no origin in aircraft attack options. Version 36 links each attack option to its
 // defender and interceptor, lists the victims of unopposed sweeps, and drops the per-tile interceptor rows.
-const u32 kAdapterVersion = 36;
+// Version 37 offers fighter patrols and shows their duty, and plans no patrol of its own.
+const u32 kAdapterVersion = 37;
 // Covers the reward view rules: its own tokens and the truth rows. A rollout template's collector.viewContract
 // must name it.
 const u32 kRewardViewVersion = 3;

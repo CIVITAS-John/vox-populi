@@ -61,6 +61,7 @@ const char* const kReasonNotAirTarget = "the target is not among the aircraft's 
 const char* const kReasonNoInterceptor = "no interceptor covers the swept plot, and native picks no sweep of ground units there";
 const char* const kReasonSweepPlot = "native sweeps this interceptor over a different plot";
 const char* const kReasonStoodDownWithGroup = "the aircraft already stood down with its group's leader";
+const char* const kReasonCannotPatrol = "only a fighter that can patrol at its base patrols, with air search enabled";
 
 // Fills one failure record with the status, command index, unit, and stable reason.
 void Fail(DecisionStatus status, u32 commandIndex, const UnitRef& unit, const char* reason, DecisionFailure* failure)
